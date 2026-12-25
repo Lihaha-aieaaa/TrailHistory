@@ -8,7 +8,7 @@ def digest(path):
 def require(ok,reason):
     if not ok:raise ValueError(reason)
 
-def verify(folder,output=None,*,executable=None):
+def verify(folder,output=None,*,executable=None,step=None):
     folder=Path(folder).resolve()
     def file(name):
         require(isinstance(name,str) and re.fullmatch(r'[a-zA-Z0-9_.-]+',name) and name not in ('.','..'),'invalid file name')
@@ -44,12 +44,15 @@ def verify(folder,output=None,*,executable=None):
             require(git('write-tree')==tree,'tree mismatch: '+str(name))
         apply('base.patch',obj['base_tree'])
         previous=obj['base']
-        for step in obj['steps']:
-            require(step['parent']==previous and not step.get('unconfirmed'),'discontinuous history')
-            apply(step.get('patch'),step['tree'])
-            previous=step['commit']
+        require(step is None or 0<=step<=len(obj['steps']),'step outside range')
+        selected=obj['base_tree'] if step==0 else obj['steps'][(step or len(obj['steps']))-1]['tree']
+        for item in obj['steps']:
+            require(item['parent']==previous and not item.get('unconfirmed'),'discontinuous history')
+            apply(item.get('patch'),item['tree'])
+            previous=item['commit']
         require(previous==obj['head'],'head mismatch')
         if output:
+            git('read-tree',selected)
             output=Path(output).resolve()
             require(not output.exists(),'choose a new output directory')
             require(all(line.startswith(('100644 ','100755 ')) for line in git('ls-files','-s').splitlines()),'non-regular file')
@@ -61,5 +64,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description='Verify archived source snapshots offline')
     parser.add_argument('--from-dir',type=Path,default=Path(__file__).resolve().parent)
     parser.add_argument('--out',type=Path,help='also materialize final sources in a new directory')
+    parser.add_argument('--step',type=int,help='restore after this step, 0 for baseline')
     args=parser.parse_args()
-    print('Verified baseline and',verify(args.from_dir,args.out),'source trees. Project tests were not run.')
+    if args.step is not None and not args.out:parser.error('--step requires --out')
+    print('Verified baseline and',verify(args.from_dir,args.out,step=args.step),'source trees. Project tests were not run.')

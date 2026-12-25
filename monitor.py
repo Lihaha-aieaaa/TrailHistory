@@ -12,6 +12,7 @@ def run(r,tick=None):
     # Drain pending report and push work before releasing the process watch lock.
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as jobs, r.extension('watch_backend').open_watcher(r) as (register,wait,files):
         audit=beat=0
+        interval=3
         watching=False;observed=None;dirty_at=None;due=None
         while True:
             if tick and not tick():return
@@ -28,14 +29,16 @@ def run(r,tick=None):
                 page=None
             if not (r.HOME/'paused').exists():
                 try:
-                    if now>=audit:
+                    if now>=audit and (due is None or now<due):
                         items=r.inventory()
                         watching=register(items)
                         if (observed!=items or watching) and items!=r.read(r.HOME/'files.json',{}):
                             if dirty_at is None:dirty_at=now
                             due=min(now+(2 if watching else 3.1),dirty_at+20)
                         observed=items
-                        audit=now+(60 if watching else 3)
+                        if due is not None:interval=3
+                        audit=now+(60 if watching else interval)
+                        if due is None:interval=min(15,interval*2)
                     if sources and (now>=poll_at or (due is not None and now>=due)):
                         try:
                             r.extension('storage').guard(r)
@@ -45,6 +48,7 @@ def run(r,tick=None):
                         except Exception as exc:r.notice('sources',exc)
                         poll_at=now+poll_delay
                     if due is not None and now>=due:
+                        interval=3
                         if sources:sources.capture()
                         else:r.snapshot('filesystem','local','change')
                         observed=r.read(r.HOME/'files.json',{})
@@ -74,7 +78,7 @@ def run(r,tick=None):
                 with contextlib.suppress(OSError):
                     r.write(r.HOME/'heartbeat.json',dict(time=int(time.time()),monitored=len(files),
                         mode='kqueue' if watching else 'poll',pushes=pushes,version=r.VERSION,pid=os.getpid(),build=build))
-                beat=now+5
+                beat=now+10
             now=time.monotonic()
             timeout=3 if watching else 1
             if due is not None and due>now:timeout=min(timeout,due-now)

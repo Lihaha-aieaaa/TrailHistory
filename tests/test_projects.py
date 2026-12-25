@@ -104,3 +104,17 @@ class Projects(unittest.TestCase):
         self.assertFalse(hook.exists())
         self.cmd('projects','restore','second')
         self.assertTrue(hook.exists())
+    def test_parent_edit_without_conversation(self):
+        self.add()
+        target=self.second/'src/main.py'
+        target.write_text('x=7')
+        data=dict(cwd=str(self.root),session_id='mixed',turn_id='one',prompt='other project',
+                  tool_name='edit',hook_event_name='PostToolUse',tool_input=dict(file_path=str(target)))
+        before=r.read(self.other/'last.json')
+        self.cmd('codex',data=data|dict(tool_input=dict(path=str(target),file_path=str(self.first/'src/main.py'))))
+        self.assertEqual(r.read(self.other/'last.json'),before)
+        self.cmd('codex',data=data)
+        self.assertEqual(r.read(self.other/'last.json')['tool'],'codex')
+        self.assertFalse(list((self.other/'links').glob('*.json')))
+        self.assertNotIn('other project',self.cmd('log',cwd=self.second))
+        self.assertEqual(json.loads(self.cmd('analyze','--json',cwd=self.second))['summary']['versions'],1)

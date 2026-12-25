@@ -14,10 +14,13 @@ def directory(r,name):
     if home.resolve()!=home:raise ValueError('Refusing linked storage')
     return home
 
+def registered(r):
+    return {'default':r.ROOT,**{key:Path(v['root']) for key,v in entries(r).items()}}
+
 def select(r,cwd):
     if not cwd or not Path(cwd).is_absolute():return None
     path=Path(cwd).resolve()
-    roots={'default':r.ROOT,**{key:Path(v['root']) for key,v in entries(r).items()}}
+    roots=registered(r)
     hits=[name for name,root in roots.items() if path.is_relative_to(root)]
     return hits[0] if len(hits)==1 else None
 
@@ -162,6 +165,27 @@ class Workers:
                 child.terminate()
                 child.wait(timeout=5)
 
+def parent_edit(r,kind,event,adapters):
+    """An explicit file edit may trigger a snapshot, never import the parent's conversation."""
+    if event.get('hook_event_name')!='PostToolUse' or str(event.get('tool_name','')).lower() not in (
+            'edit','write','str_replace_editor','write_file','apply_patch'):return
+    cwd=Path(event.get('cwd') or '')
+    if not cwd.is_absolute() or cwd.resolve()!=cwd:return
+    args=event.get('tool_input')
+    if not isinstance(args,dict):return
+    paths=[cwd/args[key] for key in ('file_path','path') if isinstance(args.get(key),str) and args[key]]
+    if len(set(paths))!=1:return
+    path=paths[0]
+    if '..' in path.parts:return
+    roots=registered(r)
+    hits=[key for key,root in roots.items() if root.is_relative_to(cwd) and path.is_relative_to(root)]
+    if len(hits)!=1:return
+    target=bind(r,hits[0])
+    if not target.allowed(path.relative_to(target.ROOT).as_posix()):return
+    if path.resolve()!=path or not path.is_file():return
+    if target.CFG.get('archived') or not adapters.enabled(kind,target.CFG):return
+    target.record(kind,dict(cwd=str(target.ROOT),hook_event_name='PostToolUse',tool_name='edit'))
+
 def dispatch(r,args):
     adapters=r.extension('adapters')
     if args[:1]==['projects']:return main(r,args[1:])
@@ -170,7 +194,7 @@ def dispatch(r,args):
         try:
             event=adapters.hook(args[0],json.load(sys.stdin.buffer),os.environ)
             name=select(r,event.get('cwd'))
-            if not name:return
+            if not name:return parent_edit(r,args[0],event,adapters)
             target=bind(r,name)
             if args[0] in ('gemini','antigravity'):
                 event=adapters.google_round(target,args[0],event)
@@ -188,7 +212,7 @@ def dispatch(r,args):
     elif args[:1] and args[0] in ('watch','start','stop'):name='default'
     else:name=select(r,Path.cwd()) or 'default'
     target=bind(r,name)
-    if target.CFG.get('archived') and args[:1] not in ([],['status'],['tree'],['collab'],['log'],['report'],['diff']):
+    if target.CFG.get('archived') and args[:1] not in ([],['status'],['tree'],['collab'],['log'],['report'],['diff'],['analyze']):
         raise ValueError('Archived project')
     if args[:1]==['watch-worker']:
         if name=='default' or len(args)!=2 or os.getppid()!=int(args[1]):return

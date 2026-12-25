@@ -61,18 +61,15 @@ def choices(root):
     spec.loader.exec_module(r)
     if root==HOME or root.parent==root or STORE.is_relative_to(root) or root.is_relative_to(STORE) or root.is_relative_to(TOOLS):
         raise ValueError('请选择具体的项目文件夹')
-    found={}
-    for folder,dirs,files in os.walk(root,followlinks=False):
-        parent=Path(folder)
-        dirs[:]=[d for d in dirs if not d.startswith('.') and d.lower() not in r.SKIP and not d.lower().endswith(('.app','.bundle','.framework')) and not r.host.linked(parent/d)]
-        if parent==root:r.SCOPE.update(dirs)
-        for name in files:
-            p=parent/name
-            rel=p.relative_to(root)
-            if r.allowed(rel.as_posix()) and not r.host.linked(p):
-                top=rel.parts[0]
-                found[top]=found.get(top,0)+1
-    return sorted(found.items())
+    # Preview only immediate children. Never enumerate an unselected directory.
+    found=[]
+    for path in root.iterdir():
+        name=path.name
+        if name.startswith('.') or name.lower() in r.SKIP or r.BADNAME.search(name) or r.host.linked(path):continue
+        if path.is_dir():
+            if not name.lower().endswith(('.app','.bundle','.framework')):found.append((name,True))
+        elif r.allowed(name) and path.is_file():found.append((name,False))
+    return sorted(found)
 
 def install(root,scope,flags):
     exe,scanner=provision()
@@ -82,21 +79,122 @@ def install(root,scope,flags):
     call(exe,SRC/'setup.py',*args)
     if not MAC and '--autostart' not in flags:call(exe,STORE/'recorder.py','start')
 
+EN={
+    '选择一个项目开始留档':'Choose a project',
+    '默认只在本机记录所选源码。按住或点击列表中的条目可调整范围。':'Source history stays local by default. Select files and folders to include.',
+    '尚未选择文件夹':'No folder selected',
+    '选择项目文件夹…':'Choose project folder…',
+    '登录桌面时启动留档':'Start recording at sign-in',
+    '允许自动更新（每天最多检查一次）':'Check for updates daily',
+    '安装后将随登录启动。':'Recording will start at sign-in.',
+    '安装并打开时间线':'Install and open timeline',
+    '正在检查源码并创建本地基线…':'Checking files and creating a local baseline…',
+    '项目留档':'Project history',
+    '打开时间线':'Open timeline',
+    '客户端、GitHub 与 CommonTraces…':'Clients, GitHub and CommonTraces…',
+    '导出独立报告':'Export standalone report',
+    '从独立报告还原源码':'Restore source from a standalone report',
+    '启动后台留档':'Start recording',
+    '停止后台留档':'Stop recording',
+    '检查并安装更新':'Check for updates',
+    '卸载并保留历史':'Uninstall and keep history',
+    '恢复原有安装':'Restore installation',
+    '已卸载，原来的历史和配置仍保留在本机。':'Uninstalled. Local history and settings have been kept.',
+    '管理本地记录…':'Manage local history…',
+    '清空时间线':'Reset timeline',
+    '撤销清空':'Undo reset',
+    '永久删除撤销副本':'Permanently delete undo copy',
+    '已同步或已归档的项目不能重置。':'Reset is disabled for synced or archived projects.',
+    '保留最新留档源码作为起点，旧记录移到撤销副本。原项目、导出和草稿不动。产生新步骤后将无法直接撤销。':'Keep the last recorded source as a baseline. Move history to one undo copy. Files, exports and drafts stay untouched. New steps prevent undo.',
+    '恢复原时间线，不会改动项目文件。':'Restore the previous timeline. Project files stay untouched.',
+    '删除后无法撤销。请键入 DELETE 确认。':'This cannot be undone. Type DELETE to confirm.',
+}
+for client in ('Codex','Claude Code','Gemini CLI','Antigravity'):
+    EN['接入 '+client+'，记录筛查后的提示词和工具事件']='Connect '+client+' and record filtered prompts and tool events'
+
+def recommended(rows):
+    common={'src','tests','lib','app','scripts','source'}
+    return [i for i,(item,directory) in enumerate(rows)
+            if item.lower() in common or not directory]
+
+def cleanup_panel(window,run,tr):
+    import tkinter as tk
+    from tkinter import ttk,messagebox,simpledialog
+    panel=tk.Toplevel(window)
+    panel.title(tr('管理本地记录…'))
+    panel.transient(window)
+    panel.grab_set()
+    body=ttk.Frame(panel,padding=20)
+    body.pack(fill='both',expand=True)
+    registry=STORE/'projects.json'
+    projects=json.loads(registry.read_bytes()) if registry.exists() else {}
+    chooser=ttk.Combobox(body,state='readonly',values=['default',*[k for k,v in projects.items() if not v.get('archived')]])
+    chooser.pack(fill='x')
+    chooser.current(0)
+    area=ttk.Frame(body)
+    area.pack(fill='both',expand=True)
+    def refresh(event=None):
+        for widget in area.winfo_children():widget.destroy()
+        args=(STORE/'recorder.py','--project',chooser.get(),'cleanup')
+        state=json.loads(run(*args))
+        def label(text):
+            ttk.Label(area,text=text,wraplength=450).pack(anchor='w',pady=5)
+        label(state['project'])
+        label(f"{state['steps']} steps   ·   {state['archive_bytes']/1048576:.2f} MiB   ·   Undo {state['backup_bytes']/1048576:.2f} MiB")
+        if not state['local']:
+            label(tr('已同步或已归档的项目不能重置。'))
+            return
+        label(tr('保留最新留档源码作为起点，旧记录移到撤销副本。原项目、导出和草稿不动。产生新步骤后将无法直接撤销。'))
+        def action(op,title,prompt):
+            def confirm():
+                text=state['project']+'\n\n'+tr(prompt)
+                if op=='purge':
+                    if simpledialog.askstring(tr(title),text,parent=panel)!='DELETE':return
+                elif not messagebox.askyesno(tr(title),text,parent=panel,default='no'):return
+                run(*args,op,'--confirm',state['head'] if op=='clear' else state['backup'])
+                refresh()
+            ttk.Button(area,text=tr(title),command=confirm).pack(fill='x',pady=5)
+        if state['backup']:
+            if state['can_undo']:action('undo','撤销清空','恢复原时间线，不会改动项目文件。')
+            action('purge','永久删除撤销副本','删除后无法撤销。请键入 DELETE 确认。')
+        elif state['steps']:action('clear','清空时间线','保留最新留档源码作为起点，旧记录移到撤销副本。原项目、导出和草稿不动。产生新步骤后将无法直接撤销。')
+    chooser.bind('<<ComboboxSelected>>',refresh)
+    refresh()
+
 def main():
     import tkinter as tk
     from tkinter import filedialog,messagebox,ttk
     window=tk.Tk()
     window.title('TrailHistory  ·  '+VERSION)
-    window.geometry('590x650')
+    window.geometry('610x740')
+    pref=HOME/'.local/share/trail-history-language'
+    language=tk.StringVar(value='English' if pref.is_file() and pref.read_bytes()==b'en' else '简体中文')
+    switch=ttk.Combobox(window,textvariable=language,values=['简体中文','English'],width=12,state='readonly')
+    switch.pack(anchor='e',padx=20,pady=(8,0))
+    def tr(text):
+        return EN.get(text,text) if language.get()=='English' else text
+    def switch_language(event):
+        pref.parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=pref.parent,delete=False) as tmp:
+            tmp.write(b'en' if language.get()=='English' else b'zh')
+        os.replace(tmp.name,pref)
+        if (STORE/'settings.json').exists():manage()
+        else:
+            for widget in frame.winfo_children():
+                if hasattr(widget,'original'):widget.configure(text=tr(widget.original))
+            if selected:update_count()
+    switch.bind('<<ComboboxSelected>>',switch_language)
     window.minsize(530,590)
     frame=ttk.Frame(window,padding=24)
     frame.pack(fill='both',expand=True)
     def show(text,size=11):
-        label=ttk.Label(frame,text=text,wraplength=495,font=('TkDefaultFont',size),justify='left')
+        label=ttk.Label(frame,text=tr(text),wraplength=495,font=('TkDefaultFont',size),justify='left')
+        label.original=text
         label.pack(anchor='w',pady=5)
         return label
     def button(text,fn):
-        b=ttk.Button(frame,text=text,command=fn)
+        b=ttk.Button(frame,text=tr(text),command=fn)
+        b.original=text
         b.pack(fill='x',pady=4)
         return b
     def open_page():
@@ -118,7 +216,7 @@ def main():
     def manage():
         for c in frame.winfo_children():c.destroy()
         cfg=config()
-        show('项目留档  ·  v'+cfg['version'],17)
+        show(tr('项目留档')+'  ·  v'+cfg['version'],17)
         show(cfg['root'])
         def run(*args):
             return call(cfg['python'],*args)
@@ -126,7 +224,11 @@ def main():
             show('已卸载，原来的历史和配置仍保留在本机。')
             button('恢复原有安装',lambda:(run(SRC/'setup.py','restore'),manage()))
             return
-        show(run(STORE/'recorder.py','clients').splitlines()[0])
+        status=run(STORE/'recorder.py','clients').splitlines()[0]
+        if language.get()=='English':
+            status={'项目监听 运行中':'Running','项目监听 无近期心跳':'No recent heartbeat','项目监听 已暂停':'Paused',
+                    '项目监听 后台版本与本机文件不一致':'Background version mismatch'}.get(status,status)
+        show(status+'  ·  '+run(STORE/'recorder.py','status').splitlines()[0])
         button('打开时间线',open_page)
         def connect():
             if not (STORE/'connections.py').exists():
@@ -153,6 +255,7 @@ def main():
                 messagebox.showinfo('已导出',str(Path(path).parent))
         button('导出独立报告',export)
         button('从独立报告还原源码',replay)
+        if (STORE/'cleanup.py').is_file():button('管理本地记录…',lambda:cleanup_panel(window,run,tr))
         if cfg['manual']:
             for action,label in [('start','启动后台留档'),('stop','停止后台留档')]:
                 button(label,lambda op=action:(run(STORE/'recorder.py',op),manage()))
@@ -184,6 +287,12 @@ def main():
         show('默认只在本机记录所选源码。按住或点击列表中的条目可调整范围。')
         selected=[]
         info=show('尚未选择文件夹')
+        def update_count(event=None):
+            if not selected:return
+            root,rows=selected
+            count=len(listing.curselection())
+            unit='items selected' if language.get()=='English' else '项已选'
+            info.config(text=f'{root.name}  ·  {count}/{len(rows)} {unit}')
         def browse():
             folder=filedialog.askdirectory(parent=window,mustexist=True)
             if not folder:return
@@ -193,14 +302,16 @@ def main():
             rows=choices(root)
             info.config(text=str(root))
             selected.extend([root,rows])
-            for i,(item,count) in enumerate(rows):
-                listing.insert('end',f'  {item}    ·    {count} 个文件')
-                if item.lower() in ('src','tests','lib','app','scripts','source','package-lock.json') or len(rows)==1:listing.selection_set(i)
+            for item,directory in rows:
+                listing.insert('end','  '+item+('/' if directory else ''))
+            for i in recommended(rows):listing.selection_set(i)
+            update_count()
             if not rows:messagebox.showinfo('范围','没有找到可记录的源码，请重新选择。')
         button('选择项目文件夹…',browse)
         box=ttk.Frame(frame)
         box.pack(fill='both',expand=True,pady=6)
         listing=tk.Listbox(box,selectmode='multiple',exportselection=False,height=7,highlightthickness=0)
+        listing.bind('<<ListboxSelect>>',update_count)
         scroll=ttk.Scrollbar(box,command=listing.yview)
         listing.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right',fill='y')
@@ -211,7 +322,9 @@ def main():
                           ('antigravity','接入 Antigravity，记录筛查后的提示词和工具事件')]:
             if MAC and flag=='autostart':continue
             flags[flag]=tk.BooleanVar(value=flag=='autostart')
-            ttk.Checkbutton(frame,text=text,variable=flags[flag]).pack(anchor='w',pady=2)
+            control=ttk.Checkbutton(frame,text=tr(text),variable=flags[flag])
+            control.original=text
+            control.pack(anchor='w',pady=2)
         if MAC:show('安装后将随登录启动。')
         def begin():
             if not listing.curselection():raise ValueError('请至少选择一个源码目录或文件')
@@ -220,10 +333,10 @@ def main():
             opts=['--'+key for key,value in flags.items() if value.get()]
             if WIN and not shutil.which('git') and not (TOOLS/'MinGit/cmd/git.exe').exists():
                 if not messagebox.askyesno('需要 Git','下载并校验 Git for Windows 提供的 MinGit（约 53 MB）？仅安装在你的用户目录。'):return
-            start.config(state='disabled',text='正在检查源码并创建本地基线…')
+            start.config(state='disabled',text=tr('正在检查源码并创建本地基线…'))
             window.update_idletasks()
             try:install(root,scope,opts)
-            finally:start.config(state='normal',text='安装并打开时间线')
+            finally:start.config(state='normal',text=tr('安装并打开时间线'))
             if set(opts)&{'--codex','--claude','--gemini','--antigravity'}:messagebox.showinfo('客户端接入','请在客户端审阅项目钩子，按提示授权并重新打开项目。')
             manage()
             open_page()

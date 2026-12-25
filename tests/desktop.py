@@ -11,6 +11,14 @@ def load(name,src):
 def test(src,root):
     import tkinter as tk
     from tkinter import ttk,messagebox,filedialog
+    manifest=json.loads((src/'manifest.json').read_bytes())
+    allowed=set(manifest['runtime'])|{'LICENSE','manifest.json','setup.py','README.md','selftest.py','launcher.py',
+                                    'python','scanner','TrailHistory.command','TrailHistory.sh','TrailHistory.cmd'}
+    unexpected={p.name for p in src.iterdir()}-allowed
+    assert not unexpected,unexpected
+    for item in src.rglob('*'):
+        assert item.name not in {'history.git','settings.json','links','undo-clear','trace.cleaned.jsonl','latest.html',
+                                 'projects.json','sources.json','reconstruction.json','.env','timeline.json'},item.name
     app=load('launcher',src)
     assert app.HOME==root/'demo account'
     project=root/'sample 目录'
@@ -18,6 +26,9 @@ def test(src,root):
     (project/'private').mkdir()
     (project/'private/hidden.py').write_bytes(b'omit')
     (project/'src/demo.py').write_bytes(b'n=1\n')
+    (project/'main.py').write_bytes(b'x=1')
+    (project/'extras').mkdir()
+    (project/'extras/tool.py').write_bytes(b'x=1')
     menu=[]
     def walk(widget):
         for child in widget.winfo_children():
@@ -25,6 +36,12 @@ def test(src,root):
             yield from walk(child)
     def drive(window):
         window.update_idletasks()
+        switch=next(child for child in walk(window) if isinstance(child,ttk.Combobox))
+        for lang,title in [('English','Install and open timeline'),('简体中文','安装并打开时间线')]:
+            switch.set(lang)
+            switch.event_generate('<<ComboboxSelected>>')
+            window.update()
+            assert any(isinstance(w,ttk.Button) and w.cget('text')==title for w in walk(window))
         for item in walk(window):
             if isinstance(item,ttk.Button) and item.cget('text')=='安装并打开时间线':
                 start=item
@@ -50,6 +67,18 @@ def test(src,root):
         def press(label):
             key=next(child for child in walk(window) if isinstance(child,ttk.Button) and child.cget('text')==label)
             key.invoke()
+        press('管理本地记录…')
+        panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        before=json.loads((app.STORE/'last.json').read_bytes())['head']
+        messagebox.askyesno=lambda *a,**kw:False
+        press('清空时间线')
+        assert json.loads((app.STORE/'last.json').read_bytes())['head']==before
+        messagebox.askyesno=lambda *a,**kw:True
+        press('清空时间线')
+        assert (app.STORE/'undo-clear/history.git').is_dir()
+        press('撤销清空')
+        assert json.loads((app.STORE/'last.json').read_bytes())['head']==before
+        panel.destroy()
         press('客户端、GitHub 与 CommonTraces…')
         runtime=sys.modules['desktop_runtime']
         remote=runtime.extension('remote')
@@ -96,7 +125,7 @@ def test(src,root):
         app.install=lambda root,scope,flags:install(root,scope,[*flags,'--no-start'])
     app.main()
     cfg=app.config()
-    assert cfg['scope']==['src'] and (app.MAC or cfg['autostart']) and not cfg['codex'] and not cfg['claude']
+    assert cfg['scope']==['main.py','src'] and (app.MAC or cfg['autostart']) and not cfg['codex'] and not cfg['claude']
     assert Path(cfg['python']).is_relative_to(app.TOOLS)
     assert Path(cfg['scanner']).is_relative_to(app.TOOLS)
     try:
@@ -114,7 +143,7 @@ def test(src,root):
         except ValueError:pass
         else:raise AssertionError('tamper accepted')
         before=(app.STORE/'last.json').read_bytes()
-        (app.STORE/'settings.json').write_text(json.dumps(dict(cfg,version='0.7.0-beta.2')))
+        (app.STORE/'settings.json').write_text(json.dumps(dict(cfg,version='0.7.0-beta.3')))
         update.fetch=lambda u:package if u==url else json.dumps(records).encode()
         update.check(app.STORE)
         assert app.config()==cfg and before==(app.STORE/'last.json').read_bytes()

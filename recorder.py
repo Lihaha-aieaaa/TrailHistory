@@ -5,8 +5,8 @@ import subprocess, sys, tempfile, time
 import importlib.util
 from pathlib import Path
 
-VERSION='0.7.0-beta.3'
-RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py')
+VERSION='0.7.0-beta.4'
+RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -60,11 +60,34 @@ def inventory():
         raise RuntimeError('project directory replaced')
     items={}
     def fail(e):raise e
-    for d,dirs,files in os.walk(ROOT,onerror=fail,followlinks=False):
+    def folders():
+        # Explicit scopes never enumerate siblings of the selected roots.
+        if CFG.get('include_top'):
+            # Legacy opt-in to future top-level files, never to future directories.
+            with os.scandir(ROOT) as top:
+                yield ROOT,[],[e.name for e in top if e.name not in SCOPE and not e.is_dir(follow_symlinks=False) and allowed(e.name)]
+        for name in sorted(SCOPE):
+            if name in ('','.','..') or Path(name).name!=name or '/' in name or '\\' in name:
+                raise RuntimeError('invalid scope')
+            if name.startswith('.') and not (repo_file(name) or (name=='.github' and any(repo_file(x) for x in EXTRA))):continue
+            if name.lower() in SKIP or BADNAME.search(name) or name.lower().endswith(('.app','.bundle','.framework')):continue
+            path=ROOT/name
+            if host.linked(path):raise RuntimeError('linked scope')
+            try:mode=path.lstat().st_mode
+            except FileNotFoundError:continue
+            if stat.S_ISDIR(mode):
+                if name=='.github':
+                    for rel in EXTRA:
+                        if rel.startswith('.github/') and repo_file(rel):
+                            file=ROOT/rel
+                            if host.linked(file.parent):raise RuntimeError('linked workflow directory')
+                            if file.exists():yield file.parent,[],[file.name]
+                else:yield from os.walk(path,onerror=fail,followlinks=False)
+            else:yield ROOT,[],[name]
+    for d,dirs,files in folders():
         w=Path(d)
-        dirs[:]=[s for s in dirs if (w!=ROOT or s in SCOPE) and s.lower() not in SKIP
-                 and (not s.startswith('.') or (w==ROOT and s=='.github' and any(repo_file(x) for x in EXTRA)))
-                 and not s.endswith('.app') and not host.linked(w/s)]
+        dirs[:]=[s for s in dirs if s.lower() not in SKIP and not s.startswith('.')
+                 and not BADNAME.search(s) and not s.lower().endswith(('.app','.bundle','.framework')) and not host.linked(w/s)]
         for n in files:
             p=w/n;r=p.relative_to(ROOT).as_posix()
             if not allowed(r):continue
@@ -433,9 +456,10 @@ def main():
     extension('projects').dispatch(context(),sys.argv[1:])
 
 def command(argv):
-    if argv[:1] in (['share'],['storage']):return extension(argv[0]).main(context(),argv[1:])
+    if argv[:1]==['analyze']:return extension('versions').main(context(),argv[1:])
+    if argv[:1] in (['share'],['storage'],['cleanup']):return extension(argv[0]).main(context(),argv[1:])
     parser=argparse.ArgumentParser(description='项目源码历史')
-    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage'])
+    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage','analyze','cleanup'])
     parser.add_argument('sha',nargs='?')
     parser.add_argument('--out')
     parser.add_argument('--standalone',action='store_true',help='include all tracked baseline sources for offline verification')

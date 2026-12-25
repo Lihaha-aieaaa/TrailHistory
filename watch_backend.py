@@ -24,6 +24,7 @@ def open_watcher(r):
             if len(items)+1>budget:
                 release()
                 return False
+            # The project root is needed to catch creation/rename of scoped entries.
             targets={r.ROOT}
             for rel in items:
                 p=r.ROOT/rel
@@ -32,7 +33,7 @@ def open_watcher(r):
                     p=p.parent
             for name in r.SCOPE:
                 d=r.ROOT/name
-                if d.is_dir() and not d.is_symlink():targets.add(d)
+                if not r.host.linked(d) and d.is_dir():targets.add(d)
             if len(targets)>budget:
                 release()
                 return False

@@ -64,7 +64,21 @@ def rows(root,sessions):
         if (folder.is_relative_to(root) and permitted(folder,cfg) and path.is_file()
                 and path.resolve()==path and path.is_relative_to(sessions)):yield row
 
+def closed_sessions(r):
+    latest={}
+    for path in (r.HOME/'links').glob('*.json'):
+        row=r.relationship(path.stem)
+        if row.get('agent')!='codex' or row.get('retrospective'):continue
+        sid=row.get('session')
+        stamp=row.get('time')
+        if not isinstance(sid,str) or not sid or type(stamp)!=int or not 0<stamp<32503680000:continue
+        previous=latest.get(sid,{})
+        if (stamp,not row.get('closed'))>(previous.get('time',0),not previous.get('closed')):
+            latest[sid]=row
+    return sorted((row for row in latest.values() if row.get('closed')),key=lambda x:-x['time'])
+
 def locate(root,sessions,link):
+    require(not link.get('retrospective'),'补录仅作项目证据，不支持清洗整个原会话')
     require(link.get('agent')=='codex','此客户端只有本地证据，不能用补丁或索引合成原始会话')
     hits=[Path(row['path']) for row in rows(root,sessions) if row['path'].endswith('-'+link['session']+'.jsonl')]
     require(len(hits)==1 and (not link.get('rollout') or sessions/link['rollout']==hits[0]),'原始会话缺失或不唯一')

@@ -195,14 +195,8 @@ def open_panel(parent,r,change,refresh):
         send_button.pack(pady=6)
     def choose():
         if not available():return
-        links={}
-        for path in (r.HOME/'links').glob('*.json'):
-            link=r.relationship(path.stem)
-            if link.get('agent')=='codex' and link.get('closed'):
-                key=link['session']
-                if key not in links or links[key]['time']<link['time']:links[key]=link
-        if not links:raise ValueError('没有已结束的 Codex 轮次，请先接入客户端并完成任务。')
-        items=sorted(links.values(),key=lambda x:-x['time'])
+        items=share.closed_sessions(r)
+        if not items:raise ValueError('没有已结束且可核对的 Codex 会话。历史补录仅作项目证据。')
         chooser=tk.Toplevel(win)
         chooser.title('选择要在本机清洗的完整会话')
         chooser.transient(win)
@@ -213,7 +207,7 @@ def open_panel(parent,r,change,refresh):
         listing.pack(fill='both',expand=True)
         for item in items:
             listing.insert('end',time.strftime('%Y-%m-%d %H:%M',time.localtime(item['time']))+
-                           '    '+item['round']+'    '+item['mode'])
+                           '    '+item['round']+'    '+item.get('mode','unknown'))
         def prep():
             if not listing.curselection():return
             link=items[listing.curselection()[0]]

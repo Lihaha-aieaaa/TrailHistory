@@ -1,0 +1,147 @@
+import csv,tempfile,unittest
+from unittest.mock import patch
+from pathlib import Path
+import cleanup,recorder as r,replay,report,share,test_recorder,versions
+
+class Analysis(unittest.TestCase):
+    def test_adjacent_only(self):
+        def event(tree,source,action,**kw):
+            return dict(commit='a'*40,tree=tree*40,source=source,action=action,files=[],**kw)
+        first=event('a','codex','edit')|dict(files=['M\tx.py'])
+        second=event('b','codex','test',result='exit=0')|dict(files=['M\ty.py'])
+        events=[first,event('a','deepseek','test',result='exit=0'),second,
+                event('b','kimi','test',result='exit=1',verification='sandbox_unavailable'),
+                event('b','kimi','test',result='exit=0',unconfirmed=True),event('a','backup','edit')]
+        data=versions.analyze(events,{'codex','deepseek','kimi'})
+        self.assertEqual([(v['first'],v['last']) for v in data['versions']],[(1,2),(3,5),(6,6)])
+        self.assertEqual(data['summary'],dict(steps=6,versions=3,multiple_clients=2,changes_without_result=1,
+                                           passed=2,failed=0,unknown=0,sandbox_unavailable=1,tool_error=0))
+        self.assertEqual(data['versions'][1]['uncertain_steps'],[5])
+        self.assertTrue(data['versions'][2]['reconstructed'])
+    def test_old_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(r,'HOME',Path(tmp)):
+            folder=r.HOME/'links'
+            folder.mkdir(parents=True)
+            def put(i,**kw):
+                r.write(folder/(str(i)*10+'.json'),dict(agent='codex',session='s',closed=True)|kw)
+            put(1,retrospective=True)
+            put(2,time=10)
+            put(3,time=15,closed=False)
+            put(4,time=30,session='ok')
+            put(5,session='old')
+            self.assertEqual([item['session'] for item in share.closed_sessions(r)],['ok'])
+            with self.assertRaises(ValueError):share.locate(None,None,dict(agent='codex',retrospective=True))
+
+class Archive(unittest.TestCase):
+    def setUp(self):
+        c=test_recorder.Pilot()
+        c.setUp()
+        self.addCleanup(c.doCleanups)
+        self.c=c
+        c.f.write_text('one')
+        self.first=r.snapshot('codex','local','edit')
+        r.snapshot('deepseek','local','test','node --test exit=0')
+        c.f.write_text('two')
+        self.last=r.snapshot('filesystem','local','change')
+        local=patch.object(r,'REPO','')
+        local.start()
+        self.addCleanup(local.stop)
+    def test_selected_tree(self):
+        out=report.build(r,None,r.HOME/'reports',standalone=True)
+        obj=r.read(out/'versions.json')
+        self.assertEqual(obj['summary']['multiple_clients'],1)
+        self.assertEqual(obj['versions'][0]['clients'],['codex','deepseek'])
+        self.assertEqual(obj['versions'][0]['commit'],self.first)
+        with (out/'versions.csv').open() as f:self.assertEqual(len(list(csv.DictReader(f))),2)
+        self.assertEqual(r.read(out/'versions.schema.json'),versions.schema())
+        for i,expected in enumerate([None,'one','one','two']):
+            target=r.HOME/str(i)
+            replay.verify(out,target,step=i)
+            file=target/'pair-lab/maker.gd'
+            self.assertEqual(file.read_text() if file.exists() else None,expected)
+        with self.assertRaises(ValueError):replay.verify(out,r.HOME/'bad',step=4)
+    def test_clear_and_undo(self):
+        self.c.f.write_text('unrecorded')
+        for name in ['reports','share','projects','links']:
+            (r.HOME/name).mkdir(exist_ok=True)
+            (r.HOME/name/'keep').write_text('ok')
+        with patch.object(r,'REPO','sample/fixture'):
+            with self.assertRaises(ValueError):cleanup.run(r,'clear',self.last)
+        with self.assertRaises(ValueError):cleanup.run(r,'clear',self.first)
+        self.assertEqual(cleanup.run(r)['steps'],3)
+        state=cleanup.run(r,'clear',self.last)
+        self.assertEqual(state['steps'],0)
+        self.assertTrue(state['can_undo'])
+        self.assertEqual(r.git('show','main:pair-lab/maker.gd'),'two')
+        self.assertFalse((r.HOME/'links').exists())
+        with self.assertRaises(RuntimeError):r.git('cat-file','-e',self.first)
+        for name in ['reports','share','projects']:self.assertTrue((r.HOME/name/'keep').exists())
+        self.assertEqual(cleanup.run(r,'undo',self.last)['head'],self.last)
+        self.assertEqual((r.HOME/'links/keep').read_text(),'ok')
+        self.assertEqual(self.c.f.read_text(),'unrecorded')
+    def test_purge(self):
+        cleanup.run(r,'clear',self.last)
+        self.c.f.write_text('next')
+        r.snapshot('filesystem','local','change')
+        with self.assertRaises(ValueError):cleanup.run(r,'undo',self.last)
+        with self.assertRaises(ValueError):cleanup.run(r,'purge',self.first)
+        self.assertFalse(cleanup.run(r,'purge',self.last)['backup'])
+        self.assertEqual(r.git('show','main:pair-lab/maker.gd'),'next')
+        r.git('fsck','--strict')
+    def test_new_links_and_symlinks(self):
+        cleanup.run(r,'clear',self.last)
+        (r.HOME/'links').mkdir()
+        self.assertFalse(cleanup.run(r)['can_undo'])
+        with self.assertRaises(ValueError):cleanup.run(r,'undo',self.last)
+        (r.HOME/'undo-clear/current').symlink_to(r.ROOT,target_is_directory=True)
+        with self.assertRaises(ValueError):cleanup.run(r,'purge',self.last)
+        self.assertTrue(self.c.f.exists())
+    def test_failure_rollback(self):
+        rename=Path.rename
+        def fail(p,to):
+            if p.parent.name=='reset-stage' and p.name=='last.json':raise OSError('fault')
+            return rename(p,to)
+        with patch.object(Path,'rename',fail):
+            with self.assertRaises(OSError):cleanup.run(r,'clear',self.last)
+        self.assertEqual(cleanup.run(r)['head'],self.last)
+        self.assertEqual(r.read(r.HOME/'last.json')['head'],self.last)
+
+class Boundaries(unittest.TestCase):
+    def setUp(self):
+        case=test_recorder.Pilot()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+    def test_enumeration(self):
+        import os
+        other=r.ROOT/'outside'
+        other.mkdir()
+        (other/'test.py').write_text('omit')
+        sub=r.ROOT/'pair-lab'
+        (sub/'private').mkdir()
+        (sub/'linked').symlink_to(other,target_is_directory=True)
+        with patch.dict(r.CFG,include_top=False),patch.object(os,'scandir',wraps=os.scandir) as scan:
+            files=r.inventory()
+            self.assertEqual(list(files),['pair-lab/project.godot'])
+            self.assertEqual([Path(x.args[0]) for x in scan.call_args_list],[sub])
+        with patch.dict(r.CFG,include_top=False),patch.object(r,'SCOPE',{'../outside'}):
+            with self.assertRaises(RuntimeError):r.inventory()
+    def test_idle_and_batch(self):
+        import contextlib
+        m=r.extension('monitor')
+        t=[0]
+        def wait(timeout):t[0]+=1
+        def tick():
+            if t[0]==120:
+                for i in range(100):(r.ROOT/'pair-lab'/f'{i}.py').write_text('n=1')
+            return t[0]<144
+        clock=type('Clock',(),dict(monotonic=lambda:t[0],time=lambda:0))
+        with patch.object(m,'time',clock),patch.object(r,'REPO',''),patch.object(
+                r.extension('watch_backend'),'open_watcher',return_value=contextlib.nullcontext((lambda items:False,wait,{}))),patch.object(
+                r,'inventory',wraps=r.inventory) as inv,patch.object(r,'scan',wraps=r.scan) as scans,patch.object(
+                r,'write',wraps=r.write) as writes,patch.object(r.host,'open_source',wraps=r.host.open_source) as reads:
+            m.run(r,tick)
+            self.assertLessEqual(inv.call_count,18)
+            self.assertEqual(reads.call_count,100)
+            self.assertEqual(scans.call_count,1)
+            self.assertLessEqual(writes.call_count,18)
+            self.assertEqual(r.git('rev-list','--count','main'),'2')

@@ -90,17 +90,21 @@ def build(r,group,out,auto=False,standalone=False):
             events=events[found[0]:found[-1]+1]
             for e in events:e['unconfirmed']=not included(e)
         if not events and not auto:raise ValueError('no events yet')
+        versions=r.extension('versions')
+        data=versions.analyze(events,r.extension('adapters').CLIENTS)
+        info=dict(build=r.build_id(),analysis=data['summary'])
         if auto:
             with tempfile.TemporaryDirectory(dir=r.HOME) as tmp:
                 path=Path(tmp)
                 obj=dict(trailhistory_version=r.VERSION,steps=events,base=events[0]['parent'] if events else None,head=r.head(),
                          complete_range=not (r.HOME/'history.git/shallow').exists())
-                document(path,obj,None,True)
+                obj.update(info)
+                document(path,obj,None,True,data)
                 r.scan(path)
                 os.replace(path/'index.html',r.HOME/'latest.html')
                 return obj['head']
         out.mkdir(mode=0o700,parents=True,exist_ok=True)
-        dest=out/((group or 'project')+'-'+events[-1]['commit'][:10]+('-v5-'+str(r.read(r.HOME/'graph.json',{}).get('revision',0))+('-source' if standalone else '')))
+        dest=out/((group or 'project')+'-'+events[-1]['commit'][:10]+('-v6-'+info['build']+'-'+str(r.read(r.HOME/'graph.json',{}).get('revision',0))+('-source' if standalone else '')))
         if dest.exists():
             if standalone:r.extension('replay').verify(dest,executable=r.GIT)
             print(dest/'index.html')
@@ -112,17 +116,19 @@ def build(r,group,out,auto=False,standalone=False):
                 args=[e['parent'],e['commit'],'--']
                 if not e['files'] or e.get('unconfirmed'):continue
                 # Preserve bytes and trailing whitespace for replay.
-                data=diff(r,*args)
+                patch_bytes=diff(r,*args)
                 name=f'{n:03d}-{e["commit"][:9]}.patch'
-                (path/name).write_bytes(data)
+                (path/name).write_bytes(patch_bytes)
                 e['patch']=name
             obj=dict(trailhistory_version=r.VERSION,format=1,base=events[0]['parent'],head=events[-1]['commit'],steps=events,
                      complete_range=bool(events[0]['parent']) and not any(e.get('unconfirmed') for e in events),
                      notice='Project step index only. Original agent traces and source baseline are not included.')
             obj.update(format=3,source_replay=False,environment_verified=False)
+            obj.update(info)
+            versions.export(path,data)
             if standalone:baseline(r,path,obj)
             (path/'timeline.json').write_text(json.dumps(obj,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
-            document(path,obj,group)
+            document(path,obj,group,data=data)
             if standalone:
                 replay=r.extension('replay')
                 checks={f.name:replay.digest(f) for f in path.iterdir()}
@@ -170,7 +176,7 @@ def graph(events):
     return ''.join(parts)+'</section>'
 
 
-def document(path,obj,group,auto=False):
+def document(path,obj,group,auto=False,data=None):
     esc=html.escape
     events=obj['steps']
     title=esc(group or '项目修改历史')
@@ -187,10 +193,40 @@ header{overflow-wrap:anywhere}
     if obj.get('source_replay'):
         parts[-1]='<p>含完整受监控基线源码和逐步补丁。解压后执行 <code>python3 -I replay.py</code> 核验每一步。未打包运行环境、素材或对话。请勿直接公开。</p>'
     if not obj['complete_range']:parts.append('<p>部分历史缺失或有归属不明的步骤，不能直接完整重放。</p>')
-    parts.append('<a href="timeline.json">查看 JSON 索引</a></header><h2>按提交顺序浏览（采集时间）</h2><p><input type="search" placeholder="筛选会话、来源或文件" aria-label="筛选" oninput="for(const item of document.querySelectorAll(\'article\'))item.hidden=!item.textContent.toLowerCase().includes(this.value.toLowerCase());for(const block of document.querySelectorAll(\'details\')){block.open=!!this.value;block.hidden=!block.querySelector(\'article:not([hidden])\')}"></p>')
-    if auto:
-        parts[-1]=parts[-1].replace('<a href="timeline.json">查看 JSON 索引</a>','自动更新 · 本地近期记录 · 按任务标签、会话短编号或文件名筛选')
-    parts[-1]=parts[-1].replace('</header>','</header>'+graph(events))
+    if not auto:
+        parts.append('<a href="timeline.json">步骤 JSON</a>　<a href="versions.json">版本 JSON</a>　<a href="versions.schema.json">Schema</a>　<a href="versions.csv">下载 CSV</a>')
+    parts.append('</header>')
+    if data:
+        stats=data['summary']
+        parts.append(f"""<section class="chain"><small>BUILD {esc(obj['build'])} · SOURCE VERSIONS</small>
+<h2>{stats['versions']} 个源码版本　·　{stats['multiple_clients']} 个有多客户端活动</h2>
+<p>测试退出成功 {stats['passed']}　失败 {stats['failed']}　未知 {stats['unknown']}　受阻或工具错误 {stats['sandbox_unavailable']+stats['tool_error']}</p>
+<p>{stats['changes_without_result']} 个改动版本缺少单独的测试退出结果。</p>
+<p class="muted">连续相同的源码树归为一版。客户端仅代表触发来源，不能证明作者或委派关系。测试按采集时的版本展示，无法证明运行全程源码一致。仅统计选中范围的步骤。</p>
+<select id="version" aria-label="源码版本" style="max-width:100%;padding:9px" onchange="filterSteps()"><option value="">全部版本</option>""")
+        for v in data['versions']:
+            labels=','.join(v['clients']) or '未识别客户端'
+            tags=(' · 补录' if v['reconstructed'] else '')+(' · 部分步骤待核对' if v['uncertain_steps'] else '')
+            parts.append(f"""<option value="{v['first']},{v['last']}">步骤 {v['first']}–{v['last']} · {v['tree'][:10]} · {esc(labels)} · {len(v['files'])} 文件 · {len(v['tests'])} 次测试{tags}</option>""")
+        parts.append('</select></section>')
+    parts.append(graph(events))
+    parts.append("""<h2>按提交顺序浏览（采集时间）</h2><p><input type="search" id="query" placeholder="筛选会话、来源或文件" aria-label="筛选" oninput="filterSteps()">　<label><input type="checkbox" id="changes" onchange="filterSteps()"> 只看源码改动</label></p>
+<script>
+function filterSteps(){
+ const query=document.getElementById('query').value.toLowerCase();
+ const changes=document.getElementById('changes').checked;
+ const selection=document.getElementById('version')?.value || '';
+ const [start,end]=selection.split(',').map(Number);
+ document.querySelectorAll('article').forEach((item,i)=>{
+   item.hidden=(changes && !item.hasAttribute("data-change")) || !!(selection && (i+1<start || i+1>end)) || !item.textContent.toLowerCase().includes(query);
+ });
+ for(const block of document.querySelectorAll('details')){
+   block.open=!!(selection || query || changes);
+   block.hidden=!block.querySelector('article:not([hidden])');
+   block.querySelector('summary').hidden=block.open;
+ }
+}
+</script>""")
     def run_key(e):
         if (e['round']!='local' and e['files'] and not e.get('unconfirmed')
                 and e['action'] in ('edit','shell','tool','checkpoint')):
@@ -210,14 +246,17 @@ header{overflow-wrap:anywhere}
         mode={'subagent':'子代理','terminal-child':'跨模型子代理','unresolved':'上游未确认','declared-child':'指定接力','harness':'主会话','cli':'命令行','kimi-app':'桌面','kimi-cli':'命令行','app-cli':'应用或命令行','unknown':'未确认'}.get(e['mode'],e['mode'])
         result=e.get('result','')
         style='bad' if e.get('verification') or re.search(r'exit=(?!0\b)',result) else 'note' if not result and not e['files'] else ''
-        parts.append(f'<article class="{style}"><div><small>{n:02d} · {esc(e["utc"])}</small><br><b>{esc(e["source"])}　{esc(mode)}</b><br><code>{esc(e["session"] or "—")}</code>')
+        changed=' data-change' if e['files'] else ''
+        parts.append(f'<article class="{style}"{changed}><div><small>{n:02d} · {esc(e["utc"])}</small><br><b>{esc(e["source"])}　{esc(mode)}</b><br><code>{esc(e["session"] or "—")}</code>')
         if e.get('trace'):parts.append(f'<br><small>协作链 {esc(e["trace"])} · 第 {e["depth"]+1} 层</small>')
         if e.get('parent_round'):parts.append(f'<br><small>来自 {esc(e["parent_agent"] or "")} · {esc(e["parent_round"])}</small>')
         if e['parent_session']:parts.append(f'<br><small>父会话 {esc(e["parent_session"])}</small>')
         parts.append(f'</div><div><b>{esc(label)}</b>　<code>{e["commit"][:12]} · {esc(e["round"])}</code>')
         if e['task']:parts.append('<p>任务　<code>'+esc(e['task'])+'</code></p>')
         if e.get('unconfirmed'):parts.append('<p>同期其他步骤，归属待核对</p>')
-        if result:parts.append('<p><code>'+esc(result)+'</code></p>')
+        if result:
+            parts.append('<p><code>'+esc(result)+'</code></p>')
+            if e['files']:parts.append('<p>同时观察到源码变化，测试对应版本待核对。</p>')
         if e['files']:parts.append('<p class="muted">上方为触发来源 · 实际修改作者未确认</p>')
         for f in e['files']:parts.append('<p><code>'+esc(f)+'</code></p>')
         if e.get('patch'):parts.append(f'<a href="{e["patch"]}">查看这一步的补丁</a>')

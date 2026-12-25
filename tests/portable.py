@@ -39,7 +39,9 @@ def run(root):
     (src/'other.js').write_bytes(b'old\n')
     for i in range(400):
         (src/('file-'+str(i)+'-long-file-name.js')).write_bytes(b'original\n')
-    (src/'.env').write_bytes(b'ignored')
+    marker=b'OUTSIDE_SCOPE_SENTINEL_4935'
+    (src/'.env').write_bytes(marker)
+    (project/'outside.py').write_bytes(marker)
     cmd(*setup,'install',project,'--scope','src','--no-start')
     initial=head()
     assert len(read('files.json'))==402
@@ -68,6 +70,10 @@ def run(root):
     cmd(*cli,'storage')
     cmd(*cli,'report','--standalone')
     report=next((store/'reports').glob('*-source'))
+    assert not any(marker in f.read_bytes() for f in report.rglob('*') if f.is_file())
+    assert read('settings.json')['repo']==''
+    assert json.loads(cmd(*cli,'analyze','--json'))==json.loads((report/'versions.json').read_bytes())
+    assert not (store/'share').exists() and not (store/'sync.json').exists()
     if os.environ.get('GITHUB_ACTIONS')=='true':shutil.copytree(report,SRC/'exchange')
     out=root/'重放 demo'
     cmd(sys.executable,'-IB',report/'replay.py','--out',out)
@@ -91,6 +97,24 @@ def run(root):
             time.sleep(.3)
     finally:
         cmd(tool,'stop')
+    # Check project isolation and accidental selection of a parent conversation.
+    secondary=store/'projects/second'
+    other_cli=cli+['--project','second']
+    event=dict(cwd=str(root),session_id='outer',turn_id='one',prompt=marker.decode(),hook_event_name='UserPromptSubmit')
+    for kind,extra in [('codex',{}),('deepseek',dict(hook_event_name='PostToolUse',tool_name='edit',
+            tool_input=dict(file_path=str(sample)),tool_response={'output':marker.decode()}))]:
+        if extra:sample.write_bytes(b'changed')
+        subprocess.run([*cli,kind],input=json.dumps(event|extra).encode(),env=env,cwd=root,check=True)
+    assert not (secondary/'links').exists()
+    assert marker not in cmd(*other_cli,'log')
+    current=json.loads(cmd(*other_cli,'cleanup'))
+    assert current['steps']==2 and current['local']
+    cmd(*other_cli,'cleanup','clear','--confirm','incorrect',fail=True)
+    reset=json.loads(cmd(*other_cli,'cleanup','clear','--confirm',current['head']))
+    assert reset['steps']==0 and reset['can_undo'] and head()==before
+    cmd(*other_cli,'cleanup','undo','--confirm',reset['backup'])
+    assert json.loads(cmd(*other_cli,'cleanup'))['head']==current['head'] and sample.read_bytes()==b'changed'
+    assert not (secondary/'undo-clear').exists() and report.exists()
     cmd(*setup,'uninstall')
     assert not tool.exists() and head()==before
     cmd(*setup,'restore')

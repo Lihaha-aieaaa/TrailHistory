@@ -35,12 +35,13 @@ def package(platform,cache,out):
         folder.mkdir()
         for f in FILES+['selftest.py','README.md','launcher.py']:shutil.copyfile(ROOT/f,folder/f)
         with tarfile.open(py) as archive:archive.extractall(folder,filter='data')
+        # Ship the scanner binary and its license only, never credential examples from docs.
         if platform=='windows':
-            with zipfile.ZipFile(leak) as z:z.extractall(folder/'scanner')
+            with zipfile.ZipFile(leak) as z:z.extractall(folder/'scanner',members=['LICENSE','gitleaks.exe'])
             (folder/'TrailHistory.cmd').write_bytes(b'@echo off\r\ncd /d "%~dp0"\r\n"python\\python.exe" -IB launcher.py\r\nif errorlevel 1 pause\r\n')
             shutil.make_archive(str(out/('TrailHistory-'+name)),'zip',tmp,'TrailHistory')
         else:
-            with tarfile.open(leak) as archive:archive.extractall(folder/'scanner',filter='data')
+            with tarfile.open(leak) as archive:archive.extractall(folder/'scanner',members=[archive.getmember(n) for n in ('LICENSE','gitleaks')],filter='data')
             (folder/'scanner/gitleaks').chmod(0o755)
             launch=folder/('TrailHistory.command' if platform=='mac' else 'TrailHistory.sh')
             launch.write_text('#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\nexec ./python/bin/python3.13 -IB launcher.py\n')
