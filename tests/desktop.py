@@ -31,6 +31,8 @@ def test(src,root):
             if isinstance(item,ttk.Button) and '选择项目文件夹' in item.cget('text'):item.invoke()
         start.invoke()
         assert menu==[(app.STORE/'latest.html').as_uri()],menu
+        # A new login does not inherit the installer's temporary MinGit PATH.
+        if os.name=='nt':os.environ['PATH']=os.environ['SYSTEMROOT']+'\\System32'
         (project/'src/demo.py').write_bytes(b'n=2\r\n')
         app.call(app.config()['python'],app.STORE/'recorder.py','capture')
         dest=root/'export'
@@ -54,9 +56,13 @@ def test(src,root):
     messagebox.showerror=failure
     if os.name=='nt':
         os.environ['PATH']=os.environ['SYSTEMROOT']+'\\System32'
+    if app.MAC:
+        # Never register a test launchd job in the real user's GUI domain.
+        install=app.install
+        app.install=lambda root,scope,flags:install(root,scope,[*flags,'--no-start'])
     app.main()
     cfg=app.config()
-    assert cfg['scope']==['src'] and cfg['autostart'] and not cfg['codex'] and not cfg['claude']
+    assert cfg['scope']==['src'] and (app.MAC or cfg['autostart']) and not cfg['codex'] and not cfg['claude']
     assert Path(cfg['python']).is_relative_to(app.TOOLS)
     assert Path(cfg['scanner']).is_relative_to(app.TOOLS)
     try:

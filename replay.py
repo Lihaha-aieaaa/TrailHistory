@@ -8,7 +8,7 @@ def digest(path):
 def require(ok,reason):
     if not ok:raise ValueError(reason)
 
-def verify(folder,output=None):
+def verify(folder,output=None,*,executable=None):
     folder=Path(folder).resolve()
     def file(name):
         require(isinstance(name,str) and re.fullmatch(r'[a-zA-Z0-9_.-]+',name) and name not in ('.','..'),'invalid file name')
@@ -21,9 +21,10 @@ def verify(folder,output=None):
     require({'base.patch','timeline.json','environment.json','replay.py'}<=manifest.keys(),'incomplete manifest')
     obj=json.loads(file('timeline.json').read_text(encoding='utf-8'))
     require(obj['source_replay'] and obj['steps'] and obj['base'],'missing baseline')
-    executable='/usr/bin/git' if sys.platform=='darwin' else next(
-        (str(Path(d)/('git.exe' if os.name=='nt' else 'git')) for d in os.get_exec_path()
-         if Path(d).is_absolute() and (Path(d)/('git.exe' if os.name=='nt' else 'git')).is_file()),None)
+    if executable is None:
+        executable='/usr/bin/git' if sys.platform=='darwin' else next(
+            (str(Path(d)/('git.exe' if os.name=='nt' else 'git')) for d in os.get_exec_path()
+             if Path(d).is_absolute() and (Path(d)/('git.exe' if os.name=='nt' else 'git')).is_file()),None)
     require(executable and Path(executable).is_absolute(),'Git missing from PATH')
     env={k:os.environ[k] for k in ('PATH','SYSTEMROOT','WINDIR','TEMP','TMP') if k in os.environ}
     with tempfile.TemporaryDirectory() as td:

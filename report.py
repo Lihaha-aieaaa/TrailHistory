@@ -102,7 +102,7 @@ def build(r,group,out,auto=False,standalone=False):
         out.mkdir(mode=0o700,parents=True,exist_ok=True)
         dest=out/((group or 'project')+'-'+events[-1]['commit'][:10]+('-v5-'+str(r.read(r.HOME/'graph.json',{}).get('revision',0))+('-source' if standalone else '')))
         if dest.exists():
-            if standalone:r.extension('replay').verify(dest)
+            if standalone:r.extension('replay').verify(dest,executable=r.GIT)
             print(dest/'index.html')
             return dest
         with tempfile.TemporaryDirectory(dir=out) as temp:
@@ -127,7 +127,7 @@ def build(r,group,out,auto=False,standalone=False):
                 replay=r.extension('replay')
                 checks={f.name:replay.digest(f) for f in path.iterdir()}
                 (path/'SHA256.json').write_text(json.dumps(checks,sort_keys=True,indent=2)+'\n')
-                replay.verify(path)
+                replay.verify(path,executable=r.GIT)
             r.scan(path)
             path.rename(dest)
         print(dest/'index.html')
