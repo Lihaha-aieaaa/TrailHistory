@@ -68,6 +68,7 @@ def run(root):
     cmd(*cli,'storage')
     cmd(*cli,'report','--standalone')
     report=next((store/'reports').glob('*-source'))
+    if os.environ.get('GITHUB_ACTIONS')=='true':shutil.copytree(report,SRC/'exchange')
     out=root/'重放 demo'
     cmd(sys.executable,'-IB',report/'replay.py','--out',out)
     for path in src.iterdir():

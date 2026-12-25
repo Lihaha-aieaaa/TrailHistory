@@ -41,3 +41,48 @@ jobs:
       - run: python -IB selftest.py
       - run: python -IB tests/portable.py
         if: success() || failure()
+      - uses: actions/upload-artifact@v4
+        with:
+          name: evidence-${{ runner.os }}
+          path: exchange/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Install disposable CLI clients
+        run: npm install --prefix client-fixture --no-audit --no-fund @openai/codex@0.167.0 @anthropic-ai/claude-code@2.1.358
+      - name: Real clients with loopback model
+        timeout-minutes: 4
+        env:
+          CLI_BIN: ${{ github.workspace }}/client-fixture/node_modules/.bin
+        run: python -IB tests/clients.py
+  replay:
+    needs: portable
+    if: always() && !cancelled()
+    runs-on: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: ubuntu-latest, source: Windows}
+          - {target: windows-latest, source: Linux}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: evidence-${{ matrix.source }}
+          path: imported
+      - name: Reconstruct foreign tree and compare bytes
+        shell: python
+        run: |
+          import importlib.util, pathlib
+          spec=importlib.util.spec_from_file_location('replay','replay.py')
+          replay=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(replay)
+          out=pathlib.Path('restored')
+          assert replay.verify('imported',out)==1
+          files={p.relative_to(out).as_posix():p.read_bytes() for p in out.rglob('*') if p.is_file()}
+          expected={f'src/file-{i}-long-file-name.js':b'original\n' for i in range(400)}
+          expected.update({'src/地图 [1].py':b'n=2\r\n','src/new.py':b'x=1\n'})
+          assert files==expected
+          print('Replayed 402 files byte-for-byte')
