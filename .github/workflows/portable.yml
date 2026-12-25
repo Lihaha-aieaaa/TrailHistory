@@ -13,10 +13,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
       - name: Install pinned Gitleaks
@@ -41,7 +41,7 @@ jobs:
       - run: python -IB selftest.py
       - run: python -IB tests/portable.py
         if: success() || failure()
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: evidence-${{ runner.os }}
           path: exchange/
@@ -65,10 +65,10 @@ jobs:
           - {target: ubuntu-latest, source: Windows}
           - {target: windows-latest, source: Linux}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: evidence-${{ matrix.source }}
           path: imported

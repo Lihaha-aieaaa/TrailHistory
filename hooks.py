@@ -11,7 +11,8 @@ def definitions(cfg,runtime,kind='codex'):
     args=[cfg['python'],'-IB',str(runtime),kind]
     if os.name=='nt':
         if any(c in arg for arg in args for c in '%!&|<>^'):raise ValueError('Unsafe Windows hook path')
-        cmd=subprocess.list2cmdline(args)
+        # Claude runs project commands in Git Bash, where bare backslashes escape characters.
+        cmd=shlex.join([arg.replace(chr(92),'/') for arg in args]) if kind=='claude' else subprocess.list2cmdline(args)
     else:cmd=shlex.join(args)
     return {event:{'hooks':[{'type':'command','command':cmd,'timeout':15}]}
             for event in PROJECT_HOOKS[kind][1]}
