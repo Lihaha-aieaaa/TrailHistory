@@ -15,7 +15,7 @@ def kimi(base,root,state,emit,mode,cache,classify):
     stamp=(stat.st_ino,stat.st_size,stat.st_mtime_ns)
     if cache.get('stamp')!=stamp:
         entries={}
-        with idx.open() as f:
+        with idx.open(encoding='utf-8') as f:
             for line in f:
                 try:row=json.loads(line)
                 except ValueError:continue

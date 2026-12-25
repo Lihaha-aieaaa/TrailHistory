@@ -1,14 +1,28 @@
 #!/opt/homebrew/bin/python3 -IB
 """Local, source-only history for one project. Never execute commands from hook input."""
-import argparse, contextlib, fcntl, hashlib, json, os, re, shutil, stat
+import argparse, contextlib, hashlib, json, os, re, shutil, stat
 import subprocess, sys, tempfile, time
 import importlib.util
 from pathlib import Path
 
-VERSION='0.6.1'
-RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml')
+VERSION='0.7.0-beta.1'
+RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py')
 BASE=Path(__file__).resolve().parent
-CFG=globals().get('project_config') or json.loads((BASE/'settings.json').read_text())
+_modules={}
+
+def context():
+    return sys.modules[__name__]
+
+def extension(name):
+    if name in _modules:return _modules[name]
+    spec=importlib.util.spec_from_file_location(name,Path(__file__).resolve().with_name(name+'.py'))
+    mod=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _modules[name]=mod
+    return mod
+
+host=extension('host')
+CFG=globals().get('project_config') or json.loads((BASE/'settings.json').read_text(encoding='utf-8'))
 HOME=Path(CFG.get('home',BASE))
 ROOT=Path(CFG['root'])
 REPO=CFG['repo']
@@ -16,6 +30,7 @@ REPO_ID=CFG['repo_id']
 GH=CFG['gh']
 URL='https://github.com/'+REPO+'.git' if REPO else 'local-only'
 SCANNER=Path(CFG['scanner'])
+GIT=CFG.get('git') or host.git_exe()
 SCOPE=set(CFG['scope'])
 EXTRA=set(CFG.get('extra',[]))
 SKIP={'addons','dist','build','node_modules','vendor','preview','cache','logs','archive','backups',
@@ -42,25 +57,25 @@ def inventory():
     def fail(e):raise e
     for d,dirs,files in os.walk(ROOT,onerror=fail,followlinks=False):
         w=Path(d)
-        dirs[:]=[s for s in dirs if (w!=ROOT or s in SCOPE) and s.lower() not in SKIP and not s.startswith('.') and not s.endswith('.app') and not (w/s).is_symlink()]
+        dirs[:]=[s for s in dirs if (w!=ROOT or s in SCOPE) and s.lower() not in SKIP and not s.startswith('.') and not s.endswith('.app') and not host.linked(w/s)]
         for n in files:
             p=w/n;r=p.relative_to(ROOT).as_posix()
             if not allowed(r):continue
             st=p.lstat()
-            if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size>1024*1024:raise RuntimeError('unsafe link or oversized source: '+r)
+            if host.linked(p) or not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size>1024*1024:raise RuntimeError('unsafe link or oversized source: '+r)
             items[r]=[st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_mode,st.st_ino]
     if sum(x[0] for x in items.values())>32*1024**2:raise RuntimeError('source size limit')
     return items
 
 def write(path,data):
     tmp=path.with_name(f'.{path.name}.{os.getpid()}.{time.monotonic_ns()}.new')
-    tmp.write_text(json.dumps(data,ensure_ascii=False,sort_keys=True));os.replace(tmp,path)
+    tmp.write_text(json.dumps(data,ensure_ascii=False,sort_keys=True),encoding='utf-8');os.replace(tmp,path)
 def read(path,default=None):
-    return json.loads(path.read_text()) if path.is_file() else default
+    return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else default
 
 def execute(argv,cwd=None,timeout=60,stdin=None):
-    env={k:v for k,v in os.environ.items() if k in ('HOME','USER','LOGNAME','TMPDIR','LANG','PATH','LC_ALL','SSH_AUTH_SOCK','__CF_USER_TEXT_ENCODING')}
-    env.update(GIT_CONFIG_GLOBAL='/dev/null',GIT_CONFIG_NOSYSTEM='1',GIT_TERMINAL_PROMPT='0',
+    env=host.environment()
+    env.update(GIT_CONFIG_GLOBAL=os.devnull,GIT_CONFIG_NOSYSTEM='1',GIT_ATTR_NOSYSTEM='1',GIT_TERMINAL_PROMPT='0',
                GH_PROMPT_DISABLED='1',GH_NO_UPDATE_NOTIFIER='1',GH_HOST='github.com',LC_ALL='en_US.UTF-8')
     p=subprocess.run(argv,cwd=cwd or HOME,capture_output=True,input=stdin,env=env,timeout=timeout)
     if p.returncode:
@@ -73,8 +88,7 @@ def copy_checked(out,items,names=None):
     for rel in (items if names is None else names):
         st=items[rel]
         p=ROOT/rel
-        if p.resolve()!=p:raise RuntimeError('link detected')
-        with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW),'rb') as f:
+        with host.open_source(p) as f:
             if os.fstat(f.fileno()).st_ino!=st[4]:raise RuntimeError('source changed')
             b=f.read(1024*1024+1)
         if len(b)!=st[0] or len(b)>1024*1024:raise RuntimeError('source changed during read')
@@ -90,28 +104,25 @@ def scan(out):
     execute([str(SCANNER),'dir','--redact','--no-banner','--ignore-gitleaks-allow','--config',str(Path(__file__).resolve().with_name('gitleaks.toml')),str(out)],timeout=40)
 
 def git(*args,repo=None,stdin=None,timeout=60):
-    return execute(['/usr/bin/git','--git-dir='+str(repo or HOME/'history.git'),
-        '-c','core.hooksPath=/dev/null','-c','gc.auto=0','-c','core.precomposeunicode=false',
+    return execute([GIT,'--git-dir='+str(repo or HOME/'history.git'),
+        '-c','core.hooksPath='+os.devnull,'-c','core.autocrlf=false','-c','gc.auto=0','-c','core.precomposeunicode=false',
         '-c','user.name=Trail History','-c','user.email=history@localhost',
         '-c','credential.helper=', '-c','credential.helper=!'+GH+' auth git-credential',
         '-c','http.followRedirects=false',*args],timeout=timeout,stdin=stdin)
 
-@contextlib.contextmanager
 def lock(name):
-    with (HOME/name).open('a') as f:
-        fcntl.flock(f,fcntl.LOCK_EX)
-        yield
+    return host.locked(HOME/name)
 
 def head():
     return git('rev-parse','--verify','refs/heads/main')
 def reconcile():
     """With capture.lock held, recover the derived cursor after interrupted ref updates."""
     ref=HOME/'history.git/refs/heads/main'
-    try:target=ref.read_text().strip()
+    try:target=ref.read_text(encoding='utf-8').strip()
     except FileNotFoundError:
         # Shallow compaction may pack the main ref. Stay subprocess-free while idle.
         try:
-            refs=(HOME/'history.git/packed-refs').read_text().splitlines()
+            refs=(HOME/'history.git/packed-refs').read_text(encoding='utf-8').splitlines()
             target=next(line.split()[0] for line in refs if line.endswith(' refs/heads/main'))
         except (FileNotFoundError,StopIteration):target=head()
     if not re.fullmatch('[a-f0-9]{40}',target):target=head()
@@ -143,7 +154,7 @@ def prompt_text(text):
         or Path.home().name.lower() in text.lower()):return ''
     try:
         with tempfile.TemporaryDirectory(dir=HOME,prefix='prompt-') as tmp:
-            (Path(tmp)/'request.txt').write_text(text)
+            (Path(tmp)/'request.txt').write_text(text,encoding='utf-8')
             scan(Path(tmp))
     except (RuntimeError,OSError,subprocess.TimeoutExpired):return ''
     return text
@@ -260,12 +271,15 @@ def event(kind,data):
 def valid_test_path(path):
     return allowed(path) and not BLOCK.search(path) and (ROOT/path).is_file()
 
+def paths_input(names):
+    return b''.join(name.encode('utf-8')+b'\0' for name in names)
+
 def snapshot(kind,task,action,details='',label='',metadata_only=False):
     with lock('capture.lock'):
         path=HOME/'history.git'
         if not path.exists():
             if kind!='baseline':raise RuntimeError('baseline missing')
-            execute(['/usr/bin/git','init','--bare','-b','main',str(path)])
+            execute([GIT,'init','--bare','-b','main',str(path)])
         prev=read(HOME/'files.json',{})
         base=reconcile()["head"] if prev else None
         if not prev and kind!='baseline':raise RuntimeError('missing inventory')
@@ -280,9 +294,9 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False):
             if delta:copy_checked(stage,now,delta)
             if base:git('read-tree',base)
             else:git('read-tree','--empty')
-            if removed:git('--work-tree='+str(stage),'update-index','--force-remove','--',*sorted(removed))
+            if removed:git('--work-tree='+str(stage),'update-index','--force-remove','-z','--stdin',stdin=paths_input(sorted(removed)))
             if delta:
-                git('--work-tree='+str(stage),'add','-f','--',*[str(stage/n) for n in delta])
+                git('--work-tree='+str(stage),'--literal-pathspecs','add','-f','--pathspec-from-file=-','--pathspec-file-nul',stdin=paths_input(delta))
             tree=git('write-tree')
         paths=list(now) if not base else [p for p in git('diff','--name-only','-z',base,tree).split('\x00') if p]
         changed=bool(paths)
@@ -316,7 +330,7 @@ def compact(target,force=False):
     if not force and int(git('rev-list','--count','main'))<=80 and sum(x.stat().st_size for x in path.rglob('*') if x.is_file())<32*1024**2:return
     with tempfile.TemporaryDirectory(dir=HOME,prefix='trim-') as td:
         new=Path(td)/'next.git'
-        execute(['/usr/bin/git','init','--bare','-b','main',str(new)])
+        execute([GIT,'init','--bare','-b','main',str(new)])
         git('fetch','--no-tags','--depth=20',path.as_uri(),'refs/heads/main:refs/heads/main',repo=new)
         if git('rev-parse','main',repo=new)!=target or head()!=target or synced()!=target:return
         git('fsck','--no-dangling',repo=new)
@@ -386,19 +400,6 @@ def record(kind,data,metadata_only=False):
         notice('capture')
     except Exception as exc:notice('capture',exc)
 
-_modules={}
-
-def context():
-    return sys.modules[__name__]
-
-def extension(name):
-    if name in _modules:return _modules[name]
-    spec=importlib.util.spec_from_file_location(name,Path(__file__).resolve().with_name(name+'.py'))
-    mod=importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    _modules[name]=mod
-    return mod
-
 def build_id():
     h=hashlib.sha256()
     for name in RUNTIME:
@@ -409,10 +410,12 @@ def watch():
     extension('monitor').run(context())
 
 def main():
+    host.cli_stdio()
     os.umask(0o077)
     extension('projects').dispatch(context(),sys.argv[1:])
 
 def command(argv):
+    if host.WINDOWS and argv[:1]==['share']:raise ValueError('CommonTraces review is not supported on Windows')
     if argv[:1] in (['share'],['storage']):return extension(argv[0]).main(context(),argv[1:])
     parser=argparse.ArgumentParser(description='项目源码历史')
     parser.add_argument('action',nargs='?',default='status',choices=['status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage'])

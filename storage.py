@@ -10,9 +10,9 @@ def usage(home):
         for name in files:
             path=Path(directory)/name
             label=path.relative_to(home).parts[0] if directory!=str(home) else 'runtime'
-            try:blocks=path.lstat().st_blocks
+            try:info=path.lstat()
             except FileNotFoundError:continue
-            totals[label]=totals.get(label,0)+blocks*512
+            totals[label]=totals.get(label,0)+(info.st_blocks*512 if hasattr(info,'st_blocks') else info.st_size)
     return totals
 
 def guard(r,refresh=False):

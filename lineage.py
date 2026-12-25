@@ -8,7 +8,7 @@ def lookup(home,task,seen=()):
     if not re.fullmatch('[a-f0-9]{10}',task or '') or task in seen or len(seen)>64:return {}
     path=home/'links'/(task+'.json')
     if not path.is_file():return {}
-    link=json.loads(path.read_text())
+    link=json.loads(path.read_text(encoding='utf-8'))
     if link.get('round',task)!=task:return {}
     link.setdefault('round',task)
     edge=link.get('edge')
@@ -33,7 +33,7 @@ def resolve(home,kind,sid,task,mode,parent,manual,launcher,matched,group,inherit
     def current(agent,session):
         path=home/'current'/key(agent+'|'+session)
         if not path.is_file():return {}
-        entry=lookup(home,json.loads(path.read_text()).get('round'))
+        entry=lookup(home,json.loads(path.read_text(encoding='utf-8')).get('round'))
         return entry if entry.get('session')==session and entry.get('agent')==agent else {}
     native=mode=='subagent'
     owner={}
@@ -45,7 +45,7 @@ def resolve(home,kind,sid,task,mode,parent,manual,launcher,matched,group,inherit
         owner=current(kind,parent) if parent else {}
         # Native headers usually prove a session, but not which of multiple turns.
         if owner and any(p.stem!=owner['round'] and row.get('agent')==kind and row.get('session')==parent
-                         for p in (home/'links').glob('*.json') for row in [json.loads(p.read_text())]):
+                         for p in (home/'links').glob('*.json') for row in [json.loads(p.read_text(encoding='utf-8'))]):
             owner={}
     elif manual is not None:
         owner=lookup(home,manual)

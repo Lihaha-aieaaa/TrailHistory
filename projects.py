@@ -31,7 +31,7 @@ def bind(r,name,cfg=None):
     module=importlib.util.module_from_spec(spec)
     # Inherit executable paths only; the default remote and source policy must never leak.
     module.project_config=dict(cfg,home=str(store),scanner=str(r.SCANNER),python=r.CFG['python'],
-                               gh='/usr/bin/false',repo='',repo_id=None)
+                               gh='',git=r.GIT,repo='',repo_id=None)
     sys.modules[spec.name]=module
     spec.loader.exec_module(module)
     return module
@@ -50,11 +50,11 @@ def add(r,a):
     store=directory(r,a.name)
     if a.name in records or store.exists():raise ValueError('Project name in use')
     roots=[r.ROOT,r.HOME,r.BASE,*(Path(c['root']) for c in records.values())]
-    if (not root.is_dir() or root in (Path('/'),Path.home()) or
+    if (not root.is_dir() or root==root.parent or root==Path.home() or
             any(root.is_relative_to(p) or p.is_relative_to(root) for p in roots)):
         raise ValueError('Choose a separate project, outside all registered roots and archives')
     for item in a.scope:
-        if not item or item.startswith('.') or '/' in item or not (root/item).exists() or (root/item).is_symlink():
+        if not r.host.scope_ok(root,item):
             raise ValueError('Invalid top-level scope')
     cfg=dict(root=str(root),scope=sorted(set(a.scope)),identity=[root.stat().st_dev,root.stat().st_ino],
              codex=a.codex,claude=a.claude,sources=a.sources)
@@ -137,6 +137,7 @@ class Workers:
         self.children={}
         self.next=0
     def tick(self):
+        if (self.r.HOME/'uninstalled').exists():return False
         if time.monotonic()<self.next or (self.r.HOME/'maintenance').exists() or (self.r.HOME/'uninstalled').exists():return True
         self.next=time.monotonic()+3
         r=self.r
@@ -163,7 +164,7 @@ def dispatch(r,args):
     if args and args[0] in adapters.CLIENTS:
         if (r.HOME/'uninstalled').exists() or (r.HOME/'maintenance').exists():return
         try:
-            event=adapters.hook(args[0],json.load(sys.stdin),os.environ)
+            event=adapters.hook(args[0],json.load(sys.stdin.buffer),os.environ)
             name=select(r,event.get('cwd'))
             if not name:return
             target=bind(r,name)

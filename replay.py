@@ -1,5 +1,5 @@
 """Offline source tree verification. Never run the project's scripts or tests."""
-import argparse,hashlib,json,os,re,subprocess,tempfile
+import argparse,shutil,sys,hashlib,json,os,re,subprocess,tempfile
 from pathlib import Path
 
 def digest(path):
@@ -15,18 +15,21 @@ def verify(folder,output=None):
         f=folder/name
         require(f.is_file() and not f.is_symlink(),'missing or unsafe file: '+name)
         return f
-    manifest=json.loads(file('SHA256.json').read_text())
+    manifest=json.loads(file('SHA256.json').read_text(encoding='utf-8'))
     for name,checksum in manifest.items():
         require(digest(file(name))==checksum,'checksum mismatch: '+name)
     require({'base.patch','timeline.json','environment.json','replay.py'}<=manifest.keys(),'incomplete manifest')
-    obj=json.loads(file('timeline.json').read_text())
+    obj=json.loads(file('timeline.json').read_text(encoding='utf-8'))
     require(obj['source_replay'] and obj['steps'] and obj['base'],'missing baseline')
+    executable='/usr/bin/git' if sys.platform=='darwin' else shutil.which('git')
+    require(executable and Path(executable).is_absolute(),'Git missing from PATH')
+    env={k:os.environ[k] for k in ('PATH','SYSTEMROOT','WINDIR','TEMP','TMP') if k in os.environ}
     with tempfile.TemporaryDirectory() as td:
         cwd=Path(td).resolve()
         def git(*args,stdin=None):
-            return subprocess.check_output(['/usr/bin/git','-c','core.hooksPath=/dev/null',
+            return subprocess.check_output([executable,'-c','core.hooksPath='+os.devnull,
                 '-c','core.precomposeunicode=false','-c','core.autocrlf=false',*args],input=stdin,cwd=cwd,
-                env={'HOME':td,'PATH':'/usr/bin:/bin','GIT_CONFIG_GLOBAL':'/dev/null','GIT_CONFIG_NOSYSTEM':'1'},
+                env=env|{'HOME':td,'GIT_CONFIG_GLOBAL':os.devnull,'GIT_CONFIG_NOSYSTEM':'1','GIT_ATTR_NOSYSTEM':'1'},
                 timeout=120).decode().strip()
         git('init','--quiet','--template=')
         git('read-tree','--empty')
@@ -48,7 +51,7 @@ def verify(folder,output=None):
             require(not output.exists(),'choose a new output directory')
             require(all(line.startswith(('100644 ','100755 ')) for line in git('ls-files','-s').splitlines()),'non-regular file')
             output.mkdir(mode=0o700)
-            git('checkout-index','--all','--prefix='+str(output)+'/')
+            git('checkout-index','--all','--prefix='+output.as_posix()+'/')
     return len(obj['steps'])
 
 if __name__=='__main__':

@@ -1,22 +1,25 @@
-"""TrailHistory macOS multi-project installer. Run with Python 3.10+."""
-import contextlib,fcntl,time
+"""TrailHistory multi-project installer. Run with Python 3.10+."""
+import contextlib,time
 import argparse,importlib.util,json,os,plistlib,re,shlex,shutil,subprocess,sys,tempfile
 from pathlib import Path
 os.umask(0o077)
 src=Path(__file__).resolve().parent
+spec=importlib.util.spec_from_file_location('host',src/'host.py')
+host=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(host)
 home=Path.home()
 base=home/'.local/share/trail-history'
-binary=home/'.local/bin/trail-history'
+binary=home/'.local/bin'/('trail-history.cmd' if host.WINDOWS else 'trail-history')
 label='org.local.trail-history'
 plist=home/'Library/LaunchAgents'/(label+'.plist')
-domain='gui/'+str(os.getuid())
+domain='gui/'+str(os.getuid()) if host.MAC else None
 runtime=base/'recorder.py'
 command=base/'run'
 manifest=json.loads((src/'manifest.json').read_text())
 def require(ok,message):
     if not ok:raise SystemExit(message)
 def tool(path):
-    file=shutil.which(path)
+    file=shutil.which(path) if not host.WINDOWS or Path(path).is_absolute() else next((str(Path(d)/(path if path.endswith('.exe') else path+'.exe')) for d in os.get_exec_path() if Path(d).is_absolute() and (Path(d)/(path if path.endswith('.exe') else path+'.exe')).is_file()),None)
     require(file,'Missing dependency: '+path)
     return str(Path(file).absolute())
 def launch(*args):
@@ -37,7 +40,7 @@ def atomic(path,data,mode=0o600):
     os.replace(f.name,path)
 
 def replace(tx,path,data,mode=0o600):
-    require(not path.is_symlink(),'Refusing linked file '+path.name)
+    require(not host.linked(path),'Refusing linked file '+path.name)
     if path.exists():tx.callback(atomic,path,path.read_bytes(),path.stat().st_mode&0o777)
     else:tx.callback(path.unlink,missing_ok=True)
     atomic(path,data,mode)
@@ -73,13 +76,23 @@ def install_files(cfg,tx,upgrade=False):
     cfg.update(version=manifest['version'],schema=1)
     replace(tx,base/'settings.json',json.dumps(cfg).encode())
     replace(tx,base/'LICENSE',(src/'LICENSE').read_bytes())
-    cmd=shlex.join([cfg['python'],'-IB',str(runtime)])
-    replace(tx,command,('#!/bin/sh\nexec '+cmd+' "$@"\n').encode(),0o700)
+    if host.WINDOWS:
+        # The entrypoint is relative to .local/bin and does not need symlink privileges.
+        data=b'@echo off\r\nsetlocal DisableDelayedExpansion\r\nchcp 65001 >nul\r\n'+('"'+cfg['python'].replace('%','%%')+'" -IB "%~dp0..\\share\\trail-history\\recorder.py" %*\r\n').encode()
+    else:
+        cmd=shlex.join([cfg['python'],'-IB',str(runtime)])
+        data=('#!/bin/sh\nexec '+cmd+' "$@"\n').encode()
+    replace(tx,command,data,0o700)
     r=loader()
     require(r.VERSION==cfg['version'] and list(r.RUNTIME)==manifest['runtime'],'Runtime mismatch')
     for name in r.RUNTIME:
         if name.endswith('.py') and name!='recorder.py':r.extension(name[:-3])
     return r
+
+def owned():
+    if host.WINDOWS:
+        return not host.linked(binary) and binary.is_file() and binary.read_bytes()==command.read_bytes()
+    return binary.is_symlink() and binary.readlink() in (runtime,command)
 
 def register(cfg):
     require(not binary.exists() and not binary.is_symlink(),'Command already exists')
@@ -88,8 +101,13 @@ def register(cfg):
         r.extension('hooks').update(cfg,runtime,tx)
         r.extension('projects').hooks(r,tx)
         binary.parent.mkdir(parents=True,exist_ok=True)
-        binary.symlink_to(command)
-        tx.callback(binary.unlink)
+        if host.WINDOWS:
+            with binary.open('xb') as f:
+                tx.callback(binary.unlink)
+                f.write(command.read_bytes())
+        else:
+            binary.symlink_to(command)
+            tx.callback(binary.unlink)
         if not cfg['manual']:
             plist.parent.mkdir(parents=True,exist_ok=True)
             with plist.open('xb') as f:
@@ -104,16 +122,16 @@ def register(cfg):
     print('Optional DeepSeek Harness plugin file:',base/'bridge.mjs')
 def install(a):
     root=Path(a.project).expanduser().resolve(strict=True)
-    require(root.is_dir() and root not in (home,Path('/')) and not base.is_relative_to(root),'Choose a project folder')
+    require(root.is_dir() and root!=home and root.parent!=root and not base.is_relative_to(root) and not root.is_relative_to(base),'Choose a project folder')
     require(not base.exists() and not base.is_symlink(),'An archive already exists. Use check or restore.')
     require(not binary.exists() and not binary.is_symlink() and not plist.exists() and not plist.is_symlink(),'Existing command or LaunchAgent')
     for item in a.scope:
-        require(item and item not in ('.','..') and not item.startswith('.') and '/' not in item
-            and (root/item).exists() and not (root/item).is_symlink(),'Invalid top-level scope: '+item)
+        require(host.scope_ok(root,item),'Invalid top-level scope: '+item)
     cfg=dict(root=str(root),scope=sorted(set(a.scope)),identity=[root.stat().st_dev,root.stat().st_ino],
-        gh='/usr/bin/false',repo=a.github,repo_id=None,scanner=tool(a.scanner),python=sys.executable,
-        manual=a.no_start,codex=a.codex,claude=a.claude)
+        gh='',git=host.git_exe(),repo=a.github,repo_id=None,scanner=tool(a.scanner),python=sys.executable,
+        manual=a.no_start or not host.MAC,codex=a.codex,claude=a.claude)
     if a.github:
+        require(not host.WINDOWS,'Private GitHub sync is not enabled on Windows in this beta')
         require(re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+',a.github),'Expected OWNER/REPO')
         cfg['gh']=tool('gh')
         require(re.fullmatch('/[a-zA-Z0-9_./+-]+',cfg['gh']),'Unsupported gh path')
@@ -130,7 +148,7 @@ def install(a):
         if a.sources:(base/'sources.enabled').touch()
         if a.github:
             r.private()
-            require(not r.execute(['/usr/bin/git','-c','credential.helper=', '-c','credential.helper=!'+r.GH+' auth git-credential','-c','http.followRedirects=false','ls-remote','--heads',r.URL]),'Use an empty private repository')
+            require(not r.execute([r.GIT,'-c','credential.helper=', '-c','credential.helper=!'+r.GH+' auth git-credential','-c','http.followRedirects=false','ls-remote','--heads',r.URL]),'Use an empty private repository')
         items=r.inventory()
         require(items and all(any(Path(p).parts[0]==s for p in items) for s in a.scope),'Scope contains no eligible source files')
         print('Eligible files:',len(items))
@@ -141,12 +159,12 @@ def install(a):
         shutil.rmtree(base)
         raise
 def uninstall(cfg):
-    if plist.exists():
+    if host.MAC and plist.exists():
         require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed. Inspect it manually.')
         if subprocess.run(['/bin/launchctl','print',domain+'/'+label],capture_output=True).returncode==0:
             launch('bootout',domain+'/'+label)
         plist.unlink()
-    if binary.is_symlink() and binary.readlink() in (runtime,command):binary.unlink()
+    if owned():binary.unlink()
     r=loader()
     with contextlib.ExitStack() as tx:
         r.extension('hooks').update(cfg,runtime,tx,True)
@@ -155,8 +173,8 @@ def uninstall(cfg):
     print('Archive preserved and paused:',base,'\nRemove any manually registered DeepSeek plugin separately.')
 def upgrade(claude=False):
     cfg=json.loads((base/'settings.json').read_text())
-    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0',manifest['version']),'Unsupported version')
-    require(binary.is_symlink() and binary.readlink() in (runtime,command),'Restore before upgrading')
+    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1',manifest['version']),'Unsupported version')
+    require(owned(),'Restore before upgrading')
     if not cfg['manual']:
         require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed')
     paused=base/'paused'
@@ -171,11 +189,7 @@ def upgrade(claude=False):
         if not cfg['manual'] and active():
             stop()
             tx.callback(launch,'bootstrap',domain,str(plist))
-        with (base/'watch.lock').open('a') as lock:
-            for _ in range(40):
-                try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);break
-                except BlockingIOError:time.sleep(.1)
-            else:raise RuntimeError('Stop the foreground watcher before upgrading')
+        with host.locked(base/'watch.lock',timeout=4):
             old=loader()
             with contextlib.ExitStack() as stores,old.lock('push.lock'),old.lock('capture.lock'):
                 if (base/'projects.json').exists():
@@ -196,7 +210,8 @@ def upgrade(claude=False):
                 with tempfile.TemporaryDirectory(dir=base) as tmp:
                     (Path(tmp)/'sample.py').write_text('x=1')
                     r.scan(Path(tmp))
-                if binary.readlink()==runtime:
+                if host.WINDOWS:replace(tx,binary,command.read_bytes())
+                elif binary.readlink()==runtime:
                     binary.unlink()
                     tx.callback(binary.symlink_to,runtime)
                     binary.symlink_to(command)
@@ -208,7 +223,8 @@ def upgrade(claude=False):
     print('Upgraded',r.VERSION,r.build_id(),'Restart any active DeepSeek client to reload the bridge.')
 
 def main():
-    require(sys.platform=='darwin' and sys.version_info>=(3,10),'Requires macOS and Python 3.10+')
+    host.cli_stdio()
+    require(sys.platform in ('darwin','linux','win32') and sys.version_info>=(3,10),'Requires macOS, Linux or Windows and Python 3.10+')
     parser=argparse.ArgumentParser()
     commands=parser.add_subparsers(dest='action',required=True)
     p=commands.add_parser('install')
@@ -237,7 +253,7 @@ def main():
         r.inventory()
         register(r.CFG)
         (base/'uninstalled').unlink(missing_ok=True)
-        subprocess.run([str(binary),'--project','default','resume'],check=True)
+        subprocess.run([r.CFG['python'],'-IB',str(runtime),'--project','default','resume'],check=True)
         return
     r.inventory()
     r.git('fsck','--no-dangling')

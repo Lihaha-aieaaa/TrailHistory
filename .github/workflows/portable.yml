@@ -1,0 +1,43 @@
+name: Portable archive checks
+on:
+  push:
+    branches: [feature/portable-runtime]
+permissions:
+  contents: read
+jobs:
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install pinned Gitleaks
+        shell: python
+        run: |
+          import hashlib, io, os, pathlib, tarfile, urllib.request, zipfile
+          win = os.name == "nt"
+          suffix = "windows_x64.zip" if win else "linux_x64.tar.gz"
+          sha = ("d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e" if win
+                 else "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb")
+          url = "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_" + suffix
+          data = urllib.request.urlopen(url,timeout=60).read()
+          if hashlib.sha256(data).hexdigest()!=sha: raise ValueError("Checksum mismatch")
+          buf = io.BytesIO(data)
+          dest = pathlib.Path(os.environ['RUNNER_TEMP']) / 'scanner'
+          dest.mkdir()
+          tool = dest / ('gitleaks.exe' if win else 'gitleaks')
+          with zipfile.ZipFile(buf) if win else tarfile.open(fileobj=buf) as archive:
+              tool.write_bytes(archive.read(tool.name) if win else archive.extractfile(tool.name).read())
+          tool.chmod(0o755)
+          with open(os.environ['GITHUB_PATH'],'a') as out: print(dest,file=out)
+      - run: python -IB selftest.py
+      - run: python -IB tests/portable.py
+        if: success() || failure()

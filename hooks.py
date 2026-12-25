@@ -1,5 +1,5 @@
 """Merge or remove only the project hooks owned by this runtime."""
-import json,os,shlex,tempfile
+import json,os,shlex,tempfile,subprocess,stat
 from pathlib import Path
 
 PROJECT_HOOKS={
@@ -8,7 +8,11 @@ PROJECT_HOOKS={
 }
 
 def definitions(cfg,runtime,kind='codex'):
-    cmd=shlex.join([cfg['python'],'-IB',str(runtime),kind])
+    args=[cfg['python'],'-IB',str(runtime),kind]
+    if os.name=='nt':
+        if any(c in arg for arg in args for c in '%!&|<>^'):raise ValueError('Unsafe Windows hook path')
+        cmd=subprocess.list2cmdline(args)
+    else:cmd=shlex.join(args)
     return {event:{'hooks':[{'type':'command','command':cmd,'timeout':15}]}
             for event in PROJECT_HOOKS[kind][1]}
 
@@ -24,7 +28,9 @@ def update(cfg,runtime,tx,remove=False):
             merge(Path(cfg['root'])/relative,definitions(cfg,runtime,kind),tx,remove)
 
 def merge(path,entries,tx,remove):
-    if path.parent.is_symlink() or path.is_symlink():raise ValueError('Refusing linked hooks')
+    def linked(p):
+        return p.is_symlink() or (p.exists() and getattr(p.lstat(),'st_file_attributes',0)&stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    if linked(path.parent) or linked(path):raise ValueError('Refusing linked hooks')
     if remove and not path.is_file():return
     if not path.parent.exists():
         path.parent.mkdir()

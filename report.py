@@ -46,9 +46,9 @@ def history(r):
     return events
 
 def diff(r,*args):
-    return subprocess.check_output(['/usr/bin/git','--git-dir='+str(r.HOME/'history.git'),'-c','core.hooksPath=/dev/null',
+    return subprocess.check_output([r.GIT,'--git-dir='+str(r.HOME/'history.git'),'-c','core.hooksPath='+os.devnull,'-c','core.autocrlf=false',
             'diff','--no-ext-diff','--no-textconv','--binary','--full-index','--no-renames',*args],
-            env={'HOME':str(r.HOME),'PATH':'/usr/bin:/bin','GIT_CONFIG_GLOBAL':'/dev/null','GIT_CONFIG_NOSYSTEM':'1'},
+            env=r.host.environment()|{'HOME':str(r.HOME),'GIT_CONFIG_GLOBAL':os.devnull,'GIT_CONFIG_NOSYSTEM':'1','GIT_ATTR_NOSYSTEM':'1'},
             timeout=90)
 
 def baseline(r,path,obj):
@@ -62,7 +62,7 @@ def baseline(r,path,obj):
     def lockfiles(rev):
         return [p for p in r.git('-c','core.quotepath=false','ls-tree','-r','--name-only',rev).splitlines() if Path(p).name in locks]
     info=dict(export_host=dict(system=platform.system(),system_version=platform.release(),arch=platform.machine(),
-              python=platform.python_version(),git=r.execute(['/usr/bin/git','--version'])),
+              python=platform.python_version(),git=r.execute([r.GIT,'--version'])),
               baseline_locks=lockfiles(base),final_locks=lockfiles(obj['head']),
               omitted=['Untracked assets, private settings, installed dependencies and external services'],
               notice='Export host only. Runtime and test reproducibility are unverified.')
@@ -121,7 +121,7 @@ def build(r,group,out,auto=False,standalone=False):
                      notice='Project step index only. Original agent traces and source baseline are not included.')
             obj.update(format=3,source_replay=False,environment_verified=False)
             if standalone:baseline(r,path,obj)
-            (path/'timeline.json').write_text(json.dumps(obj,ensure_ascii=False,indent=2)+'\n')
+            (path/'timeline.json').write_text(json.dumps(obj,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
             document(path,obj,group)
             if standalone:
                 replay=r.extension('replay')
@@ -225,4 +225,4 @@ header{overflow-wrap:anywhere}
         if fold and n==end:parts.append('</details>')
     if not events:
         parts.append('<p class="muted">尚无记录。请修改并保存一个纳入留档的源文件，稍后刷新。</p>')
-    (path/'index.html').write_text(''.join(parts)+'</body></html>')
+    (path/'index.html').write_text(''.join(parts)+'</body></html>',encoding='utf-8')
