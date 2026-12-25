@@ -1,0 +1,192 @@
+"""An installation owns one legacy root and independent, opt-in project stores.
+Each process runs a single recorder context. No project switch mutates another context.
+"""
+import argparse,contextlib,importlib.util,json,os,re,shutil,subprocess,sys,time
+from pathlib import Path
+
+def entries(r):
+    return r.read(r.HOME/'projects.json',{})
+
+def directory(r,name):
+    if not re.fullmatch('[a-z][a-z0-9_-]{0,31}',name) or name=='default':
+        raise ValueError('Use a unique lowercase project name (1–32 characters)')
+    home=r.HOME/'projects'/name
+    if home.resolve()!=home:raise ValueError('Refusing linked storage')
+    return home
+
+def select(r,cwd):
+    if not cwd or not Path(cwd).is_absolute():return None
+    path=Path(cwd).resolve()
+    roots={'default':r.ROOT,**{key:Path(v['root']) for key,v in entries(r).items()}}
+    hits=[name for name,root in roots.items() if path.is_relative_to(root)]
+    return hits[0] if len(hits)==1 else None
+
+def bind(r,name,cfg=None):
+    if name=='default':return r
+    if cfg is None:cfg=entries(r).get(name)
+    if not cfg:raise ValueError('Unknown project')
+    store=directory(r,name)
+    if not store.is_dir():raise ValueError('Missing project store')
+    spec=importlib.util.spec_from_file_location('trail_project_'+name,r.BASE/'recorder.py')
+    module=importlib.util.module_from_spec(spec)
+    # Inherit executable paths only; the default remote and source policy must never leak.
+    module.project_config=dict(cfg,home=str(store),scanner=str(r.SCANNER),python=r.CFG['python'],
+                               gh='/usr/bin/false',repo='',repo_id=None)
+    sys.modules[spec.name]=module
+    spec.loader.exec_module(module)
+    return module
+
+def hooks(r,tx,remove=False):
+    for cfg in entries(r).values():
+        if not (cfg.get('codex') or cfg.get('claude')) or cfg.get('archived'):continue
+        root=Path(cfg['root'])
+        if not root.is_dir() or [root.stat().st_dev,root.stat().st_ino]!=cfg['identity']:
+            raise ValueError('Registered root unavailable or replaced')
+        r.extension('hooks').update(dict(cfg,python=r.CFG['python']),r.BASE/'recorder.py',tx,remove)
+
+def add(r,a):
+    root=Path(a.path).expanduser().resolve(strict=True)
+    records=entries(r)
+    store=directory(r,a.name)
+    if a.name in records or store.exists():raise ValueError('Project name in use')
+    roots=[r.ROOT,r.HOME,r.BASE,*(Path(c['root']) for c in records.values())]
+    if (not root.is_dir() or root in (Path('/'),Path.home()) or
+            any(root.is_relative_to(p) or p.is_relative_to(root) for p in roots)):
+        raise ValueError('Choose a separate project, outside all registered roots and archives')
+    for item in a.scope:
+        if not item or item.startswith('.') or '/' in item or not (root/item).exists() or (root/item).is_symlink():
+            raise ValueError('Invalid top-level scope')
+    cfg=dict(root=str(root),scope=sorted(set(a.scope)),identity=[root.stat().st_dev,root.stat().st_ino],
+             codex=a.codex,claude=a.claude,sources=a.sources)
+    with contextlib.ExitStack() as tx:
+        store.mkdir(parents=True,mode=0o700)
+        tx.callback(shutil.rmtree,store)
+        project=bind(r,a.name,cfg)
+        if a.sources:(store/'sources.enabled').touch()
+        items=project.inventory()
+        if not set(a.scope)<={Path(p).parts[0] for p in items}:raise ValueError('Empty or ineligible scope')
+        project.snapshot('baseline','local','initial')
+        project.extension('report').build(project,None,store,True)
+        r.extension('hooks').update(project.CFG,r.BASE/'recorder.py',tx)
+        records[a.name]=cfg
+        r.write(r.HOME/'projects.json',records)
+        tx.pop_all()
+    print('Local only',a.name,len(items),'files',store/'latest.html')
+    if a.claude:print('Review .claude/settings.local.json and restart Claude Code.')
+    if a.codex:print('Review the three project hooks in Codex.')
+
+def main(r,argv):
+    p=argparse.ArgumentParser(prog='projects')
+    sub=p.add_subparsers(dest='op')
+    sub.add_parser('list')
+    new=sub.add_parser('add')
+    new.add_argument('name')
+    new.add_argument('path')
+    new.add_argument('--scope',action='append',required=True)
+    new.add_argument('--claude',action='store_true')
+    new.add_argument('--codex',action='store_true')
+    new.add_argument('--sources',action='store_true')
+    sub.add_parser('archive').add_argument('name')
+    sub.add_parser('restore').add_argument('name')
+    a=p.parse_args(argv)
+    with r.lock('projects.lock'):
+        if a.op=='add':return add(r,a)
+        records=entries(r)
+        if a.op=='restore':
+            project=bind(r,a.name)
+            if not project.CFG.get('archived'):raise ValueError('Expected an archived project')
+            project.inventory()
+            with contextlib.ExitStack() as tx:
+                r.extension('hooks').update(project.CFG,r.BASE/'recorder.py',tx)
+                records[a.name].pop('archived')
+                project.write(project.HOME/'resumed.json',dict(since=int(time.time()*1000)))
+                (project.HOME/'paused').unlink(missing_ok=True)
+                tx.callback((project.HOME/'paused').touch)
+                r.write(r.HOME/'projects.json',records)
+                tx.pop_all()
+            return
+        if a.op=='archive':
+            project=bind(r,a.name)
+            if project is r or project.CFG.get('archived'):raise ValueError('Expected an active additional project')
+            with contextlib.ExitStack() as tx:
+                if not (project.HOME/'paused').exists():
+                    (project.HOME/'paused').touch()
+                    tx.callback((project.HOME/'paused').unlink)
+                if project.CFG.get('codex') or project.CFG.get('claude'):
+                    root=project.ROOT
+                    if [root.stat().st_dev,root.stat().st_ino]!=project.CFG['identity']:raise ValueError('Root replaced')
+                    r.extension('hooks').update(project.CFG,r.BASE/'recorder.py',tx,True)
+                records[a.name]['archived']=True
+                r.write(r.HOME/'projects.json',records)
+                tx.pop_all()
+            print('Archive retained',project.HOME)
+            return
+        for name,cfg in {'default':r.CFG,**records}.items():
+            home=r.HOME if name=='default' else directory(r,name)
+            beat=r.read(home/'heartbeat.json',{})
+            health='running' if 0<=time.time()-beat.get('time',0)<15 else 'offline'
+            if any(home.glob('*.issue')):health='attention'
+            if (home/'paused').exists():health='paused'
+            if cfg.get('archived'):health='archived'
+            print(name,health,'private sync' if cfg.get('repo') else 'local',cfg['root'])
+
+class Workers:
+    """One watcher per extra root. Reconcile on the existing monitor heartbeat."""
+    def __init__(self,r):
+        self.r=r
+        self.children={}
+        self.next=0
+    def tick(self):
+        if time.monotonic()<self.next or (self.r.HOME/'maintenance').exists() or (self.r.HOME/'uninstalled').exists():return True
+        self.next=time.monotonic()+3
+        r=self.r
+        try:
+            records=entries(r)
+            for name,child in list(self.children.items()):
+                if child.poll() is not None:self.children.pop(name)
+            for name,cfg in records.items():
+                if name in self.children or cfg.get('archived'):continue
+                directory(r,name)
+                self.children[name]=subprocess.Popen([r.CFG['python'],'-IB',str(r.BASE/'recorder.py'),
+                    '--project',name,'watch-worker',str(os.getpid())],stdin=subprocess.DEVNULL)
+            r.notice('projects')
+        except (OSError,ValueError,KeyError) as exc:r.notice('projects',exc)
+        return True
+    def close(self):
+        for child in self.children.values():
+            if child.poll() is None:child.terminate()
+        for child in self.children.values():child.wait(timeout=5)
+
+def dispatch(r,args):
+    adapters=r.extension('adapters')
+    if args[:1]==['projects']:return main(r,args[1:])
+    if args and args[0] in adapters.CLIENTS:
+        if (r.HOME/'uninstalled').exists() or (r.HOME/'maintenance').exists():return
+        try:
+            event=adapters.hook(args[0],json.load(sys.stdin),os.environ)
+            name=select(r,event.get('cwd'))
+            if not name:return
+            target=bind(r,name)
+            if not target.CFG.get('archived') and adapters.enabled(args[0],target.CFG):
+                target.record(args[0],event)
+        except (OSError,ValueError,KeyError,TypeError,AttributeError):return
+        return
+    if args[:1]==['--project']:
+        if len(args)<2:raise ValueError('Expected project name')
+        name=args[1]
+        args=args[2:]
+    elif args[:1]==['watch']:name='default'
+    else:name=select(r,Path.cwd()) or 'default'
+    target=bind(r,name)
+    if target.CFG.get('archived') and args[:1] not in ([],['status'],['tree'],['collab'],['log'],['report'],['diff']):
+        raise ValueError('Archived project')
+    if args[:1]==['watch-worker']:
+        if name=='default' or len(args)!=2 or os.getppid()!=int(args[1]):return
+        parent=int(args[1])
+        def live():
+            return os.getppid()==parent and not (r.HOME/'uninstalled').exists() and not (r.HOME/'maintenance').exists() and not entries(r).get(name,{'archived':True}).get('archived')
+        with target.lock('watch.lock'):
+            if live():target.extension('monitor').run(target,live)
+        return
+    if args[:1]==['watch'] and name!='default':raise ValueError('Use watch once for all projects')
+    target.command(args)

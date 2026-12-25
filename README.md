@@ -1,0 +1,182 @@
+# TrailHistory 0.6.0 · macOS
+
+在每个本地项目里，把受支持的源文件变化、模型会话、父子关系和测试结果按顺序整理到同一张离线时间线。默认只留在本机。可在同一账户登记多个独立项目。属于可审阅的 Python 源码包，未签名，无需管理员权限。
+
+## 先用临时项目试一下
+
+建议从 GitHub Releases 获取 TrailHistory-macOS.zip。安装后的历史目录、导出包和会话可能包含源码或私人信息。
+
+1. 准备命令行 Git、Python 3.10+ 和 Gitleaks。用 Homebrew 时可执行 `brew install python gitleaks`。
+2. 解压后双击 **SelfTest.command**，也可在解压目录运行 `bash SelfTest.command`。它在临时 HOME 中安装、模拟跨客户端事件和失败退出码、检查隐私过滤、重放源码并移除测试目录。不会登记真实项目、启用后台服务、修改客户端信任或调用模型。
+3. 只留源码可双击 **TrailHistory.command**。需要模型事件时请从下方命令行安装开始，按需加 `--claude`、`--codex` 和 `--sources`。DeepSeek 另需注册一次桥接插件。先拿没有私人资料的小项目试用。
+4. 在登记的目录中正常使用客户端，运行一条真实测试。等待约 30 秒后查看 `~/.local/bin/trail-history clients` 和时间线。这个命令只显示项目监听状态和最近事件时间，无法验证当前登录或授权。多项目可用 `~/.local/bin/trail-history --project ridge clients`。
+
+若没有收到事件，先看 `status` 的心跳与异常。核对 Claude Code 是否重新加载项目设置、Codex 三个钩子是否受信任、DeepSeek 所用 profile 是否已加载桥接、Kimi 和 ZCode 是否在安装时启用了 `--sources`。文件记录可独立工作。不要发送完整日志或原始会话来排查。
+
+## Claude Code 快速接入
+
+在解压目录中执行以下命令，将路径和 src 换成自己的项目及顶层源码目录。已有安装请跳到升级命令。安装前请确认可以记录该项目的用户提示词。
+
+```sh
+python3 setup.py install "/path/to/project" --scope src --claude
+python3 setup.py check
+~/.local/bin/trail-history clients
+```
+
+已有通用安装可用 `python3 setup.py upgrade --claude` 为默认项目开启 Claude Code。普通 `upgrade` 保留原设置。已有私有同步的项目也会同步筛查后的 Claude 提示词。要给新项目启用，执行 `~/.local/bin/trail-history projects add demo "/path/to/another-project" --scope src --claude`。
+
+检查项目的 `.claude/settings.local.json` 后重启 Claude Code，按客户端提示审阅权限。不要将这个包含本机路径的文件提交到项目。只在受信任的本地项目中启用。可选项合并六个事件，保留其他设置和钩子。卸载仅移除匹配的条目。
+
+- 按 session_id 和 prompt_id 对齐需求、工具、停止事件。缺少可用轮次编号时跳过钩子，文件监听仍独立运行。默认不读取 Claude 会话文件，不记录助手回答、原始命令输出或后台任务通知。
+- 用 agent_id 区分原生子代理，并关联主会话相同提示轮次。缺少父轮次时不推断。更深层代理的直接上级可能不可见。
+- Codex 或 DeepSeek Harness 从终端启动 Claude Code 时，若项目两端均已启用，且能核对唯一的上游会话号和调用号，会自动连到上游轮次。调用号被隔离或来源冲突时不强行关联。未验证 Claude 启动其他客户端的反向链路。
+- 对 Bash 测试优先使用结构化退出码。失败事件也识别客户端错误首行的数字退出码。未提供数值时显示 `exit=?`，`tool_error=0` 仅表示工具未报告错误。CommonTraces 分享入口仍只支持 Codex。
+
+## 实测范围
+
+在一台 Apple Silicon Mac、macOS 14.4.1、Python 3.13、Gitleaks 8.30.1 上用临时项目验证。模型响应由本机固定返回，客户端、终端命令和读写的会话格式均来自实机。没有评估云端模型能力、账号登录或完整桌面点击流程。
+
+| 客户端 | 实测结果 |
+| --- | --- |
+| Claude Code 2.1.358 | 0.6.0 实测主会话、原生 Agent、Bash 成功与失败、后台通知过滤、Codex 和 DeepSeek 启动 Claude Code。成功用例有通过计数但无数值退出码，失败用例记录为 1。 |
+| Codex CLI 0.167.0 | 真实项目钩子记录提示、测试退出码 0 和 1。另经 app-server 运行一次测试，识别为 desktop/IDE。 |
+| DeepSeek Harness CLI 0.3.0-rc.4 | headless 桥接记录提示、测试退出码 0 和 1。桌面 0.2.2-rc.5 用自带 Electron 和 Cordis 验证模拟事件与调用号传递。 |
+| Kimi Code CLI 2.11.0 | 实测第一轮提示词和工具事件归入同一轮。缺失数值退出码时保留 exit=?，tool_error=0 或 1 表示客户端是否报告工具错误，不能代替退出码。 |
+| Kimi 桌面 3.2.35 | 通过内置内核导入样例轮次，确认读取桌面提示并跳过系统提醒。未跑桌面工具调用。 |
+| ZCode 4.2.1 内置 CLI 0.18.4 | 终端模式和 --surface desktop 可读真实输入和测试退出码。未验证图形界面或实际 GLM 后端。 |
+
+Codex 与 DeepSeek 双向嵌套已确认父子轮次，内层再次启动沙箱在此机受阻，不能算测试通过。Codex 调用 Kimi 或 ZCode 时只得到候选关系。两者都执行了样例测试，Kimi 在嵌套环境中还报告了文件监听 EMFILE 警告。不要依赖候选推断作者。
+
+其余客户端验证基于 0.5.1。该版修正 Kimi 首轮编号和 ZCode 命令行输入识别。升级不重写既有历史。未验证 Intel Mac、Windows 或 Linux。
+
+## 桌面入口
+
+装好下面的依赖后，双击 TrailHistory.command 可选项目和顶层文件范围，确认后开启本地源码留档。以后双击直接打开时间线。需要跨模型或 GitHub 功能时，请在首次安装时用下面的命令行选项。macOS 若拦截未签名的脚本，请审阅源码后在解压目录运行 bash TrailHistory.command。
+
+## 从解压后的目录开始
+
+需要 macOS、命令行 Git、Python 3.10+、支持 dir 子命令的 Gitleaks（开发时用 8.30.1）。如已装 Homebrew，可用 `brew install python gitleaks`。安装前先看代码和计划纳入的目录。
+
+```sh
+python3 setup.py install "/path/to/project" --scope src --scope tests --scope package-lock.json
+python3 setup.py check
+open ~/.local/share/trail-history/latest.html
+```
+
+将路径和 --scope 换成真实项目中存在的顶层文件或文件夹，每项必须有合规源码。工具独立保存选中范围内的起点，不修改项目 Git 分支。默认启动用户级 LaunchAgent，通过文件系统观察变化。修改后等十几秒再刷新页面。手动前台测试可在安装时追加 --no-start，再运行 ~/.local/bin/trail-history watch。
+
+## 安装时可选项
+
+- --claude 启用 Claude Code 项目钩子，详见上方快速接入。
+- --codex 创建项目 .codex/hooks.json。合并已有 hooks 数组，格式冲突时退出。安装后在 Codex 里检查并信任 UserPromptSubmit、PostToolUse、Stop。
+- --sources 从启用后的 Kimi Code 桌面、终端及 ZCode 本地事件中登记该项目的提示词和工具元数据。ZCode 共用存储，无法保证区分 App 与终端，也不能从客户端名称判断实际模型。客户端格式可能变化，定期检查 status。
+- --github OWNER/REPO 需要已登录的 gh 和新建的空私有仓库。明确启用后自动上传选中的源码历史、合规提示词和步骤摘要。每次同步前检查仓库身份、权限和私有状态。已确认同步后才允许压缩本地历史，超过 80 条或 32 MiB 时保留最近 20 条。纯本地模式使用软阈值。
+- --scanner /absolute/path/to/gitleaks 可以指定扫描器位置。
+
+DeepSeek Harness 用户可额外在受支持的本地 profile 的 cordis.patch.yml 末尾按以下格式注册插件，先备份配置。把路径换成安装输出的绝对路径并重启该 profile。不要重复注册。
+
+```yaml
+- insert:
+    - id: trail-history
+      name: "/absolute/path/to/bridge.mjs"
+```
+
+以上模型接入会记录筛查后的用户提示词。过滤器可能漏掉敏感信息。请避免处理含私密数据的目录，不要在提示词里放凭证。提示词含“不要留档”会跳过该条文本，文件变化仍在监测范围。
+
+## 查询和交接
+
+```sh
+T="$HOME/.local/bin/trail-history"
+"$T" status
+"$T" collab
+"$T" traces
+"$T" report
+"$T" report map-01
+```
+
+在不同主会话的提示开头加同一个 [任务:map-01] 即可按标签筛选。可省略标签，默认按项目合并。跨工具委派给 Kimi 或 ZCode 时，提示开头可加 [接力:0123456789]，将数字替换为 traces 里的父轮次短编号。只有本地找到该轮次才标记指定接力。这是人为声明。应用自身提供的子代理关系另行显示。重叠修改、快速写入后立即撤销、没有工作目录的聊天和被过滤的文件可能丢失或合并。缺少退出码时显示 ?。
+
+自动更新的 latest.html 只保留一份。report 按需另存 HTML、timeline.json 和每个修改步骤的补丁。导出包不含起点代码和原始对话，需另备对应的起点文件树。步骤父提交、文件树和会话短编号用于对照。范围夹杂其他任务时标明未确认并跳过其补丁。分享前人工核对每个文件。报告不会自动上传到 CommonTraces，也不会导出截图。
+
+范围只覆盖 recorder.py 中明确列出的文本源码和部分依赖清单。默认忽略隐藏目录、构建产物、普通文档、任意 JSON、图片等。单文件上限 1 MiB，总计 32 MiB。遇到敏感命中、大量删除或不安全链接会阻止记录，请看 status。本工具不能代替完整备份或固定运行环境。
+
+## 暂停与移除
+
+用 ~/.local/bin/trail-history pause 和 resume 暂停、继续。恢复后仍会看见暂停期间留下的源码净变化。卸载前先停掉手动前台进程，删除自己加的 DeepSeek 配置段并重启相应客户端。运行 python3 setup.py uninstall 停用服务并移除工具生成且没被改过的入口，保留本地历史。python3 setup.py restore 可重新启用原配置。卸载不会删除远端仓库。
+
+## 记录频率与独立重放（试用版）
+
+监测项目持续运行，保留模型退出后的落盘和人工修改。常规模式依赖文件事件，约每分钟检查一次源码元数据。无变化时不生成提交。连续文件事件等待最后一次变化后约 2 秒，持续写入时约 20 秒尝试一次，若写入期间文件不稳定会重试。文件描述符不足则释放监听句柄，改为约 3 秒一次的轮询，等待文件稳定后再记录。status 中 mode 显示 kqueue 或 poll，pushes 是本次监听进程计划的同步次数，具体成功情况请看 verified remote。
+
+能识别的写入工具、验证、提示词和子代理事件保留各自的步骤。连续编辑在时间线上折叠，前后验证独立显示。采集时间和触发客户端不能证明实际修改者，重叠或未捕捉的中间状态无法凭时间还原。启用私有同步后，通常在最后提交约 8 秒后合批推送。持续工作时约 90 秒尝试一次，断网按退避重试。原项目的 Git 工作区不受留档提交影响。
+
+执行 ~/.local/bin/trail-history report map-01 --standalone 可按需生成本机独立重放目录。将 map-01 替换成已有任务名。这个选项包含该任务开始前的全部受监控源码，即使文件在本次未修改也会被包括。仅在本机使用，审阅前不要发送。普通 report 保持轻量。若缺基线或夹杂其他任务，独立导出会拒绝生成。索引的 complete_range 只描述所选提交区间，source_replay 表示有基线，environment_verified 为 false。
+
+在可信的导出目录内运行 python3 -I replay.py 逐步核对 SHA-256 和 Git 树，加 --out /path/to/new-folder 可导出最后一步源码。校验清单可检测损坏，不能证明文件来源可信。验证依赖 Python 3.10+ 与 /usr/bin/git，不运行项目代码。environment.json 只记录导出机系统、Git、Python 及已有的锁文件路径，不保证还原当时的工具链、素材和服务。程序不自动发布或上传 CommonTraces。
+
+## 0.5 多项目管理
+
+首次安装的项目叫 default。新项目只需要登记一次。下面的 ridge 是示例名，目录和 --scope 改成实际存在的路径。每个 scope 是一个顶层目录或文件。--claude、--codex 和 --sources 均可选，分别控制 Claude Code、Codex 钩子与 Kimi、ZCode 读取。已配置的 DeepSeek 桥会按目录分流。
+
+```sh
+~/.local/bin/trail-history projects
+~/.local/bin/trail-history projects add ridge "/path/to/another-project" --scope src --scope tests --codex --sources
+~/.local/bin/trail-history --project ridge status
+~/.local/bin/trail-history --project ridge tree
+~/.local/bin/trail-history projects archive ridge
+~/.local/bin/trail-history projects restore ridge
+```
+
+登记时会扫描白名单源码并建立独立 Git 基线。若使用 Codex，首次需在客户端审阅项目钩子。不能将项目嵌套或重复登记。每个额外项目使用独立存储目录、扫描游标、暂停状态和后台进程。主进程在运行时会发现新登记。额外项目仅在本机留档，不继承默认项目的 GitHub 同步。归档会暂停该项目、移除对应钩子、保留历史和注册名。恢复时检查原目录身份。
+
+进入项目目录后按工作目录自动选择，命令行在项目外默认选择 default。钩子收到未登记路径会直接跳过。使用 --project 时把它放在子命令前。watch 只启动一次，由它管理全部项目。projects 列出状态，单独运行 status 核对各项目心跳、历史和诊断。旧版客户端需重启才能加载新桥接。
+
+## 自动关联与证据
+
+Claude Code、Codex、DeepSeek、Kimi 和 ZCode 共用 adapters.py 的事件入口。具备客户端推送接口的工具从钩子接入，日志型客户端从增量读取器接入。项目路由在 projects.py，逐调用匹配在 calls.py，关系判定在 lineage.py，平台文件事件在 watch_backend.py。
+
+- 在同一项目里，Codex 通过终端调用 DeepSeek 时，子进程继承 CODEX_THREAD_ID 与 CODEX_TOOL_CALL_ID。上游通过工具事件或该轮次原始会话末尾的完成事件核对。若子会话先出现，核对成功后重新生成关系图，已写入的过筛提示词和 Git 提交保持原样。
+- 支持 shellEnv 的 DeepSeek Harness 在直接执行包含 codex 命令的 Shell 时，桥接插件向这一条执行提供 DSH_TRAIL_CALL。Codex 钩子收到同一调用号和 DSH_SESSION_ID 时，可核对启动轮次。无需提示词标签，不替换终端命令，不改全局 PATH。
+- 对照表按项目隔离，最多 1024 项，24 小时后下次写入时淘汰。匹配键由上游客户端、会话和调用号计算，仅展示短摘要。一次调用按一个跨客户端子轮次处理。完成后重复使用不会继续扩展关系。调用号不能证明具体代码作者。
+- 如果隔离环境丢弃变量、调用经长期运行的代理转发、客户端不暴露调用号或一条命令产生多个子会话，可能只能保留候选或部分关联。Kimi 和 ZCode 暂无双端调用号。项目仍会按文件变化留档。迟到关联只在本机索引和新报告生效，已导出的报告不会回写。
+
+## 协作关系与隐私
+
+正常提问即可。运行 `~/.local/bin/trail-history collab` 看整个项目，`~/.local/bin/trail-history tree` 看最近一条链，追加轮次短编号可查指定链。项目时间线保留交错步骤，触发工具不代表实际作者。
+
+- 原生子代理可确定父会话。父轮次不唯一时保留会话关系，轮次标为未确认。明确的 `[接力:0123456789]` 仅代表人工声明。
+- 单独的会话 ID 只提供候选父会话。Kimi CLI 和 ZCode 的直接命令在 90 秒内唯一匹配、且提示不少于 10 个字符时，只提供候选轮次。命令摘要最多保留 64 项。两类候选都不合并链、不继承父任务、不拦截独立提示词。应用内原生子代理和显式接力仍不保存委派内容。
+- 候选会话的输入与普通主会话一样先过隐私筛查。启用私有 GitHub 同步后，过筛提示词也会同步。需要跳过时在提示内写“不留档”。过滤无法保证识别所有私人材料。
+- 旧版 shell 和 command 关系在新页面和查询中降为候选。原 Git 提交、既有导出目录不改写，过去未保存的提示词不会被补造。客户端身份不能证明后端型号。GLM 经 ZCode 使用时只显示 ZCode。嵌套沙箱无法启动工具时，需另外确认测试是否真正执行。
+
+## 本地证据与会话分享
+
+`~/.local/bin/trail-history share 0123456789` 使用本机轮次编号核对留存步骤和对应会话，默认不清洗也不上传。先在 CommonTraces 设置非空目录允许列表和排除项。仅支持本机 ~/.local/bin/commontraces 可识别的 Codex 原始会话，按 0.4.9 验证。一个会话可能跨多个轮次、目录或任务。逐条检查原始输入、回复、工具输出和附件，跳过私人、混合或无权分享的会话。其他客户端保留本地证据，不能从时间线补造对话。
+
+选定后运行 `~/.local/bin/trail-history share 0123456789 --prep`。在本机检查是否允许，要求已装脱敏模型和 Gitleaks，使用 --no-images。输出只存本机 share 子目录。逐行查看整个 trace.cleaned.jsonl、trace.review.json 和 unsure，复核文件名、中文身份信息和内部数据。任何疑问都留在本机。内容变化后需重新清洗复核。
+
+仅在审核完成且确定要发私有草稿时，使用下面命令，替换编号、清洗子目录名、标题、备注和结果。标题写任务，备注写要求、交付和验证边界。结果按这次会话的目标填写 worked、partly、failed 或 unsure。
+
+```sh
+~/.local/bin/trail-history share 0123456789 --draft 0123456789-xxxxxxxx --title "任务标题" --notes "要求。交付。已测与未测范围。" --outcome unsure
+```
+
+按终端提示核对摘要并输入确认词才会发送。只发送该份无图清洗会话及填写的元数据。不会附加补丁、源码包或 review 文件，没有自动上传、匿名和公开发布入口。草稿也将离开本机。上传结果不明时先在网站核对，避免重复。
+
+## 存储与维护
+
+`~/.local/bin/trail-history storage` 显示分项占用，默认不删除。加 `--compact` 做 Git 无损压缩，加 `--prune` 清理超过 90 天的旧轮次指针和没有留存提交或其他链接引用的旧索引。历史、导出和清洗文件不自动删除。Kimi、ZCode 在来源可读时回收失效游标。
+
+纯本地模式默认 256 MiB 软阈值，包含默认目录内的报告和清洗文件。最多缓存 60 秒，单次写入可超出阈值。达到时停止新增并在 status 提示。移走已核对的导出后运行 storage --compact 刷新。暂停期间的中间步骤和提示无法保证补录。私有远端模式默认沿用已验证同步后的保留策略。可在 settings.json 设置正数 limit_mib 并重启监听器。外部导出目录和 CommonTraces 自己的缓存不计入。
+
+## 安装与升级
+
+在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
+
+本包是 macOS 多项目试用版。manifest.json 为版本与运行文件清单。仅在可信来源取得的包上运行安装器。
+
+## 开发和许可
+
+从 GitHub 克隆的源码目录可执行 `python3 -IB test_suite.py`。测试在临时目录使用合成事件和本地 Git 远端，需要 macOS、Python 3.10+、命令行 Git 及 Gitleaks。Release 的轻量 ZIP 仅附带自检。
+
+本项目按 [MIT + No Capture License 1.1](LICENSE) 公开源码，标识为 `LicenseRef-MITNC-1.1`。该许可依据行为规定排除范围，不符合 OSI 开源定义。使用、修改及分发前请阅读完整条款和[上游说明](https://github.com/the-shop/mitnc/tree/v1.1)。独立重放包内的 LICENSE-TrailHistory 随 replay.py 提供，项目自身的源码和数据仍需单独确认分享权限。

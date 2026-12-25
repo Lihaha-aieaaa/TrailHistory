@@ -1,0 +1,137 @@
+"""Optional CommonTraces adapter. Only this explicit command can request a draft."""
+import argparse,fnmatch,hashlib,json,os,re,subprocess,sys,tempfile
+from pathlib import Path
+
+def require(ok,msg):
+    if not ok:raise ValueError(msg)
+
+def cli(action,*args):
+    exe=Path.home()/'.local/bin/commontraces'
+    env=dict(os.environ,COMMONTRACES_NO_UPDATE='1',HF_HUB_OFFLINE='1')
+    proc=subprocess.run([str(exe),'--site','https://commontraces.org',action,*args,'--json'],
+        stdin=subprocess.DEVNULL,capture_output=True,timeout=900 if action=='prep' else 90,env=env)
+    require(proc.returncode==0,'CommonTraces '+action+' 失败，请在本机检查，上传结果不明时请勿重试')
+    return json.loads(proc.stdout)
+
+def permitted(folder,cfg):
+    def match(rule):
+        pat=os.path.expanduser(rule).rstrip('/')
+        return any(fnmatch.fnmatch(str(folder),x) for x in (pat,pat+'/*'))
+    return any(map(match,cfg.get('include',[]))) and not any(map(match,cfg.get('exclude',[])))
+
+def rows(root,sessions):
+    cfg=cli('folders')
+    require(permitted(root,cfg),'请先检查 CommonTraces 目录允许及排除列表')
+    for row in cli('list','--folder',str(root),'--agent','codex','--all','--no-read'):
+        if row.get('harness')!='codex' or not row.get('folder'):continue
+        folder=Path(row['folder']).expanduser().resolve()
+        path=Path(row['path'])
+        if (folder.is_relative_to(root) and permitted(folder,cfg) and path.is_file()
+                and path.resolve()==path and path.is_relative_to(sessions)):yield row
+
+def locate(root,sessions,link):
+    require(link.get('agent')=='codex','此客户端只有本地证据，不能用补丁或索引合成原始会话')
+    hits=[Path(row['path']) for row in rows(root,sessions) if row['path'].endswith('-'+link['session']+'.jsonl')]
+    require(len(hits)==1 and (not link.get('rollout') or sessions/link['rollout']==hits[0]),'原始会话缺失或不唯一')
+    return hits[0]
+
+def digest(path):
+    require(path.is_file() and path==path.resolve() and path.stat().st_nlink==1,'文件缺失或链接异常')
+    h=hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda:f.read(1048576),b''):h.update(chunk)
+    return h.hexdigest()
+
+def check(path,root):
+    result=cli('check',str(path))
+    require(result.get('allowed') is True and result['path']==str(path) and result.get('folder')
+            and Path(result['folder']).resolve().is_relative_to(root),'原会话目录无法核对')
+    for tool in ('model','gitleaks'):
+        status=cli(tool)
+        require(status.get('installed') and not status.get('off') and not status.get('error'),tool+' 不可用')
+
+def validate(folder,source):
+    clean,review=folder/'trace.cleaned.jsonl',folder/'trace.review.json'
+    hashes=[digest(p) for p in (source,clean,review)]
+    data=json.loads(review.read_text())
+    require(data['session']==str(source) and data['cleaned']==str(clean) and not data['pictures']
+        and data['secret_lines']==[] and data['model']['ran'] and data['gitleaks']['ran']
+        and not data['gitleaks'].get('left'),'未通过清洗检查')
+    require(not os.path.lexists(folder/'trace.images'),'检测到图片目录')
+    roles=set()
+    with clean.open() as f:
+        for line in f:
+            item=json.loads(line)
+            require(not re.search(r'(?i)"(?:attachments|images|image_url|image_file|image_data|input_image)"|data:image|iVBORw0KGgo|/9j/4|R0lGOD|UklGR[A-Za-z0-9+/]{6,}|\.images/|[a-z0-9+/]{500}',json.dumps(item)),'检测到附件或编码数据')
+            msg=item.get('message',{})
+            if msg.get('content'):roles.add(msg['role'])
+    require({'assistant','user'}<=roles,'缺少真实用户或模型消息')
+    return hashes,len(data['unsure'])
+
+def prepare(root,base,source,task):
+    check(source,root)
+    before=digest(source)
+    base.mkdir(mode=0o700,exist_ok=True)
+    require(base.resolve()==base,'无效输出路径')
+    folder=Path(tempfile.mkdtemp(dir=base,prefix=task+'-'))
+    clean=folder/'trace.cleaned.jsonl'
+    result=cli('prep',str(source),'--model','--no-images','-o',str(clean))
+    require(result['source']==str(source) and result['path']==str(clean) and result['harness']=='codex'
+        and result['images']==0 and not result['image_dir'] and not result.get('not_a_session')
+        and result['secret_lines']==[] and result['model']['ran'] and result['gitleaks']['ran'],'清洗未通过')
+    hashes,unsure=validate(folder,source)
+    require(before==hashes[0],'原始会话有更新，请待会话结束后重新清洗')
+    (folder/'checks.json').write_text(json.dumps(hashes))
+    print('仅本机，整个会话。需逐行复核 trace.cleaned.jsonl 和 trace.review.json，疑点',unsure,folder)
+    return folder
+
+def draft(r,link,folder,meta):
+    require(sys.stdin.isatty(),'仅支持交互复核')
+    require(folder.parent==r.HOME/'share' and folder.resolve()==folder and folder.name.startswith(link['round']+'-'),'请指定同一轮清洗目录名称')
+    source=locate(r.ROOT,r.SESSIONS,link)
+    check(source,r.ROOT)
+    hashes,unsure=validate(folder,source)
+    require(hashes==json.loads((folder/'checks.json').read_text()),'清洗文件或原件已变化，需重新清洗复核')
+    require(all(v.strip() and not v.startswith('-') and not r.BLOCK.search(v) and v.isprintable() for v in meta.values())
+            and len(meta['title'])<=120,'请检查标题、备注和结果')
+    with tempfile.TemporaryDirectory(dir=r.HOME) as tmp:
+        (Path(tmp)/'metadata.txt').write_text(json.dumps(meta,ensure_ascii=False))
+        r.scan(Path(tmp))
+    code=hashlib.sha256(json.dumps([hashes,meta],sort_keys=True).encode()).hexdigest()[:12]
+    print(folder,'疑点',unsure,meta)
+    answer=input('确认已逐行复核整份会话、疑点及备注，有权分享且无隐私，发送到 CommonTraces 私有草稿请输入 DRAFT '+code+' > ')
+    require(answer=='DRAFT '+code,'已取消')
+    require(locate(r.ROOT,r.SESSIONS,link)==source and validate(folder,source)[0]==hashes,'复核后内容或权限已变化')
+    result=cli('upload',str(folder/'trace.cleaned.jsonl'),'--no-images','--yes',
+               '--title',meta['title'],'--notes',meta['notes'],'--outcome',meta['outcome'])
+    require(result.get('uploaded') is True and result['images']==0 and result.get('anonymous') is False
+        and not result.get('published') and not result.get('url') and result.get('review_url','').startswith('https://commontraces.org/'),
+        '草稿状态不明，请在网站核对，不要重复上传')
+    print('私有草稿',result['review_url'])
+
+def main(r,argv):
+    p=argparse.ArgumentParser(prog='share',allow_abbrev=False)
+    p.add_argument('round')
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument('--prep',action='store_true')
+    mode.add_argument('--draft',metavar='REVIEW_DIR_NAME')
+    p.add_argument('--title')
+    p.add_argument('--notes')
+    p.add_argument('--outcome',choices=['worked','partly','failed','unsure'])
+    a=p.parse_args(argv)
+    link=r.relationship(a.round)
+    if not link:p.error('需要有效轮次')
+    link.setdefault('round',a.round)
+    print(r.collaboration(a.round))
+    print('仅关联项目证据，作者未确认。清洗范围为整个原会话，可能含其他轮次，需检查跨项目内容。')
+    try:
+        if a.draft is not None:
+            if not all([a.title,a.notes,a.outcome]):p.error('需要标题、备注和结果')
+            return draft(r,link,r.HOME/'share'/a.draft,dict(title=a.title,notes=a.notes,outcome=a.outcome))
+        path=locate(r.ROOT,r.SESSIONS,link)
+        if a.prep:
+            r.extension('storage').guard(r)
+            prepare(r.ROOT,r.HOME/'share',path,a.round)
+        else:print('已定位原会话，未清洗或上传。')
+    except (ValueError,RuntimeError,KeyError,OSError,subprocess.TimeoutExpired,EOFError) as exc:
+        p.error(str(exc) if type(exc)==ValueError else '核对失败，若已发起上传请先核对网站状态')

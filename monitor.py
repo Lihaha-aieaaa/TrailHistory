@@ -1,0 +1,85 @@
+"""File monitoring and batching, independent of CLI parsing."""
+import os,contextlib,time
+
+def run(r,tick=None):
+    import concurrent.futures
+    build=r.build_id()
+    jobs=concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    pending=None;retry=0;delay=0;pushes=0;unsynced_at=None
+    sources=r.extension('sources').Reader(r) if (r.HOME/'sources.enabled').exists() else None
+    poll_at=0;poll_delay=4
+    report=r.extension('report')
+    page=None;rendered=None;retry_page=0;revision=None
+    with r.extension('watch_backend').open_watcher(r) as (register,wait,files):
+        audit=beat=0
+        watching=False;observed=None;dirty_at=None;due=None
+        while True:
+            if tick and not tick():return
+            now=time.monotonic()
+            if pending and pending.done():
+                err=pending.exception()
+                r.notice('push',err)
+                delay=min(900,delay*2 or 30) if err else 0
+                retry=now+delay;pending=None
+            if page and page.done():
+                r.notice('report',page.exception())
+                if page.exception():retry_page=now+60
+                else:rendered=page.result()
+                page=None
+            if not (r.HOME/'paused').exists():
+                try:
+                    if now>=audit:
+                        items=r.inventory()
+                        watching=register(items)
+                        if (observed!=items or watching) and items!=r.read(r.HOME/'files.json',{}):
+                            if dirty_at is None:dirty_at=now
+                            due=min(now+(2 if watching else 3.1),dirty_at+20)
+                        observed=items
+                        audit=now+(60 if watching else 3)
+                    if sources and (now>=poll_at or (due is not None and now>=due)):
+                        try:
+                            r.extension('storage').guard(r)
+                            changed=sources.poll()
+                            poll_delay=4 if changed or due is not None else min(30,poll_delay*2)
+                            r.notice('sources')
+                        except Exception as exc:r.notice('sources',exc)
+                        poll_at=now+poll_delay
+                    if due is not None and now>=due:
+                        if sources:sources.capture()
+                        else:r.snapshot('filesystem','local','change')
+                        observed=r.read(r.HOME/'files.json',{})
+                        watching=register(observed)
+                        audit=now+(60 if watching else 3)
+                        dirty_at=due=None
+                        r.notice('capture')
+                    with r.lock('capture.lock'):last=r.reconcile()
+                    r.notice('watch')
+                except Exception as exc:
+                    r.notice('watch',exc)
+                    audit=now+5
+                    if due is not None:due=now+5
+                    last=None
+                if last:
+                    age=max(0,time.time()-last['time'])
+                    current=r.read(r.HOME/'graph.json',{}).get('revision')
+                    if not page and now>=retry_page and (last['head']!=rendered or current!=revision) and age>=5:
+                        revision=current
+                        page=jobs.submit(report.build,r,None,r.HOME,True)
+                    if r.REPO:
+                        if last['head']==r.synced():unsynced_at=None
+                        elif unsynced_at is None:unsynced_at=now
+                        if not pending and now>=retry and unsynced_at is not None and ((age>=8 and due is None) or now-unsynced_at>=90):
+                            pending=jobs.submit(r.sync);pushes+=1;unsynced_at=None;beat=0
+            if now>=beat:
+                with contextlib.suppress(OSError):
+                    r.write(r.HOME/'heartbeat.json',dict(time=int(time.time()),monitored=len(files),
+                        mode='kqueue' if watching else 'poll',pushes=pushes,version=r.VERSION,pid=os.getpid(),build=build))
+                beat=now+5
+            now=time.monotonic()
+            timeout=3 if watching else 1
+            if due is not None and due>now:timeout=min(timeout,due-now)
+            events=wait(timeout)
+            if events:
+                now=time.monotonic()
+                if dirty_at is None:dirty_at=now
+                due=min(now+2,dirty_at+20)

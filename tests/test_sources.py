@@ -1,0 +1,138 @@
+from pathlib import Path
+import unittest,sqlite3,time,json,os
+import recorder as r, sources,report
+import test_recorder
+
+class Apps(unittest.TestCase):
+    def setUp(self):
+        case=test_recorder.Pilot()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        self.f=case.f
+
+    def test_apps(self):
+        home=r.HOME/'client'
+        reader=sources.Reader(r,home)
+        now=int(time.time()*1000)+50
+        for label in ['kimi-cli','kimi-app']:
+            base=reader.paths[label]
+            sid='session-'+label
+            folder=base/'sessions'/'a'/sid
+            wire=folder/'agents/main/wire.jsonl'
+            wire.parent.mkdir(parents=True)
+            index=base/'session_index.jsonl'
+            index.write_text(json.dumps(dict(sessionId=sid,sessionDir=str(folder),workDir=str(r.ROOT)))+'\n')
+            events=[dict(type='turn.prompt',turnId='a',input=[dict(type='text',text='[任务:join] 检查地图')],origin={'kind':'user'}),
+                    dict(type='context.append_loop_event',event=dict(type='tool.call',name='Bash',turnId='a',toolCallId='b',args={'command':'node --test'})),
+                    dict(type='context.append_loop_event',event=dict(type='tool.result',toolCallId='b',result={'exitCode':0,'output':'ℹ tests 3'}))]
+            wire.write_text(''.join(json.dumps(e|dict(time=now))+'\n' for e in events))
+            os.utime(wire,(now/1000,now/1000))
+        db=reader.paths['zcode']
+        db.parent.mkdir(parents=True)
+        con=sqlite3.connect(db)
+        con.executescript('''
+        CREATE TABLE session (id,directory,parent_id,task_type,time_updated);
+        CREATE TABLE session_input(session_id,promoted_message_id,kind,status,payload);
+        CREATE TABLE turn_usage(session_id,turn_id,user_message_id,started_at);
+        CREATE TABLE tool_usage(session_id,turn_id,tool_call_id,completed_at,exit_code,tool_name);
+        CREATE TABLE part(session_id,data);
+        ''')
+        for sid,cwd in [('z1',r.ROOT),('z2',r.ROOT.parent/'other')]:
+            con.execute('insert into session values(?,?,?,?,?)',(sid,str(cwd),None,'interactive',now))
+            con.execute('insert into session_input values(?,?,?,?,?)',(sid,'msg','sendText','promoted',json.dumps({'text':'[任务:join] '+sid+' 检查地图'})))
+            con.execute('insert into turn_usage values(?,?,?,?)',(sid,'turn','msg',now))
+            con.execute('insert into tool_usage values(?,?,?,?,?,?)',(sid,'turn','tc',now+1,1,'Bash'))
+            con.execute('insert into part values(?,?)',(sid,json.dumps(dict(callID='tc',state={'input':{'command':'node --test'}}))))
+        con.commit();con.close()
+        reader.poll()
+        self.assertEqual(list(r.HOME.glob('*.issue')),[])
+        msg=r.git('log','--format=%B','main')
+        self.assertNotIn('z2',msg)
+        self.assertIn('z1',msg)
+        self.assertIn('kimi-app',msg)
+        self.assertIn('kimi-cli',msg)
+        self.assertIn('exit=1',msg)
+        before=r.head()
+        reader.poll()
+        sources.Reader(r,home).poll()
+        self.assertEqual(before,r.head())
+        self.assertEqual(r.git('rev-list','--count','main'),'7')
+        self.f.write_text('foo')
+        r.snapshot('filesystem','local','change')
+        dest=report.build(r,None,r.HOME/'reports')
+        obj=r.read(dest/'timeline.json')
+        self.assertEqual(len(obj['steps']),7)
+        self.assertEqual(len(list(dest.glob('*.patch'))),1)
+        self.assertNotIn('检查地图',(dest/'timeline.json').read_text())
+
+        parent=next(x.stem for x in (r.HOME/'links').glob('*.json') if r.read(x)['session']=='z1')
+        r.record('kimi',dict(cwd=str(r.ROOT),session_id='new',turn_id='b',hook_event_name='UserPromptSubmit',
+                 session_origin='kimi-cli',prompt='[接力:'+parent+'] 跨工具委派'),metadata_only=True)
+        link=r.read(r.HOME/'links'/(r.fingerprint('new|b')+'.json'))
+        self.assertEqual((link['mode'],link['group'],link['parent_round']),('declared-child','join',parent))
+        self.assertNotIn('跨工具委派',r.git('log','--format=%B','main'))
+        self.assertEqual(report.build(r,None,r.HOME,True),r.head())
+        self.assertIn('指定接力',(r.HOME/'latest.html').read_text())
+
+    def test_kimi_first_turn_and_missing_exit(self):
+        reader=sources.Reader(r,r.HOME/'client')
+        now=int(time.time()*1000)+50
+        for label in ('kimi-cli','kimi-app'):
+            base=reader.paths[label]
+            folder=base/'sessions'/label
+            wire=folder/'agents/main/wire.jsonl'
+            wire.parent.mkdir(parents=True)
+            index=base/'session_index.jsonl'
+            index.write_text(json.dumps(dict(sessionId=label,sessionDir=str(folder),workDir=str(r.ROOT)))+'\n')
+            prompt=dict(type='turn.prompt',turnId=0,promptId='m1',input='Check first round',origin={'kind':'user'})
+            rows=[prompt]
+            for i,err in enumerate([False,True]):
+                event=dict(type='tool.call',name='Bash',turnId='0' if i==0 else 0,toolCallId=str(i),args={'command':'node --test'})
+                result=dict(type='tool.result',toolCallId=str(i),result={'isError':err,'output':'Command failed with exit code: 42.'})
+                rows.extend(dict(type='context.append_loop_event',event=e) for e in [event,result])
+            wire.write_text(''.join(json.dumps(x|dict(time=now))+'\n' for x in rows))
+            os.utime(wire,(now/1000,now/1000))
+        reader.poll()
+        events=report.history(r)
+        for mode in ('kimi-cli','kimi-app'):
+            group=[x for x in events if x['mode']==mode]
+            self.assertEqual({x['round'] for x in group},{r.fingerprint(mode+'|0')})
+            self.assertEqual([x.get('result') for x in group],[None,'node --test exit=? tool_error=0','node --test exit=? tool_error=1 · 工具错误，未确认测试执行'])
+        self.assertNotIn('42.',r.git('log','--format=%B','main'))
+
+    def test_zcode_direct_cli_and_promoted_input(self):
+        reader=sources.Reader(r,r.HOME/'client')
+        path=reader.paths['zcode']
+        path.parent.mkdir(parents=True)
+        db=sqlite3.connect(path)
+        self.addCleanup(db.close)
+        db.executescript('''
+        CREATE TABLE session (id,directory,parent_id,task_type,time_updated);
+        CREATE TABLE session_input(session_id,promoted_message_id,kind,status,payload);
+        CREATE TABLE turn_usage(session_id,turn_id,user_message_id,started_at);
+        CREATE TABLE tool_usage(session_id,turn_id,tool_call_id,completed_at,exit_code,tool_name);
+        CREATE TABLE part(session_id,data);
+        CREATE TABLE message(id,session_id,data);
+        ''')
+        now=int(time.time()*1000)+50
+        db.execute('insert into session values(?,?,?,?,?)',('z',str(r.ROOT),None,'interactive',now))
+        for n in range(7):
+            turn=str(n)
+            msg='m'+turn
+            text=['Direct sample','skip duplicate','skip synthetic','skip model','skip wrong turn','不要留档 skip private','skip other folder'][n]
+            data=dict(role='assistant' if n==3 else 'user',anchor=dict(turnId='other' if n==4 else turn,origin='system' if n==2 else 'realUser'),
+                      contextSnapshot=dict(envInfo=dict(cwd=str(r.ROOT if n!=6 else r.ROOT.parent))),
+                      metadata=dict(conversationInputIntent=dict(text=text,kind='sendText')))
+            db.execute('insert into message values(?,?,?)',(msg,'z',json.dumps(data)))
+            db.execute('insert into turn_usage values(?,?,?,?)',('z',turn,msg,now+n))
+        db.execute('insert into session_input values(?,?,?,?,?)',('z','m1','sendText','promoted',json.dumps(dict(text='Primary sample'))))
+        db.commit()
+        reader.poll()
+        log=r.git('log','--format=%B','main')
+        self.assertIn('Primary sample',log)
+        self.assertIn('Direct sample',log)
+        self.assertNotIn('skip',log)
+        self.assertEqual(len(report.history(r)),2)
+        head=r.head()
+        sources.Reader(r,r.HOME/'client').poll()
+        self.assertEqual(head,r.head())

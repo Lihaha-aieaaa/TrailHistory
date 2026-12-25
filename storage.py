@@ -1,0 +1,67 @@
+"""Bound local growth without removing commits, exports or review files."""
+import argparse,os,re,time
+from pathlib import Path
+
+def usage(home):
+    totals={}
+    def fail(e):raise e
+    for directory,dirs,files in os.walk(home,onerror=fail):
+        if Path(directory)==home and "projects" in dirs:dirs.remove("projects")
+        for name in files:
+            path=Path(directory)/name
+            label=path.relative_to(home).parts[0] if directory!=str(home) else 'runtime'
+            try:blocks=path.lstat().st_blocks
+            except FileNotFoundError:continue
+            totals[label]=totals.get(label,0)+blocks*512
+    return totals
+
+def guard(r,refresh=False):
+    limit=r.CFG.get('limit_mib',256)
+    if r.REPO and 'limit_mib' not in r.CFG:return
+    path=r.HOME/'usage.json'
+    stamp=r.read(path,{})
+    if refresh or not 0<=time.time()-stamp.get('time',0)<60:
+        stamp=dict(time=time.time(),used=sum(usage(r.HOME).values()))
+        r.write(path,stamp)
+    if stamp['used']>=limit*1048576:
+        r.notice('storage',RuntimeError('Storage threshold reached. Run storage --compact or move reviewed exports.'))
+        raise RuntimeError('Storage threshold reached; run storage')
+    r.notice('storage')
+
+def stale(r):
+    cutoff=time.time()-90*86400
+    keep=set(re.findall(r'\[\w+ ([0-9a-f]{10})\]',r.git('log','--format=%s','main')))
+    links={}
+    for p in (r.HOME/'current').glob('*'):
+        if not re.fullmatch('[a-f0-9]{10}',p.name) or p.is_symlink() or not p.is_file():continue
+        row=r.read(p)
+        if p.stat().st_mtime<cutoff and set(row)=={'round'}:yield p
+        else:keep.add(row.get('round'))
+    for p in (r.HOME/'links').glob('*.json'):
+        if p.is_symlink() or not re.fullmatch('[a-f0-9]{10}',p.stem):continue
+        row=r.read(p)
+        if row.get('round')!=p.stem:continue
+        links[p.stem]=p
+        if p.stat().st_mtime>=cutoff:keep.add(p.stem)
+        keep.update(row.get(k) for k in ('parent_round','trace','candidate_parent_round') if row.get(k)!=p.stem)
+    for k in links.keys()-keep:yield links[k]
+
+def main(r,argv):
+    p=argparse.ArgumentParser(prog='storage',description='Usage and maintenance. No history or report deletion.')
+    p.add_argument('--compact',action='store_true',help='lossless git gc')
+    p.add_argument('--prune',action='store_true',help='remove only stale cursors and unreferenced links older than 90 days')
+    a=p.parse_args(argv)
+    with r.lock('push.lock'),r.lock('capture.lock'):
+        if a.compact:
+            head=r.head()
+            r.git('gc','--no-prune',timeout=300)
+            if head!=r.head():raise RuntimeError('unexpected HEAD change')
+        items=list(stale(r))
+        if a.prune:
+            for path in items:path.unlink()
+        print('Removed' if a.prune else 'Eligible stale metadata',len(items))
+        totals=usage(r.HOME)
+        for name,size in sorted(totals.items(),key=lambda x:-x[1])[:10]:print(name,round(size/1048576,2),'MiB')
+        print('Total',round(sum(totals.values())/1048576,2),'MiB · threshold',('remote retention' if r.REPO and 'limit_mib' not in r.CFG else str(r.CFG.get('limit_mib',256))+' MiB'))
+        try:guard(r,True)
+        except RuntimeError:print('Storage threshold reached. Capture paused until space is available.')

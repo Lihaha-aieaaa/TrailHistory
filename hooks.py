@@ -1,0 +1,55 @@
+"""Merge or remove only the project hooks owned by this runtime."""
+import json,os,shlex,tempfile
+from pathlib import Path
+
+PROJECT_HOOKS={
+    'codex':('.codex/hooks.json',('PostToolUse','UserPromptSubmit','Stop')),
+    'claude':('.claude/settings.local.json',('UserPromptSubmit','PostToolUse','PostToolUseFailure','SubagentStart','SubagentStop','Stop')),
+}
+
+def definitions(cfg,runtime,kind='codex'):
+    cmd=shlex.join([cfg['python'],'-IB',str(runtime),kind])
+    return {event:{'hooks':[{'type':'command','command':cmd,'timeout':15}]}
+            for event in PROJECT_HOOKS[kind][1]}
+
+def atomic(path,data,mode=0o600):
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+        f.write(data)
+    os.chmod(f.name,mode)
+    os.replace(f.name,path)
+
+def update(cfg,runtime,tx,remove=False):
+    for kind,(relative,_) in PROJECT_HOOKS.items():
+        if cfg.get(kind):
+            merge(Path(cfg['root'])/relative,definitions(cfg,runtime,kind),tx,remove)
+
+def merge(path,entries,tx,remove):
+    if path.parent.is_symlink() or path.is_symlink():raise ValueError('Refusing linked hooks')
+    if remove and not path.is_file():return
+    if not path.parent.exists():
+        path.parent.mkdir()
+        tx.callback(path.parent.rmdir)
+    original=path.read_bytes() if path.exists() else None
+    mode=path.stat().st_mode&0o777 if original is not None else 0o600
+    obj=json.loads(original) if original is not None else {}
+    if not isinstance(obj,dict) or not isinstance(obj.get('hooks',{}),dict):raise ValueError('Invalid hooks file')
+    groups=obj.setdefault('hooks',{})
+    changed=False
+    for event,entry in entries.items():
+        if remove and event not in groups:continue
+        items=groups.setdefault(event,[])
+        if not isinstance(items,list):raise ValueError('Conflicting hooks')
+        if remove:
+            if entry not in items:continue
+            items.remove(entry)
+            changed=True
+            if not items:groups.pop(event)
+        else:
+            if entry in items:raise ValueError('Already registered')
+            items.append(entry)
+    if remove and not changed:return
+    if original is None:tx.callback(path.unlink,missing_ok=True)
+    else:tx.callback(atomic,path,original,mode)
+    if not groups:obj.pop('hooks',None)
+    if obj:atomic(path,(json.dumps(obj,indent=2,ensure_ascii=False)+'\n').encode(),mode)
+    else:path.unlink()

@@ -1,0 +1,64 @@
+import importlib.util,json,os,subprocess,sys,tempfile,unittest
+from pathlib import Path
+from unittest.mock import patch
+import recorder
+
+class Installer(unittest.TestCase):
+    def setUp(self):
+        t=tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root=Path(t.name).resolve()
+        src=Path(__file__).resolve().parent/'dist/TrailHistory/setup.py'
+        if not src.is_file():src=Path(__file__).resolve().parent/'setup.py'
+        spec=importlib.util.spec_from_file_location('installer',src)
+        self.app=importlib.util.module_from_spec(spec)
+        mask=os.umask(0o077)
+        self.addCleanup(os.umask,mask)
+        with patch.dict(os.environ,HOME=str(self.root)):spec.loader.exec_module(self.app)
+        project=self.root/'game'
+        self.hook=project/'.codex/hooks.json'
+        self.hook.parent.mkdir(parents=True)
+        self.old=b'{"hooks":{"Stop":[{"hooks":[]}]},"extra":true}'
+        self.hook.write_bytes(self.old)
+        (project/'model.js').write_text('let a=42;')
+        self.args=['setup.py','install',str(project),'--scope','model.js','--codex','--scanner',str(recorder.SCANNER)]
+    def test_bad_bootstrap(self):
+        a=self.app
+        with patch.object(a,'active',return_value=False),patch.object(a,'launch',side_effect=RuntimeError('fault')),patch.object(sys,'argv',self.args):
+            with self.assertRaisesRegex(RuntimeError,'fault'):a.main()
+        self.assertEqual(self.old,self.hook.read_bytes())
+        self.assertFalse(a.binary.is_symlink() or a.plist.exists() or a.base.exists())
+    def test_upgrade_failure_and_space(self):
+        a=self.app
+        exe=self.root/'path with space'
+        exe.symlink_to(sys.executable)
+        with patch.object(sys,'executable',str(exe)),patch.object(sys,'argv',self.args+['--no-start']):a.main()
+        subprocess.run([a.binary,'status'],check=True,capture_output=True)
+        old=a.runtime.read_bytes()+b'\n# old\n'
+        a.runtime.write_bytes(old)
+        hooks=self.hook.read_bytes()
+        with patch.object(a,'loader',side_effect=[a.loader(),RuntimeError('fault')]):
+            with self.assertRaisesRegex(RuntimeError,'fault'):a.upgrade()
+        self.assertEqual(a.runtime.read_bytes(),old)
+        self.assertEqual(self.hook.read_bytes(),hooks)
+        self.assertFalse((a.base/'paused').exists())
+        a.upgrade()
+        self.assertNotEqual(a.runtime.read_bytes(),old)
+        a.uninstall(a.loader().CFG)
+        self.assertEqual(json.loads(self.hook.read_bytes()),json.loads(self.old))
+    def test_enable_claude_upgrade(self):
+        a=self.app
+        with patch.object(sys,'argv',self.args+['--no-start']):a.main()
+        path=self.hook.parents[1]/'.claude/settings.local.json'
+        codex=self.hook.read_bytes()
+        path.parent.mkdir()
+        path.write_text('{bad')
+        with self.assertRaises(ValueError):a.upgrade(True)
+        self.assertFalse(a.loader().CFG.get('claude'))
+        path.write_text('{"permissions":{"allow":["Read"]}}')
+        a.upgrade(True)
+        a.upgrade(True)
+        self.assertEqual(self.hook.read_bytes(),codex)
+        self.assertEqual(len(json.loads(path.read_text())['hooks']['Stop']),1)
+        a.uninstall(a.loader().CFG)
+        self.assertEqual(json.loads(path.read_text()),{'permissions':{'allow':['Read']}})

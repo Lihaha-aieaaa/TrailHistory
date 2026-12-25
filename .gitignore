@@ -1,0 +1,6 @@
+settings.json
+__pycache__/
+reports/
+.DS_Store
+.claude/
+.codex/

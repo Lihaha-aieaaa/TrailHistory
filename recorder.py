@@ -1,0 +1,464 @@
+#!/opt/homebrew/bin/python3 -IB
+"""Local, source-only history for one project. Never execute commands from hook input."""
+import argparse, contextlib, fcntl, hashlib, json, os, re, shutil, stat
+import subprocess, sys, tempfile, time
+import importlib.util
+from pathlib import Path
+
+VERSION='0.6.0'
+RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml')
+BASE=Path(__file__).resolve().parent
+CFG=globals().get('project_config') or json.loads((BASE/'settings.json').read_text())
+HOME=Path(CFG.get('home',BASE))
+ROOT=Path(CFG['root'])
+REPO=CFG['repo']
+REPO_ID=CFG['repo_id']
+GH=CFG['gh']
+URL='https://github.com/'+REPO+'.git' if REPO else 'local-only'
+SCANNER=Path(CFG['scanner'])
+SCOPE=set(CFG['scope'])
+EXTRA=set(CFG.get('extra',[]))
+SKIP={'addons','dist','build','node_modules','vendor','preview','cache','logs','archive','backups',
+      'agent_memory','private','secrets','credentials','saves','screenshots','exports','tmp','temp'}
+SUFFIX={'.js','.mjs','.cjs','.ts','.tsx','.jsx','.css','.gd','.gdshader','.gdshaderinc','.tscn',
+        '.tres','.py','.command','.sh','.h','.c','.cpp','.swift','.rs','.go','.cs','.gdextension'}
+SPECIAL={'package.json','package-lock.json','pnpm-lock.yaml','yarn.lock','requirements.txt','uv.lock',
+         'pyproject.toml','project.godot','tsconfig.json','Cargo.toml','Cargo.lock','Info.plist'}
+BADNAME=re.compile(r'(?i)(?:^|[./_-])(?:secrets?|passwords?|token|api[_-]?key|credentials?|personal|private|auth|users?|session|id_rsa|cookies?|config\.local|backup|dump|history|chat|transcript)(?:[./_-]|$)|[\x00-\x1f:@\\]|(?:隐私|私人|学号|密码|心理课|通讯录|聊天记录)')
+BLOCK=re.compile(r'(?i)(?:/Users/|/home/|/private/var/folders/|[A-Z]:\\Users\\|-----BEGIN [^\n]*PRIVATE KEY|\b(?:gh[pousr]_|github_pat_|sk-)[a-zA-Z0-9_-]{12,}|\bAKIA[A-Z0-9]{16}|\bbearer\s+[a-z0-9_.-]{8,}|(?:api[_-]?key|access[_-]?token|password|secret|private[_-]?key)["\x27]?\s*[:=]\s*["\x27]?[^\s"\x27]{5,}|[a-z0-9_.+-]{1,64}@[a-z0-9.-]+\.[a-z]{2,}|\b1[3-9]\d{9}\b|身份证|学号|心理课|个人信息|手机号|[A-Za-z0-9+/]{300}|\x00)')
+def allowed(rel):
+    p=Path(rel)
+    if p.is_absolute() or not p.parts or '..' in p.parts or BADNAME.search(rel):return False
+    if any(x.startswith('.') or x.lower() in SKIP or x.lower().endswith(('.app','.framework','.bundle')) for x in p.parts):return False
+    if (len(p.parts)>1 or not CFG.get('include_top')) and p.parts[0] not in SCOPE:return False
+    if p.suffix=='.html':return p.name=='index.html' or rel in EXTRA or (len(p.parts)>1 and p.name.isascii())
+    return p.suffix in SUFFIX or p.name in SPECIAL or rel in EXTRA or p.name.endswith(('.gd.uid','.gdshader.uid'))
+
+def inventory():
+    if not ROOT.is_dir() or ROOT.resolve()!=ROOT or not all((ROOT/n).is_file() for n in CFG.get('markers',[])):raise RuntimeError('project not accessible or wrong root')
+    if 'identity' in CFG and (ROOT.stat().st_dev,ROOT.stat().st_ino)!=tuple(CFG['identity']):
+        raise RuntimeError('project directory replaced')
+    items={}
+    def fail(e):raise e
+    for d,dirs,files in os.walk(ROOT,onerror=fail,followlinks=False):
+        w=Path(d)
+        dirs[:]=[s for s in dirs if (w!=ROOT or s in SCOPE) and s.lower() not in SKIP and not s.startswith('.') and not s.endswith('.app') and not (w/s).is_symlink()]
+        for n in files:
+            p=w/n;r=p.relative_to(ROOT).as_posix()
+            if not allowed(r):continue
+            st=p.lstat()
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size>1024*1024:raise RuntimeError('unsafe link or oversized source: '+r)
+            items[r]=[st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_mode,st.st_ino]
+    if sum(x[0] for x in items.values())>32*1024**2:raise RuntimeError('source size limit')
+    return items
+
+def write(path,data):
+    tmp=path.with_name(f'.{path.name}.{os.getpid()}.{time.monotonic_ns()}.new')
+    tmp.write_text(json.dumps(data,ensure_ascii=False,sort_keys=True));os.replace(tmp,path)
+def read(path,default=None):
+    return json.loads(path.read_text()) if path.is_file() else default
+
+def execute(argv,cwd=None,timeout=60,stdin=None):
+    env={k:v for k,v in os.environ.items() if k in ('HOME','USER','LOGNAME','TMPDIR','LANG','PATH','LC_ALL','SSH_AUTH_SOCK','__CF_USER_TEXT_ENCODING')}
+    env.update(GIT_CONFIG_GLOBAL='/dev/null',GIT_CONFIG_NOSYSTEM='1',GIT_TERMINAL_PROMPT='0',
+               GH_PROMPT_DISABLED='1',GH_NO_UPDATE_NOTIFIER='1',GH_HOST='github.com',LC_ALL='en_US.UTF-8')
+    p=subprocess.run(argv,cwd=cwd or HOME,capture_output=True,input=stdin,env=env,timeout=timeout)
+    if p.returncode:
+        err=p.stderr.decode(errors='replace').lower()
+        info=[k for k in ('authentication','permission denied','not found','not permitted','could not resolve','failed to connect','rejected','denied','non-fast-forward','unable to access','shallow','timed out','403','401','404','certificate','lock','index','not a git') if k in err]
+        raise RuntimeError(f'{Path(argv[0]).name} exit {p.returncode} '+','.join(info))
+    return p.stdout.decode().strip()
+
+def copy_checked(out,items,names=None):
+    for rel in (items if names is None else names):
+        st=items[rel]
+        p=ROOT/rel
+        if p.resolve()!=p:raise RuntimeError('link detected')
+        with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW),'rb') as f:
+            if os.fstat(f.fileno()).st_ino!=st[4]:raise RuntimeError('source changed')
+            b=f.read(1024*1024+1)
+        if len(b)!=st[0] or len(b)>1024*1024:raise RuntimeError('source changed during read')
+        s=b.decode('utf-8')
+        if BLOCK.search(s) or BLOCK.search(rel) or Path.home().name.lower() in (s+'\n'+rel).lower():
+            raise RuntimeError('sensitive pattern: '+rel)
+        dest=out/rel;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        dest.write_bytes(b);dest.chmod(0o700 if st[3]&0o111 else 0o600)
+    if inventory()!=items:raise RuntimeError('unstable file set, retry')
+    scan(out)
+
+def scan(out):
+    execute([str(SCANNER),'dir','--redact','--no-banner','--ignore-gitleaks-allow','--config',str(Path(__file__).resolve().with_name('gitleaks.toml')),str(out)],timeout=40)
+
+def git(*args,repo=None,stdin=None,timeout=60):
+    return execute(['/usr/bin/git','--git-dir='+str(repo or HOME/'history.git'),
+        '-c','core.hooksPath=/dev/null','-c','gc.auto=0','-c','core.precomposeunicode=false',
+        '-c','user.name=Trail History','-c','user.email=history@localhost',
+        '-c','credential.helper=', '-c','credential.helper=!'+GH+' auth git-credential',
+        '-c','http.followRedirects=false',*args],timeout=timeout,stdin=stdin)
+
+@contextlib.contextmanager
+def lock(name):
+    with (HOME/name).open('a') as f:
+        fcntl.flock(f,fcntl.LOCK_EX)
+        yield
+
+def head():
+    return git('rev-parse','--verify','refs/heads/main')
+def reconcile():
+    """With capture.lock held, recover the derived cursor after interrupted ref updates."""
+    ref=HOME/'history.git/refs/heads/main'
+    try:target=ref.read_text().strip()
+    except FileNotFoundError:
+        # Shallow compaction may pack the main ref. Stay subprocess-free while idle.
+        try:
+            refs=(HOME/'history.git/packed-refs').read_text().splitlines()
+            target=next(line.split()[0] for line in refs if line.endswith(' refs/heads/main'))
+        except (FileNotFoundError,StopIteration):target=head()
+    if not re.fullmatch('[a-f0-9]{40}',target):target=head()
+    last=read(HOME/'last.json',{})
+    if last.get('head')!=target:
+        stamp,title=git('log','-1','--format=%at%x09%s',target).split('\t',1)
+        m=re.match(r'^\[(\w+) [^]]+\] (\w+)',title)
+        tool,step=m.groups() if m else ('unknown','recovered')
+        last=dict(head=target,time=int(stamp),tool=tool,step=step,count=None,recovered=True)
+        write(HOME/'last.json',last)
+    return last
+
+def synced():
+    return read(HOME/'sync.json',{}).get('head')
+def fingerprint(value):
+    return extension('lineage').key(value)
+
+SESSIONS=Path.home()/'.codex/sessions'
+
+def command_status(data):
+    return extension('events').command_status(data,SESSIONS)
+
+PRIVATE_PROMPT=re.compile(r'(?i)密码|口令|密钥|隐私|学号|身份证|心理课|手机号|私人|邮箱|验证码|住址|银行卡|护照|do not (?:record|log)|不要留档|别记录|不留档|\b(?:token|password|secret|cookie|authorization|ssh-rsa)\b|https?://\S*[?&#]|<[/!]?(?:system|developer|environment_context|app-context|image|attachment|instructions)\b|# AGENTS\.md|\[Image #|data:.*base64|\b\d{12,}\b|[\x00-\x08\x0b-\x1f\x7f]')
+
+def prompt_text(text):
+    if not isinstance(text,str) or not text.strip():return ''
+    text=text.replace('\r\n','\n').strip()
+    if (len(text)>8000 or PRIVATE_PROMPT.search(text) or BLOCK.search(text)
+        or Path.home().name.lower() in text.lower()):return ''
+    try:
+        with tempfile.TemporaryDirectory(dir=HOME,prefix='prompt-') as tmp:
+            (Path(tmp)/'request.txt').write_text(text)
+            scan(Path(tmp))
+    except (RuntimeError,OSError,subprocess.TimeoutExpired):return ''
+    return text
+
+def origin(path):
+    try:
+        if not path or not Path(path).resolve().is_relative_to(SESSIONS):return 'unknown',''
+        with Path(path).open('rb') as f:
+            meta=json.loads(f.readline(2*1024**2))['payload']
+        src=meta.get('source')
+        if isinstance(src,dict) and 'subagent' in src:
+            return 'subagent',src['subagent']['thread_spawn']['parent_thread_id']
+        if meta.get('thread_source')=='subagent':return 'subagent',''
+        if src in ('cli','exec'):return 'cli',''
+        if src=='vscode':return 'desktop/IDE',''
+    except (OSError,ValueError,TypeError,KeyError):pass
+    return 'unknown',''
+
+def tags(text):
+    # A declared role is optional and distinct from the runtime that executed the task.
+    role=re.match(r'^\[(GPT|ChatGPT|Codex|Claude|DeepSeek|Kimi|GLM|ZCode)\]\s*',text,re.I)
+    group=re.match(r'^\[任务[:：]([a-zA-Z0-9_-]{1,24})\]',text[role.end() if role else 0:])
+    return (role[1].lower() if role else '',group[1] if group else '')
+
+def round_link(kind,task,data,start):
+    sid=data.get('session_id','')
+    if task=='local' or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',sid):return {}
+    directory=HOME/'links'
+    active=HOME/'current'
+    directory.mkdir(mode=0o700,exist_ok=True)
+    active.mkdir(mode=0o700,exist_ok=True)
+    path=directory/(task+'.json')
+    existing=relationship(task)
+    if existing and not start:return existing
+    adapters=extension('adapters')
+    spec=adapters.CLIENTS[kind]
+    mode,parent=adapters.identity(kind,data,origin)
+    native=mode=='subagent'
+    raw=data.get('prompt') if isinstance(data.get('prompt'),str) else ''
+    handoff=re.match(r'^\[接力[:：]([0-9a-f]{10})\]',raw.strip())
+    manual=handoff[1] if handoff else ('' if raw.strip().startswith('[接力') else None)
+    child=native or manual is not None
+    text=prompt_text(raw) if start and not child else ''
+    role,group=tags(text)
+    matched=''
+    if start and not child and spec.prompt_match and mode in ('kimi-cli','app-cli'):
+        # Missing or malformed optional evidence must not block prompt capture.
+        try:matched=extension('launches').launch_parent(context(),kind,raw,data.get('event_ms'))
+        except (OSError,ValueError,TypeError,KeyError,AttributeError) as exc:notice('launches',exc)
+    with lock('capture.lock'):
+        extension('storage').guard(context())
+        existing=relationship(task)
+        if existing and (not start or existing.get('parent_round') or existing.get('edge')=='unresolved'):return existing
+        upstream=data.get('_upstream',spec.launcher)
+        relation=extension('lineage').resolve(HOME,kind,sid,task,mode,parent,manual,data.get('_launcher'),
+                                             matched,group,not (raw and not text),upstream,data.get('_native_round'))
+        link=dict(agent=kind,session=sid,role=role,round=task,time=int(time.time()),**relation)
+        edge=link['edge']
+        if spec.rollout and data.get('transcript_path'):
+            rollout=Path(data['transcript_path']).resolve()
+            if rollout.is_relative_to(SESSIONS) and rollout.name.endswith('-'+sid+'.jsonl'):
+                link['rollout']=str(rollout.relative_to(SESSIONS))
+        calls=extension('calls')
+        cid=''
+        if start and not child and mode not in ('side','rewind'):
+            cid=calls.identifier(upstream,data.get('_launcher'),data.get('_call'))
+            if cid:link['pending_call']=cid
+        write(path,link)
+        if cid:
+            calls.observe(context(),cid,'child',task,launcher=data.get('_launcher'))
+            link=relationship(task)
+            edge=link['edge']
+            if edge=='call':child=True;text=''
+        write(active/fingerprint(kind+'|'+sid),{'round':task})
+        if text or (child and not existing):
+            base=head()
+            action='prompt' if text else ('delegation-pending' if edge=='unresolved' else 'subagent')
+            message=f'[{kind} {task}] {action} {link_label(link)}\n\n{text}\n'
+            commit=git('commit-tree',base+'^{tree}','-p',base,stdin=message.encode())
+            git('update-ref','refs/heads/main',commit,base)
+            write(HOME/'last.json',dict(head=commit,tool=kind,step=action,count=0,time=int(time.time())))
+        if start and not child:
+            write(HOME/'prompt.json',dict(time=int(time.time()),task=task,stored=bool(text)))
+    return link
+
+def relationship(task):
+    return extension('lineage').lookup(HOME,task)
+
+def tree(key=None):return extension('views').tree(context(),key)
+def collaboration(key=None):return extension('views').collaboration(context(),key)
+def list_traces(group=None):return extension('views').list_traces(context(),group)
+
+def link_label(link):
+    if not link:return ''
+    mode=link.get('mode','unknown')
+    parent=link.get('parent','')
+    fields=[mode,'session='+fingerprint(link['session'])]
+    if parent:fields.append('parent='+fingerprint(parent))
+    for key,tag in [('trace','trace'),('edge','edge'),('parent_round','from'),('call_id','call'),('role','role'),('group','task')]:
+        if link.get(key):fields.append(tag+'='+link[key])
+    return ' '.join(fields)
+
+def event(kind,data):
+    sid=str(data.get('session_id',''))
+    # Preserve historical round IDs while disambiguating two clients sharing an ID.
+    token=sid+'|'+str(data.get('turn_id',''))
+    task=fingerprint(token) if sid else 'local'
+    if sid:
+        previous=read(HOME/'links'/(task+'.json'),{})
+        if previous.get('agent',kind)!=kind:task=fingerprint(kind+'|'+token)
+    action,details=extension('events').describe(kind,data,valid_test_path,SESSIONS)
+    return kind,task,action,details
+
+def valid_test_path(path):
+    return allowed(path) and not BLOCK.search(path) and (ROOT/path).is_file()
+
+def snapshot(kind,task,action,details='',label='',metadata_only=False):
+    with lock('capture.lock'):
+        path=HOME/'history.git'
+        if not path.exists():
+            if kind!='baseline':raise RuntimeError('baseline missing')
+            execute(['/usr/bin/git','init','--bare','-b','main',str(path)])
+        prev=read(HOME/'files.json',{})
+        base=reconcile()["head"] if prev else None
+        if not prev and kind!='baseline':raise RuntimeError('missing inventory')
+        now=prev if metadata_only else inventory()
+        delta=[n for n,v in now.items() if prev.get(n)!=v]
+        removed=prev.keys()-now.keys()
+        if len(removed)>max(5,len(prev)//12):raise RuntimeError('large removal requires review')
+        if not delta and not removed and action!='test':return
+        extension('storage').guard(context())
+        with tempfile.TemporaryDirectory(dir=HOME,prefix='scan-') as tmp:
+            stage=Path(tmp)
+            if delta:copy_checked(stage,now,delta)
+            if base:git('read-tree',base)
+            else:git('read-tree','--empty')
+            if removed:git('--work-tree='+str(stage),'update-index','--force-remove','--',*sorted(removed))
+            if delta:
+                git('--work-tree='+str(stage),'add','-f','--',*[str(stage/n) for n in delta])
+            tree=git('write-tree')
+        paths=list(now) if not base else [p for p in git('diff','--name-only','-z',base,tree).split('\x00') if p]
+        changed=bool(paths)
+        if not changed and action!='test':
+            write(HOME/'files.json',now);return
+        if not all(allowed(p) for p in paths):raise RuntimeError('unexpected staged path')
+        if paths and action in ('stop','start'):action='checkpoint'
+        examples=', '.join(paths[:2])[:100]
+        title=f'[{kind} {task}] {action} '+(details if action=='test' else examples)
+        if paths and base:label=(label+' attribution=unknown').strip()
+        if len(paths)>2:title+=f' (+{len(paths)-2})'
+        if label:title+=' | '+label
+        text=title+'\n\n'+details+'\n'
+        if BLOCK.search(text) or Path.home().name.lower() in text.lower():raise RuntimeError('unsafe metadata')
+        commit=git('commit-tree',tree,*(['-p',base] if base else []),stdin=text.encode())
+        git('update-ref','refs/heads/main',commit,base or '0'*40)
+        write(HOME/'files.json',now)
+        write(HOME/'last.json',dict(head=commit,tool=kind,step=action,count=len(paths),time=int(time.time())))
+        return commit
+
+def private():
+    if not REPO:raise RuntimeError('local only')
+    info=json.loads(execute([GH,'api','repos/'+REPO,'--hostname','github.com'],timeout=25))
+    if not (info['id']==REPO_ID and info['private'] and info['visibility']=='private' and
+        info['full_name']==REPO and info['permissions']['push'] and not info['archived']):
+        raise RuntimeError('remote is not the bound private repository')
+
+def compact(target,force=False):
+    # Build replacement first. No local changes are dropped when the remote is behind.
+    path=HOME/'history.git'
+    if not force and int(git('rev-list','--count','main'))<=80 and sum(x.stat().st_size for x in path.rglob('*') if x.is_file())<32*1024**2:return
+    with tempfile.TemporaryDirectory(dir=HOME,prefix='trim-') as td:
+        new=Path(td)/'next.git'
+        execute(['/usr/bin/git','init','--bare','-b','main',str(new)])
+        git('fetch','--no-tags','--depth=20',path.as_uri(),'refs/heads/main:refs/heads/main',repo=new)
+        if git('rev-parse','main',repo=new)!=target or head()!=target or synced()!=target:return
+        git('fsck','--no-dangling',repo=new)
+        old=HOME/'previous.git'
+        path.rename(old)
+        try:new.rename(path)
+        except BaseException:
+            old.rename(path);raise
+        shutil.rmtree(old)
+
+def sync(force=False):
+    with lock('push.lock'):
+        with lock('capture.lock'):
+            target=head()
+            if synced()==target and not force:return
+        private()
+        if (HOME/'paused').exists():return
+        if synced()!=target:git('push',URL,target+':refs/heads/main',timeout=100)
+        remote=git('ls-remote','--refs',URL,'refs/heads/main').split()
+        if not remote or remote[0]!=target:raise RuntimeError('remote head mismatch')
+        with lock('capture.lock'):
+            write(HOME/'sync.json',{'head':target,'time':int(time.time())})
+            if target==head():compact(target)
+        print('synced',target[:12],flush=True)
+
+def notice(where,msg=None):
+    try:_notice(where,msg)
+    except OSError:pass  # A full disk or FD table must not kill the watcher.
+
+def _notice(where,msg=None):
+    path=HOME/(where+'.issue')
+    if msg is None:
+        path.unlink(missing_ok=True);return
+    # Only store local diagnostics, never tool input.
+    safe=str(msg)[:170] if isinstance(msg,RuntimeError) else type(msg).__name__
+    write(path,dict(time=int(time.time()),problem=safe))
+
+def record(kind,data,metadata_only=False):
+    cwd=data.get('cwd')
+    if not cwd or not Path(cwd).is_absolute() or not Path(cwd).resolve().is_relative_to(ROOT):return
+    if (HOME/'paused').exists() or kind not in extension('adapters').CLIENTS:return
+    if 'identity' in CFG and [ROOT.stat().st_dev,ROOT.stat().st_ino]!=CFG['identity']:return
+    try:
+        if (data.get('hook_event_name') in (None,'PostToolUse') and
+                str(data.get('tool_name','')).lower() in ('read','read_file','glob','grep','list_dir','list_files','view_image')):
+            return
+        e=event(kind,data)
+        link=round_link(kind,e[1],data,e[2]=='start')
+        if link and extension('adapters').CLIENTS[kind].rollout and data.get('hook_event_name') in ('PostToolUse','Stop'):
+            extension('calls').complete(context(),link,data)
+        if link and data.get('hook_event_name') in ('PreToolUse','PostToolUse'):
+            calls=extension('calls')
+            cid=calls.identifier(kind,link['session'],data.get('tool_use_id'))
+            if cid and (data.get('hook_event_name')=='PreToolUse' or e[2] in ('test','shell')):
+                with lock('capture.lock'):calls.observe(context(),cid,'parent',e[1])
+        if data.get('hook_event_name')=='PreToolUse':
+            if link:extension('launches').note_launch(context(),e[1],(data.get('tool_input') or {}).get('command'))
+            return
+        if link and e[2]=='stop':
+            with lock('capture.lock'):
+                write(HOME/'links'/(e[1]+'.json'),dict(relationship(e[1]),closed=True))
+        if metadata_only:
+            if e[2]=='test':snapshot(*e,label=link_label(link),metadata_only=True)
+        elif e[2]=='start':snapshot('filesystem','local','change')
+        else:snapshot(*e,label=link_label(link))
+        write(HOME/(kind+'.seen'),dict(time=int(time.time()),action=e[2]))
+        notice('capture')
+    except Exception as exc:notice('capture',exc)
+
+_modules={}
+
+def context():
+    return sys.modules[__name__]
+
+def extension(name):
+    if name in _modules:return _modules[name]
+    spec=importlib.util.spec_from_file_location(name,Path(__file__).resolve().with_name(name+'.py'))
+    mod=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _modules[name]=mod
+    return mod
+
+def build_id():
+    h=hashlib.sha256()
+    for name in RUNTIME:
+        h.update((BASE/name).read_bytes())
+    return h.hexdigest()[:16]
+
+def watch():
+    extension('monitor').run(context())
+
+def main():
+    os.umask(0o077)
+    extension('projects').dispatch(context(),sys.argv[1:])
+
+def command(argv):
+    if argv[:1] in (['share'],['storage']):return extension(argv[0]).main(context(),argv[1:])
+    parser=argparse.ArgumentParser(description='项目源码历史')
+    parser.add_argument('action',nargs='?',default='status',choices=['status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage'])
+    parser.add_argument('sha',nargs='?')
+    parser.add_argument('--out')
+    parser.add_argument('--standalone',action='store_true',help='include all tracked baseline sources for offline verification')
+    args=parser.parse_args(argv)
+    if args.standalone and args.action!='report':parser.error('--standalone requires report')
+    if args.action=='watch':
+        if not (HOME/'history.git').exists() and (HOME/'previous.git').is_dir():
+            (HOME/'previous.git').rename(HOME/'history.git')
+        with lock('watch.lock'),contextlib.closing(extension('projects').Workers(context())) as workers:
+            extension('monitor').run(context(),workers.tick)
+    elif args.action=='pause':(HOME/'paused').touch();print('paused')
+    elif args.action=='resume':
+        if (HOME/'paused').exists():
+            write(HOME/'resumed.json',{'since':int(time.time()*1000)})
+            (HOME/'paused').unlink(missing_ok=True)
+        print('resumed')
+    elif args.action=='clients':extension('adapters').status(context())
+    elif args.action=='status':
+        last=read(HOME/'last.json',{})
+        print('TrailHistory',VERSION,'build',build_id())
+        print('Paused' if (HOME/'paused').exists() or (HOME/'storage.issue').exists() else 'Enabled',URL)
+        print('HEAD',head()[:12],'verified remote',(synced() or '-')[:12],'files',len(read(HOME/'files.json',{})))
+        print('Last step',last.get('tool'),last.get('step'),last.get('count'),'changed files')
+        for f in ('heartbeat.json','claude.seen','codex.seen','deepseek.seen','kimi-cli.seen','kimi-app.seen','zcode.seen','watch.issue','projects.issue','launches.issue','storage.issue','report.issue','sources.issue','kimi-cli.issue','kimi-app.issue','zcode.issue','prompt.json','capture.issue','push.issue'):
+            val=read(HOME/f)
+            if val: print(f, time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(val['time'])),{k:v for k,v in val.items() if k!='time'})
+    elif args.action=='log':print(git('-c','core.quotepath=false','log','-20','--format=%h %as %s','--stat','main'))
+    elif args.action=='traces':list_traces(args.sha)
+    elif args.action=='report':extension('report').build(sys.modules[__name__],args.sha,Path(args.out) if args.out else HOME/'reports',standalone=args.standalone)
+    elif args.action=='tree':print(tree(args.sha))
+    elif args.action=='collab':print(collaboration(args.sha))
+    elif args.action=='trace':
+        if not re.fullmatch('[a-f0-9]{10}',args.sha or ''):parser.error('provide a 10-character task ID')
+        link=read(HOME/'links'/(args.sha+'.json'))
+        if link: print('Local session',link['agent'],link['session'])
+        print(git('log','--reverse','--fixed-strings','--grep= '+args.sha+']','--format=%h %s%n%b','--stat','main'))
+    elif args.action=='diff':
+        if not re.fullmatch('[a-f0-9]{7,40}',args.sha or ''):parser.error('provide a commit ID')
+        print(git('-c','core.quotepath=false','show','--no-ext-diff','--no-textconv',args.sha,'--'))
+    elif args.action in ('sync','capture'):
+        if (HOME/'paused').exists():raise RuntimeError('paused')
+        snapshot('manual','local','checkpoint')
+        if args.action=='sync':sync(force=True);notice('push')
+if __name__=='__main__':
+    try:main()
+    except ValueError as error:raise SystemExit(str(error))

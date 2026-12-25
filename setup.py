@@ -1,0 +1,250 @@
+"""TrailHistory macOS multi-project installer. Run with Python 3.10+."""
+import contextlib,fcntl,time
+import argparse,importlib.util,json,os,plistlib,re,shlex,shutil,subprocess,sys,tempfile
+from pathlib import Path
+os.umask(0o077)
+src=Path(__file__).resolve().parent
+home=Path.home()
+base=home/'.local/share/trail-history'
+binary=home/'.local/bin/trail-history'
+label='org.local.trail-history'
+plist=home/'Library/LaunchAgents'/(label+'.plist')
+domain='gui/'+str(os.getuid())
+runtime=base/'recorder.py'
+command=base/'run'
+manifest=json.loads((src/'manifest.json').read_text())
+def require(ok,message):
+    if not ok:raise SystemExit(message)
+def tool(path):
+    file=shutil.which(path)
+    require(file,'Missing dependency: '+path)
+    return str(Path(file).absolute())
+def launch(*args):
+    subprocess.run(['/bin/launchctl',*args],check=True)
+def loader():
+    spec=importlib.util.spec_from_file_location('trail',runtime)
+    r=importlib.util.module_from_spec(spec)
+    sys.modules[spec.name]=r
+    spec.loader.exec_module(r)
+    return r
+def job(cfg):
+    return plistlib.dumps(dict(Label=label,ProgramArguments=[cfg['python'],'-IB',str(runtime),'watch'],
+        RunAtLoad=True,KeepAlive=True,ThrottleInterval=30,EnvironmentVariables={'PATH':'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'}))
+def atomic(path,data,mode=0o600):
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+        f.write(data)
+    os.chmod(f.name,mode)
+    os.replace(f.name,path)
+
+def replace(tx,path,data,mode=0o600):
+    require(not path.is_symlink(),'Refusing linked file '+path.name)
+    if path.exists():tx.callback(atomic,path,path.read_bytes(),path.stat().st_mode&0o777)
+    else:tx.callback(path.unlink,missing_ok=True)
+    atomic(path,data,mode)
+
+def active():
+    return subprocess.run(['/bin/launchctl','print',domain+'/'+label],capture_output=True).returncode==0
+
+def stop():
+    if active():launch('bootout',domain+'/'+label)
+
+def health(r,since):
+    for _ in range(60):
+        beat=r.read(base/'heartbeat.json',{})
+        if (beat.get('time',0)>=since and beat.get('build')==r.build_id()
+            and beat.get('version')==r.VERSION and beat.get('pid')):
+            os.kill(beat['pid'],0)
+            return
+        time.sleep(.2)
+    raise RuntimeError('Background service did not load this build')
+
+def start(tx,r):
+    require(not active(),'LaunchAgent name in use')
+    since=time.time()
+    launch('bootstrap',domain,str(plist))
+    tx.callback(stop)
+    health(r,since)
+
+def install_files(cfg,tx,upgrade=False):
+    for name in manifest['runtime']:
+        require(Path(name).name==name,'Invalid manifest')
+        if name=='gitleaks.toml' and upgrade:continue
+        replace(tx,base/name,(src/name).read_bytes())
+    cfg.update(version=manifest['version'],schema=1)
+    replace(tx,base/'settings.json',json.dumps(cfg).encode())
+    replace(tx,base/'LICENSE',(src/'LICENSE').read_bytes())
+    cmd=shlex.join([cfg['python'],'-IB',str(runtime)])
+    replace(tx,command,('#!/bin/sh\nexec '+cmd+' "$@"\n').encode(),0o700)
+    r=loader()
+    require(r.VERSION==cfg['version'] and list(r.RUNTIME)==manifest['runtime'],'Runtime mismatch')
+    for name in r.RUNTIME:
+        if name.endswith('.py') and name!='recorder.py':r.extension(name[:-3])
+    return r
+
+def register(cfg):
+    require(not binary.exists() and not binary.is_symlink(),'Command already exists')
+    with contextlib.ExitStack() as tx:
+        r=loader()
+        r.extension('hooks').update(cfg,runtime,tx)
+        r.extension('projects').hooks(r,tx)
+        binary.parent.mkdir(parents=True,exist_ok=True)
+        binary.symlink_to(command)
+        tx.callback(binary.unlink)
+        if not cfg['manual']:
+            plist.parent.mkdir(parents=True,exist_ok=True)
+            with plist.open('xb') as f:
+                tx.callback(plist.unlink)
+                f.write(job(cfg))
+            start(tx,loader())
+        tx.pop_all()
+    print('Installed:',binary,'\nProject:',cfg['root'],'\nSync:',cfg['repo'] or 'local only')
+    if cfg['manual']:print('Run in foreground:',binary,'watch')
+    if cfg.get('claude'):print('Review .claude/settings.local.json and restart Claude Code.')
+    if cfg['codex']:print('Inspect and trust the three project hooks in Codex.')
+    print('Optional DeepSeek Harness plugin file:',base/'bridge.mjs')
+def install(a):
+    root=Path(a.project).expanduser().resolve(strict=True)
+    require(root.is_dir() and root not in (home,Path('/')) and not base.is_relative_to(root),'Choose a project folder')
+    require(not base.exists() and not base.is_symlink(),'An archive already exists. Use check or restore.')
+    require(not binary.exists() and not binary.is_symlink() and not plist.exists() and not plist.is_symlink(),'Existing command or LaunchAgent')
+    for item in a.scope:
+        require(item and item not in ('.','..') and not item.startswith('.') and '/' not in item
+            and (root/item).exists() and not (root/item).is_symlink(),'Invalid top-level scope: '+item)
+    cfg=dict(root=str(root),scope=sorted(set(a.scope)),identity=[root.stat().st_dev,root.stat().st_ino],
+        gh='/usr/bin/false',repo=a.github,repo_id=None,scanner=tool(a.scanner),python=sys.executable,
+        manual=a.no_start,codex=a.codex,claude=a.claude)
+    if a.github:
+        require(re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+',a.github),'Expected OWNER/REPO')
+        cfg['gh']=tool('gh')
+        require(re.fullmatch('/[a-zA-Z0-9_./+-]+',cfg['gh']),'Unsupported gh path')
+        api=[cfg['gh'],'api','--hostname','github.com']
+        repo=json.loads(subprocess.check_output(api+['repos/'+a.github]))
+        require(repo['private'] and repo['visibility']=='private' and repo['permissions']['push'] and
+                repo['full_name']==a.github and not repo['archived'],'Expected a writable private repository')
+        cfg['repo_id']=repo['id']
+    base.mkdir(parents=True,mode=0o700)
+    try:
+        with contextlib.ExitStack() as tx:
+            r=install_files(cfg,tx)
+            tx.pop_all()
+        if a.sources:(base/'sources.enabled').touch()
+        if a.github:
+            r.private()
+            require(not r.execute(['/usr/bin/git','-c','credential.helper=', '-c','credential.helper=!'+r.GH+' auth git-credential','-c','http.followRedirects=false','ls-remote','--heads',r.URL]),'Use an empty private repository')
+        items=r.inventory()
+        require(items and all(any(Path(p).parts[0]==s for p in items) for s in a.scope),'Scope contains no eligible source files')
+        print('Eligible files:',len(items))
+        r.snapshot('baseline','local','initial')
+        r.extension('report').build(r,None,base,True)
+        register(cfg)
+    except BaseException:
+        shutil.rmtree(base)
+        raise
+def uninstall(cfg):
+    if plist.exists():
+        require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed. Inspect it manually.')
+        if subprocess.run(['/bin/launchctl','print',domain+'/'+label],capture_output=True).returncode==0:
+            launch('bootout',domain+'/'+label)
+        plist.unlink()
+    if binary.is_symlink() and binary.readlink() in (runtime,command):binary.unlink()
+    r=loader()
+    with contextlib.ExitStack() as tx:
+        r.extension('hooks').update(cfg,runtime,tx,True)
+        r.extension('projects').hooks(r,tx,True)
+        tx.pop_all()
+    print('Archive preserved and paused:',base,'\nRemove any manually registered DeepSeek plugin separately.')
+def upgrade(claude=False):
+    cfg=json.loads((base/'settings.json').read_text())
+    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1',manifest['version']),'Unsupported version')
+    require(binary.is_symlink() and binary.readlink() in (runtime,command),'Restore before upgrading')
+    if not cfg['manual']:
+        require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed')
+    paused=base/'paused'
+    already_paused=paused.exists()
+    with contextlib.ExitStack() as tx:
+        maintenance=base/'maintenance'
+        maintenance.touch()
+        tx.callback(maintenance.unlink,missing_ok=True)
+        if not paused.exists():
+            paused.touch()
+            tx.callback(paused.unlink,missing_ok=True)
+        if not cfg['manual'] and active():
+            stop()
+            tx.callback(launch,'bootstrap',domain,str(plist))
+        with (base/'watch.lock').open('a') as lock:
+            for _ in range(40):
+                try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+                except BlockingIOError:time.sleep(.1)
+            else:raise RuntimeError('Stop the foreground watcher before upgrading')
+            old=loader()
+            with contextlib.ExitStack() as stores,old.lock('push.lock'),old.lock('capture.lock'):
+                if (base/'projects.json').exists():
+                    registry=old.extension('projects')
+                    for name in registry.entries(old):
+                        project=registry.bind(old,name)
+                        for key in ('watch.lock','push.lock','capture.lock'):
+                            stores.enter_context(project.lock(key))
+                if claude and not cfg.get('claude'):
+                    old.inventory()
+                    cfg['claude']=True
+                    enable_claude=True
+                else:enable_claude=False
+                r=install_files(cfg,tx,True)
+                if enable_claude:r.extension('hooks').update(dict(cfg,codex=False),runtime,tx)
+                r.inventory()
+                r.git('fsck','--no-dangling')
+                with tempfile.TemporaryDirectory(dir=base) as tmp:
+                    (Path(tmp)/'sample.py').write_text('x=1')
+                    r.scan(Path(tmp))
+                if binary.readlink()==runtime:
+                    binary.unlink()
+                    tx.callback(binary.symlink_to,runtime)
+                    binary.symlink_to(command)
+                    tx.callback(binary.unlink)
+        if not cfg['manual']:start(tx,r)
+        maintenance.unlink()
+        if not already_paused:paused.unlink()
+        tx.pop_all()
+    print('Upgraded',r.VERSION,r.build_id(),'Restart any active DeepSeek client to reload the bridge.')
+
+def main():
+    require(sys.platform=='darwin' and sys.version_info>=(3,10),'Requires macOS and Python 3.10+')
+    parser=argparse.ArgumentParser()
+    commands=parser.add_subparsers(dest='action',required=True)
+    p=commands.add_parser('install')
+    p.add_argument('project')
+    p.add_argument('--scope',action='append',required=True,help='One top-level source folder or file. Repeatable.')
+    p.add_argument('--scanner',default='gitleaks')
+    p.add_argument('--sources',action='store_true',help='Read future project prompts and tool metadata from Kimi Code and ZCode')
+    p.add_argument('--github',default='',help='Auto-sync to an empty private OWNER/REPO')
+    p.add_argument('--no-start',action='store_true')
+    p.add_argument('--claude',action='store_true',help='Merge Claude Code project hooks. Includes filtered prompts.')
+    p.add_argument('--codex',action='store_true',help='Merge three project hooks. Includes filtered prompts.')
+    commands.add_parser('upgrade').add_argument('--claude',action='store_true',help='Also enable Claude Code for the default project')
+    for command in ['check','uninstall','restore']:commands.add_parser(command)
+    a=parser.parse_args()
+    if a.action=='install':return install(a)
+    require(runtime.is_file(),'No installation')
+    if a.action=='upgrade':return upgrade(a.claude)
+    r=loader()
+    require((base/'run').exists(),'Run setup.py upgrade first')
+    if a.action=='uninstall':
+        (base/'uninstalled').touch()
+        (base/'paused').touch()
+        return uninstall(r.CFG)
+    if a.action=='restore':
+        require((base/'paused').exists() and not plist.exists() and not plist.is_symlink(),'Uninstall first')
+        r.inventory()
+        register(r.CFG)
+        (base/'uninstalled').unlink(missing_ok=True)
+        subprocess.run([str(binary),'--project','default','resume'],check=True)
+        return
+    r.inventory()
+    r.git('fsck','--no-dangling')
+    with tempfile.TemporaryDirectory(dir=base) as tmp:
+        (Path(tmp)/'sample.py').write_text('x = 1')
+        r.scan(Path(tmp))
+    subprocess.run([r.CFG['python'],'-IB',str(runtime),'--project','default','status'],check=True)
+    if not r.CFG['manual']:health(r,time.time()-15)
+    print('Archive, scanner and source checks passed. Timeline:',base/'latest.html')
+if __name__=='__main__':main()
