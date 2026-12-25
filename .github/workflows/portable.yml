@@ -87,3 +87,30 @@ jobs:
           expected.update({'src/地图 [1].py':b'n=2\r\n','src/new.py':b'x=1\n'})
           assert files==expected
           print('Replayed 402 files byte-for-byte')
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: ubuntu-latest, platform: linux}
+          - {target: windows-latest, platform: windows}
+    runs-on: ${{ matrix.target }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -IB package_release.py update packages
+      - run: python -IB package_release.py ${{ matrix.platform }} packages
+      - name: Unpack for first launch
+        shell: python
+        run: |
+          import shutil,pathlib
+          shutil.unpack_archive(next(pathlib.Path('packages').glob('TrailHistory-[WL]*')),'packages/trial')
+      - if: runner.os == 'Windows'
+        run: python -IB tests/desktop.py packages/trial/TrailHistory
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a python -IB tests/desktop.py packages/trial/TrailHistory

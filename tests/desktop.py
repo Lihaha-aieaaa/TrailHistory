@@ -1,0 +1,80 @@
+"""Exercise the extracted installer's actual Tk controls in a synthetic home."""
+import json,os,subprocess,sys,tempfile,time,shutil,importlib.util
+from pathlib import Path
+
+def load(name,src):
+    spec=importlib.util.spec_from_file_location(name,src/(name+'.py'))
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+def test(src,root):
+    import tkinter as tk
+    from tkinter import ttk,messagebox,filedialog
+    app=load('launcher',src)
+    assert app.HOME==root/'demo account'
+    project=root/'sample 目录'
+    (project/'src').mkdir(parents=True)
+    (project/'private').mkdir()
+    (project/'private/hidden.py').write_bytes(b'omit')
+    (project/'src/demo.py').write_bytes(b'n=1\n')
+    menu=[]
+    def walk(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from walk(child)
+    def drive(window):
+        window.update_idletasks()
+        for item in walk(window):
+            if isinstance(item,ttk.Button) and item.cget('text')=='安装并打开时间线':
+                start=item
+            if isinstance(item,ttk.Button) and '选择项目文件夹' in item.cget('text'):item.invoke()
+        start.invoke()
+        assert menu==[(app.STORE/'latest.html').as_uri()],menu
+        window.destroy()
+    tk.Tk.mainloop=drive
+    app.webbrowser.open=lambda url:menu.append(url)
+    filedialog.askdirectory=lambda **kwargs:str(project)
+    messagebox.askyesno=lambda *args:True
+    def failure(*args,**kwargs):print(args,flush=True)
+    messagebox.showerror=failure
+    app.main()
+    cfg=app.config()
+    assert cfg['scope']==['src'] and cfg['autostart'] and not cfg['codex'] and not cfg['claude']
+    assert Path(cfg['python']).is_relative_to(app.TOOLS)
+    assert Path(cfg['scanner']).is_relative_to(app.TOOLS)
+    try:
+        update=load('update',src)
+        package=Path(os.environ['TEST_UPDATE']).read_bytes()
+        import hashlib
+        tag='v'+app.VERSION
+        url='https://github.com/'+update.REPO+'/releases/download/'+tag+'/'+update.ASSET
+        digest='sha256:'+hashlib.sha256(package).hexdigest()
+        records=[dict(tag_name=tag,draft=False,prerelease=True,assets=[dict(name=update.ASSET,
+              browser_download_url=url,size=len(package),digest=digest)])]
+        assert not update.candidate(records,'0.6.1')
+        assert not update.candidate(records,app.VERSION)
+        try:update.unpack(package+b'x',digest,app.VERSION,root)
+        except ValueError:pass
+        else:raise AssertionError('tamper accepted')
+        before=(app.STORE/'last.json').read_bytes()
+        (app.STORE/'settings.json').write_text(json.dumps(dict(cfg,version='0.7.0-beta.1')))
+        update.fetch=lambda u:package if u==url else json.dumps(records).encode()
+        update.check(app.STORE)
+        assert app.config()==cfg and before==(app.STORE/'last.json').read_bytes()
+        print('Desktop controls, bundled tools, upgrade and digest checks OK')
+    finally:app.call(cfg['python'],src/'setup.py','uninstall')
+
+if __name__=='__main__':
+    if len(sys.argv)>2:test(Path(sys.argv[1]),Path(sys.argv[2]))
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            home=root/'demo account'
+            home.mkdir()
+            src=Path(sys.argv[1]).resolve()
+            env=dict(os.environ,HOME=str(home),USERPROFILE=str(home),APPDATA=str(home/'AppData/Roaming'),
+                     XDG_CONFIG_HOME=str(home/'.config'),TEMP=str(root),TMP=str(root),TMPDIR=str(root),
+                     TEST_UPDATE=str(src.parents[1]/'TrailHistory-update.zip'))
+            exe=src/('python/python.exe' if os.name=='nt' else 'python/bin/python3.13')
+            subprocess.run([exe,'-IB',Path(__file__).resolve(),src,root],env=env,timeout=160,check=True)

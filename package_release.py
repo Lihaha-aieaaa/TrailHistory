@@ -1,0 +1,57 @@
+"""Build only allowlisted public code and verified portable dependencies."""
+import argparse,hashlib,json,shutil,tarfile,tempfile,urllib.request,zipfile
+from pathlib import Path
+
+ROOT=Path(__file__).resolve().parent
+PLATFORMS={
+ 'windows':('Windows-x64','x86_64-pc-windows-msvc','windows_x64.zip',
+    '8eeb270d51cc9cd544cb6c314719f170b251859b61016ec7915494d016ef5932',
+    'd29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e'),
+ 'linux':('Linux-x64','x86_64-unknown-linux-gnu','linux_x64.tar.gz',
+    'ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7',
+    '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'),
+ 'mac':('macOS-arm64','aarch64-apple-darwin','darwin_arm64.tar.gz',
+    'd48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8',
+    'b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5')}
+FILES=json.loads((ROOT/'manifest.json').read_bytes())['runtime']+['setup.py','LICENSE','manifest.json']
+
+def asset(path,url,digest):
+    if not path.exists():
+        with urllib.request.urlopen(url,timeout=90) as response,path.open('xb') as out:
+            shutil.copyfileobj(response,out)
+    if hashlib.sha256(path.read_bytes()).hexdigest()!=digest:raise ValueError('Checksum mismatch '+path.name)
+    return path
+
+def package(platform,cache,out):
+    if platform=='update':
+        with zipfile.ZipFile(out/'TrailHistory-update.zip','w',zipfile.ZIP_DEFLATED) as z:
+            for f in FILES:z.write(ROOT/f,f)
+        return
+    name,arch,scanner,py_sha,scan_sha=PLATFORMS[platform]
+    py=asset(cache/(platform+'.tgz'),'https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-'+arch+'-install_only_stripped.tar.gz',py_sha)
+    leak=asset(cache/scanner,'https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_'+scanner,scan_sha)
+    with tempfile.TemporaryDirectory() as tmp:
+        folder=Path(tmp)/'TrailHistory'
+        folder.mkdir()
+        for f in FILES+['selftest.py','README.md','launcher.py']:shutil.copyfile(ROOT/f,folder/f)
+        with tarfile.open(py) as archive:archive.extractall(folder,filter='data')
+        if platform=='windows':
+            with zipfile.ZipFile(leak) as z:z.extractall(folder/'scanner')
+            (folder/'TrailHistory.cmd').write_bytes(b'@echo off\r\ncd /d "%~dp0"\r\n"python\\python.exe" -IB launcher.py\r\nif errorlevel 1 pause\r\n')
+            shutil.make_archive(str(out/('TrailHistory-'+name)),'zip',tmp,'TrailHistory')
+        else:
+            with tarfile.open(leak) as archive:archive.extractall(folder/'scanner',filter='data')
+            (folder/'scanner/gitleaks').chmod(0o755)
+            launch=folder/('TrailHistory.command' if platform=='mac' else 'TrailHistory.sh')
+            launch.write_text('#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\nexec ./python/bin/python3.13 -IB launcher.py\n')
+            launch.chmod(0o755)
+            shutil.make_archive(str(out/('TrailHistory-'+name)),'gztar',tmp,'TrailHistory')
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser()
+    p.add_argument('platform',choices=[*PLATFORMS,'update'])
+    p.add_argument('out',type=Path)
+    p.add_argument('--cache',type=Path)
+    args=p.parse_args()
+    args.out.mkdir(parents=True,exist_ok=True)
+    package(args.platform,args.cache or args.out,args.out)
