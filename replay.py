@@ -21,7 +21,9 @@ def verify(folder,output=None):
     require({'base.patch','timeline.json','environment.json','replay.py'}<=manifest.keys(),'incomplete manifest')
     obj=json.loads(file('timeline.json').read_text(encoding='utf-8'))
     require(obj['source_replay'] and obj['steps'] and obj['base'],'missing baseline')
-    executable='/usr/bin/git' if sys.platform=='darwin' else shutil.which('git')
+    executable='/usr/bin/git' if sys.platform=='darwin' else next(
+        (str(Path(d)/('git.exe' if os.name=='nt' else 'git')) for d in os.get_exec_path()
+         if Path(d).is_absolute() and (Path(d)/('git.exe' if os.name=='nt' else 'git')).is_file()),None)
     require(executable and Path(executable).is_absolute(),'Git missing from PATH')
     env={k:os.environ[k] for k in ('PATH','SYSTEMROOT','WINDIR','TEMP','TMP') if k in os.environ}
     with tempfile.TemporaryDirectory() as td:
@@ -56,6 +58,7 @@ def verify(folder,output=None):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description='Verify archived source snapshots offline')
+    parser.add_argument('--from-dir',type=Path,default=Path(__file__).resolve().parent)
     parser.add_argument('--out',type=Path,help='also materialize final sources in a new directory')
     args=parser.parse_args()
-    print('Verified baseline and',verify(Path(__file__).parent,args.out),'source trees. Project tests were not run.')
+    print('Verified baseline and',verify(args.from_dir,args.out),'source trees. Project tests were not run.')

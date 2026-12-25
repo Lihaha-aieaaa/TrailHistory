@@ -38,7 +38,7 @@ def provision():
 
 def check_git():
     if not WIN:
-        if subprocess.run(['git','--version'],capture_output=True).returncode:raise RuntimeError('请先安装 Git')
+        if not shutil.which('git') or subprocess.run(['git','--version'],capture_output=True).returncode:raise RuntimeError('请先安装 Git，再重新打开安装器。')
         return
     git=TOOLS/'MinGit/cmd/git.exe'
     if not git.exists() and shutil.which('git'):return
@@ -87,8 +87,8 @@ def main():
     from tkinter import filedialog,messagebox,ttk
     window=tk.Tk()
     window.title('TrailHistory  ·  '+VERSION)
-    window.geometry('570x560')
-    window.minsize(510,500)
+    window.geometry('590x650')
+    window.minsize(530,590)
     frame=ttk.Frame(window,padding=24)
     frame.pack(fill='both',expand=True)
     def show(text,size=11):
@@ -101,6 +101,20 @@ def main():
         return b
     def open_page():
         webbrowser.open((STORE/'latest.html').as_uri())
+    def replay():
+        folder=filedialog.askdirectory(parent=window,title='选择包含 timeline.json 的独立报告文件夹')
+        if not folder:return
+        target=filedialog.askdirectory(parent=window,title='选择存放还原源码的上级目录')
+        if not target:return
+        # Use our installed verifier, never run code from the selected report.
+        cfg=config()
+        env=os.environ.copy()
+        env['PATH']=str(Path(cfg.get('git') or 'git').parent)+os.pathsep+env['PATH']
+        dest=Path(target)/'TrailHistory-restored'
+        result=subprocess.run([cfg['python'],'-IB',STORE/'replay.py','--from-dir',folder,'--out',dest],
+                              env=env,capture_output=True,cwd=STORE)
+        if result.returncode:raise ValueError(result.stderr.decode('utf-8','replace')[-500:])
+        messagebox.showinfo('已逐步校验并还原源码',str(dest))
     def manage():
         for c in frame.winfo_children():c.destroy()
         cfg=config()
@@ -114,13 +128,26 @@ def main():
             return
         show(run(STORE/'recorder.py','clients').splitlines()[0])
         button('打开时间线',open_page)
+        def export():
+            if not messagebox.askyesno('导出独立报告','包含已留档的基线源码、补丁和事件。请先检查隐私与分享权限。'):return
+            target=filedialog.askdirectory(parent=window,title='选择本地导出目录')
+            if target:
+                path=run(STORE/'recorder.py','report','--standalone','--out',target).strip().splitlines()[-1]
+                messagebox.showinfo('已导出',str(Path(path).parent))
+        button('导出独立报告',export)
+        button('从独立报告还原源码',replay)
         if cfg['manual']:
             for action,label in [('start','启动后台留档'),('stop','停止后台留档')]:
                 button(label,lambda op=action:(run(STORE/'recorder.py',op),manage()))
         def upgrade():
             if (STORE/'update.py').exists():
                 messagebox.showinfo('更新',run(STORE/'update.py')[-350:])
-            else:run(SRC/'setup.py','upgrade')
+            else:
+                restart=cfg['manual'] and '运行中' in run(STORE/'recorder.py','clients')
+                if restart:run(STORE/'recorder.py','stop')
+                try:run(SRC/'setup.py','upgrade')
+                finally:
+                    if restart:run(STORE/'recorder.py','start')
             manage()
         button('检查并安装更新',upgrade)
         def uninstall():
@@ -128,7 +155,7 @@ def main():
                 run(SRC/'setup.py','uninstall')
                 manage()
         button('卸载并保留历史',uninstall)
-        if cfg.get('updates') and (STORE/'update.py').exists():
+        if cfg.get('updates') and (STORE/'update.py').exists() and not (STORE/'uninstalled').exists():
             subprocess.Popen([cfg['python'],'-IB',STORE/'update.py','--scheduled'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def error(typ,exc,tb):
         messagebox.showerror('TrailHistory',str(exc),parent=window)
@@ -154,8 +181,13 @@ def main():
                 if item.lower() in ('src','tests','lib','app','scripts','source','package-lock.json') or len(rows)==1:listing.selection_set(i)
             if not rows:messagebox.showinfo('范围','没有找到可记录的源码，请重新选择。')
         button('选择项目文件夹…',browse)
-        listing=tk.Listbox(frame,selectmode='multiple',exportselection=False,height=7,highlightthickness=0)
-        listing.pack(fill='both',expand=True,pady=6)
+        box=ttk.Frame(frame)
+        box.pack(fill='both',expand=True,pady=6)
+        listing=tk.Listbox(box,selectmode='multiple',exportselection=False,height=7,highlightthickness=0)
+        scroll=ttk.Scrollbar(box,command=listing.yview)
+        listing.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right',fill='y')
+        listing.pack(side='left',fill='both',expand=True)
         flags={}
         for flag,text in [('autostart','登录桌面时启动留档'),('updates','允许自动更新（每天最多检查一次）'),('codex','接入 Codex，记录筛查后的提示词和工具事件'),('claude','接入 Claude Code，记录筛查后的提示词和工具事件')]:
             if MAC and flag=='autostart':continue

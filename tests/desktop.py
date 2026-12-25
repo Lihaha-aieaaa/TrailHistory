@@ -31,6 +31,20 @@ def test(src,root):
             if isinstance(item,ttk.Button) and '选择项目文件夹' in item.cget('text'):item.invoke()
         start.invoke()
         assert menu==[(app.STORE/'latest.html').as_uri()],menu
+        (project/'src/demo.py').write_bytes(b'n=2\r\n')
+        app.call(app.config()['python'],app.STORE/'recorder.py','capture')
+        dest=root/'export'
+        dest.mkdir()
+        filedialog.askdirectory=lambda **kwargs:str(dest)
+        messagebox.showinfo=lambda *args:None
+        for item in walk(window):
+            if isinstance(item,ttk.Button) and item.cget('text')=='导出独立报告':item.invoke()
+        report=next(dest.glob('*-source'))
+        prompts=iter([report,root])
+        filedialog.askdirectory=lambda **kwargs:str(next(prompts))
+        for item in walk(window):
+            if isinstance(item,ttk.Button) and item.cget('text')=='从独立报告还原源码':item.invoke()
+        assert (root/'TrailHistory-restored/src/demo.py').read_bytes()==b'n=2\r\n'
         window.destroy()
     tk.Tk.mainloop=drive
     app.webbrowser.open=lambda url:menu.append(url)
@@ -38,6 +52,8 @@ def test(src,root):
     messagebox.askyesno=lambda *args:True
     def failure(*args,**kwargs):print(args,flush=True)
     messagebox.showerror=failure
+    if os.name=='nt':
+        os.environ['PATH']=os.environ['SYSTEMROOT']+'\\System32'
     app.main()
     cfg=app.config()
     assert cfg['scope']==['src'] and cfg['autostart'] and not cfg['codex'] and not cfg['claude']

@@ -1,5 +1,5 @@
 """Only install newer published code assets from our GitHub release feed."""
-import hashlib,io,json,os,re,subprocess,sys,tempfile,time,urllib.request,zipfile
+import hashlib,io,json,importlib.util,re,subprocess,sys,tempfile,time,urllib.request,zipfile
 from pathlib import Path
 
 REPO='Lihaha-aieaaa/TrailHistory'
@@ -44,6 +44,13 @@ def unpack(data,expected,target,folder):
     if expected_files!={p.name for p in folder.iterdir()}:raise ValueError('Unexpected update contents')
 
 def check(base,scheduled=False):
+    spec=importlib.util.spec_from_file_location('host',Path(__file__).with_name('host.py'))
+    host=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(host)
+    with host.locked(base/'update.lock',timeout=0):
+        apply_newer(base,scheduled,host)
+
+def apply_newer(base,scheduled,host):
     cfg=json.loads((base/'settings.json').read_bytes())
     stamp=base/'update-check.txt'
     if (base/'uninstalled').exists() or (base/'maintenance').exists():return
@@ -55,7 +62,13 @@ def check(base,scheduled=False):
         with tempfile.TemporaryDirectory() as tmp:
             folder=Path(tmp)
             unpack(fetch(url),expected,target,folder)
-            subprocess.run([cfg['python'],'-IB',folder/'setup.py','upgrade'],cwd=folder,check=True)
+            restart=cfg['manual'] and not cfg.get('autostart') and host.running(base)
+            def control(action):
+                subprocess.run([cfg['python'],'-IB',base/'recorder.py',action],cwd=base,check=True)
+            if restart:control('stop')
+            try:subprocess.run([cfg['python'],'-IB',folder/'setup.py','upgrade'],cwd=folder,check=True)
+            finally:
+                if restart:control('start')
         print('Updated to',target)
     else:print('No newer compatible update')
     stamp.touch()

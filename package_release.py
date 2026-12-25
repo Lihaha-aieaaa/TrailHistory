@@ -45,7 +45,13 @@ def package(platform,cache,out):
             launch=folder/('TrailHistory.command' if platform=='mac' else 'TrailHistory.sh')
             launch.write_text('#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\nexec ./python/bin/python3.13 -IB launcher.py\n')
             launch.chmod(0o755)
-            shutil.make_archive(str(out/('TrailHistory-'+name)),'gztar',tmp,'TrailHistory')
+            def metadata(info):
+                info.uid=info.gid=info.mtime=0
+                info.uname=info.gname=''
+                info.pax_headers={}
+                return info
+            with tarfile.open(out/('TrailHistory-'+name+'.tar.gz'),'w:gz') as archive:
+                archive.add(folder,arcname='TrailHistory',filter=metadata)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
