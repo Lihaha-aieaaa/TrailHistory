@@ -45,7 +45,7 @@ def run(root,scanner):
     cmd(tool,'capture')
     states=cmd(tool,'clients')
     check('codex 最后收到' in states and 'deepseek 最后收到' in states and 'kimi-cli 未启用' in states,'客户端状态不符')
-    links=[json.loads(p.read_text()) for p in (store/'links').glob('*.json')]
+    links=[json.loads(p.read_bytes()) for p in (store/'links').glob('*.json')]
     check(len(links)==4 and any(x.get('edge')=='native' and x['agent']=='claude' for x in links) and any(x.get('edge')=='call' and x['agent']=='deepseek' for x in links),'模拟调用关系不符')
     log=cmd(shutil.which('git'),'--git-dir='+str(store/'history.git'),'log','--format=%B','main')
     check('exit=7' in log and 'exit=1' in log and 'sample hidden' not in log and 'Run the sample tests' in log,'模拟事件或隐私过滤不符')
@@ -59,6 +59,9 @@ def run(root,scanner):
     print('离线重放和卸载通过。未调用真实模型，未验证客户端授权或后台服务。')
 
 if __name__=='__main__':
+    if os.name=='nt':
+        sys.stdout.reconfigure(encoding='utf-8')
+        sys.stderr.reconfigure(encoding='utf-8')
     check(sys.version_info>=(3,10),'需要 Python 3.10+')
     scanner=shutil.which('gitleaks')
     check(scanner,'请安装 Gitleaks 并将其加入 PATH')

@@ -18,10 +18,6 @@ command=base/'run'
 manifest=json.loads((src/'manifest.json').read_text())
 def require(ok,message):
     if not ok:raise SystemExit(message)
-def tool(path):
-    file=shutil.which(path) if not host.WINDOWS or Path(path).is_absolute() else next((str(Path(d)/(path if path.endswith('.exe') else path+'.exe')) for d in os.get_exec_path() if Path(d).is_absolute() and (Path(d)/(path if path.endswith('.exe') else path+'.exe')).is_file()),None)
-    require(file,'Missing dependency: '+path)
-    return str(Path(file).absolute())
 def launch(*args):
     subprocess.run(['/bin/launchctl',*args],check=True)
 def loader():
@@ -128,12 +124,12 @@ def install(a):
     for item in a.scope:
         require(host.scope_ok(root,item),'Invalid top-level scope: '+item)
     cfg=dict(root=str(root),scope=sorted(set(a.scope)),identity=[root.stat().st_dev,root.stat().st_ino],
-        gh='',git=host.git_exe(),repo=a.github,repo_id=None,scanner=tool(a.scanner),python=sys.executable,
+        gh='',git=host.git_exe(),repo=a.github,repo_id=None,scanner=host.find_tool(a.scanner),python=sys.executable,
         manual=a.no_start or not host.MAC,codex=a.codex,claude=a.claude)
     if a.github:
         require(not host.WINDOWS,'Private GitHub sync is not enabled on Windows in this beta')
         require(re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+',a.github),'Expected OWNER/REPO')
-        cfg['gh']=tool('gh')
+        cfg['gh']=host.find_tool('gh')
         require(re.fullmatch('/[a-zA-Z0-9_./+-]+',cfg['gh']),'Unsupported gh path')
         api=[cfg['gh'],'api','--hostname','github.com']
         repo=json.loads(subprocess.check_output(api+['repos/'+a.github]))

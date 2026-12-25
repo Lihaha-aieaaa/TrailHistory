@@ -5,14 +5,21 @@ from pathlib import Path
 WINDOWS=os.name=='nt'
 MAC=sys.platform=='darwin'
 
-def git_exe():
-    if MAC:return '/usr/bin/git'
+def find_tool(name):
+    if Path(name).is_absolute():
+        if Path(name).is_file() and os.access(name,os.X_OK):return str(name)
+        raise RuntimeError('Tool not executable: '+name)
+    if Path(name).name!=name:raise ValueError('Provide an absolute executable path')
+    if WINDOWS and not name.lower().endswith('.exe'):name+='.exe'
     # Windows which() may search the current (project) directory first.
     for folder in os.get_exec_path():
         if Path(folder).is_absolute():
-            path=Path(folder)/('git.exe' if WINDOWS else 'git')
+            path=Path(folder)/name
             if path.is_file() and os.access(path,os.X_OK):return str(path)
-    raise RuntimeError('Install Git and add it to PATH')
+    raise RuntimeError('Missing dependency on PATH: '+name)
+
+def git_exe():
+    return '/usr/bin/git' if MAC else find_tool('git')
 
 def environment():
     keys={'HOME','USER','LOGNAME','TMPDIR','LANG','PATH','LC_ALL','SSH_AUTH_SOCK','__CF_USER_TEXT_ENCODING'}
