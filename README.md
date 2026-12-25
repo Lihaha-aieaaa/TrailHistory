@@ -1,10 +1,37 @@
-# TrailHistory 0.6.0 · macOS
+# TrailHistory v0.6.1
 
-在每个本地项目里，把受支持的源文件变化、模型会话、父子关系和测试结果按顺序整理到同一张离线时间线。默认只留在本机。可在同一账户登记多个独立项目。属于可审阅的 Python 源码包，未签名，无需管理员权限。
+**macOS 试用版** · Python 3.10+ · 命令行 Git · Gitleaks（需支持 `dir` 命令） · [MITNC-1.1](LICENSE)
+
+**TrailHistory 是一款运行在 macOS 上的本地开发留档工具。** 它按项目记录源码变化，把相关的 AI 编程会话编号、工具调用和测试结果放在同一条离线时间线上。
+
+比如，你让 Codex 修了地图接缝，让 DeepSeek 补了测试，最后自己又调了两个参数。第二天接缝又出现了。你想知道的是，**昨天最后一次测试通过之后，代码还改过哪里？**
+
+在时间线上按文件名筛选，就能看到哪些步骤改过这个文件。想看具体改了哪几行，运行 `~/.local/bin/trail-history report`，在导出的网页里点开对应补丁。
+
+[先跑自检](#先用临时项目试一下) · [接入 Claude Code](#claude-code-快速接入) · [查看与导出](#查询和交接) · [安装与升级](#安装与升级) · [开发和许可](#开发和许可) · [实测客户端版本](#实测范围)
+
+## 工作方式
+
+- **记录代码变化。** 选好要跟踪的源码目录后，后台监听器把相近的文件改动合并成快照，保存在独立的 Git 仓库里。手动编辑也能记录，原项目的分支和暂存区保持不变。
+- **关联不同客户端。** 可按需接入 Claude Code、Codex、DeepSeek Harness、Kimi 和 ZCode。客户端提供足够的调用信息时，可以追溯主会话和子代理的关系。多人或多个模型同时写文件时，触发记录的客户端未必是修改者。
+- **核对和重放。** 普通报告包含离线网页、索引和逐步补丁。独立重放包还包含受监控的起点源码，可在另一台机器上逐步核对文件内容。运行环境、外部服务和素材需要另行准备。
+
+默认只保存在本机。接入客户端后，记录可能包含筛查过的提示词和私人源码。TrailHistory 不保存完整对话，也不会自动把会话上传到 CommonTraces。分享前请逐项检查内容和权限。
+
+## 版本与兼容性
+
+| 版本 | 主要变化 |
+| --- | --- |
+| **v0.6.1** | 时间线和新导出的报告显示生成版本，补充使用示例和升级说明。可从 v0.6.0 直接升级。 |
+| v0.6.0 | 新增 Claude Code 项目级钩子、原生子代理识别，以及 Codex 和 DeepSeek Harness 调用 Claude Code 的关联。 |
+
+在 Apple Silicon Mac 上验证。Intel Mac 未验证，暂不提供 Windows 或 Linux 安装包。安装包未签名，无需管理员权限。各客户端的实测版本和验证范围见[下表](#实测范围)。
+
+安装后运行 `~/.local/bin/trail-history status` 查看当前版本和构建编号。反馈问题时请附上工具版本、macOS 版本、所用客户端版本和最小复现步骤，避免粘贴私人路径、提示词或完整日志。
 
 ## 先用临时项目试一下
 
-建议从 GitHub Releases 获取 TrailHistory-macOS.zip。安装后的历史目录、导出包和会话可能包含源码或私人信息。
+从 GitHub Releases 的 **v0.6.1** 页面下载 **TrailHistory-macOS.zip**，解压后进入 TrailHistory 目录。安装后的历史目录、导出包和会话可能包含源码或私人信息。
 
 1. 准备命令行 Git、Python 3.10+ 和 Gitleaks。用 Homebrew 时可执行 `brew install python gitleaks`。
 2. 解压后双击 **SelfTest.command**，也可在解压目录运行 `bash SelfTest.command`。它在临时 HOME 中安装、模拟跨客户端事件和失败退出码、检查隐私过滤、重放源码并移除测试目录。不会登记真实项目、启用后台服务、修改客户端信任或调用模型。
@@ -114,7 +141,7 @@ T="$HOME/.local/bin/trail-history"
 
 在可信的导出目录内运行 python3 -I replay.py 逐步核对 SHA-256 和 Git 树，加 --out /path/to/new-folder 可导出最后一步源码。校验清单可检测损坏，不能证明文件来源可信。验证依赖 Python 3.10+ 与 /usr/bin/git，不运行项目代码。environment.json 只记录导出机系统、Git、Python 及已有的锁文件路径，不保证还原当时的工具链、素材和服务。程序不自动发布或上传 CommonTraces。
 
-## 0.5 多项目管理
+## 多项目管理
 
 首次安装的项目叫 default。新项目只需要登记一次。下面的 ridge 是示例名，目录和 --scope 改成实际存在的路径。每个 scope 是一个顶层目录或文件。--claude、--codex 和 --sources 均可选，分别控制 Claude Code、Codex 钩子与 Kimi、ZCode 读取。已配置的 DeepSeek 桥会按目录分流。
 
@@ -136,7 +163,7 @@ T="$HOME/.local/bin/trail-history"
 Claude Code、Codex、DeepSeek、Kimi 和 ZCode 共用 adapters.py 的事件入口。具备客户端推送接口的工具从钩子接入，日志型客户端从增量读取器接入。项目路由在 projects.py，逐调用匹配在 calls.py，关系判定在 lineage.py，平台文件事件在 watch_backend.py。
 
 - 在同一项目里，Codex 通过终端调用 DeepSeek 时，子进程继承 CODEX_THREAD_ID 与 CODEX_TOOL_CALL_ID。上游通过工具事件或该轮次原始会话末尾的完成事件核对。若子会话先出现，核对成功后重新生成关系图，已写入的过筛提示词和 Git 提交保持原样。
-- 支持 shellEnv 的 DeepSeek Harness 在直接执行包含 codex 命令的 Shell 时，桥接插件向这一条执行提供 DSH_TRAIL_CALL。Codex 钩子收到同一调用号和 DSH_SESSION_ID 时，可核对启动轮次。无需提示词标签，不替换终端命令，不改全局 PATH。
+- 支持 shellEnv 的 DeepSeek Harness 在直接执行包含 codex 或 claude 命令的 Shell 时，桥接插件向这一条执行提供 DSH_TRAIL_CALL。Codex 钩子收到同一调用号和 DSH_SESSION_ID 时，可核对启动轮次。无需提示词标签，不替换终端命令，不改全局 PATH。
 - 对照表按项目隔离，最多 1024 项，24 小时后下次写入时淘汰。匹配键由上游客户端、会话和调用号计算，仅展示短摘要。一次调用按一个跨客户端子轮次处理。完成后重复使用不会继续扩展关系。调用号不能证明具体代码作者。
 - 如果隔离环境丢弃变量、调用经长期运行的代理转发、客户端不暴露调用号或一条命令产生多个子会话，可能只能保留候选或部分关联。Kimi 和 ZCode 暂无双端调用号。项目仍会按文件变化留档。迟到关联只在本机索引和新报告生效，已导出的报告不会回写。
 
@@ -171,7 +198,7 @@ Claude Code、Codex、DeepSeek、Kimi 和 ZCode 共用 adapters.py 的事件入�
 
 ## 安装与升级
 
-在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
+在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
 
 本包是 macOS 多项目试用版。manifest.json 为版本与运行文件清单。仅在可信来源取得的包上运行安装器。
 

@@ -5,7 +5,7 @@ import subprocess, sys, tempfile, time
 import importlib.util
 from pathlib import Path
 
-VERSION='0.6.0'
+VERSION='0.6.1'
 RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml')
 BASE=Path(__file__).resolve().parent
 CFG=globals().get('project_config') or json.loads((BASE/'settings.json').read_text())

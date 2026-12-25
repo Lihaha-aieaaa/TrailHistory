@@ -93,7 +93,7 @@ def build(r,group,out,auto=False,standalone=False):
         if auto:
             with tempfile.TemporaryDirectory(dir=r.HOME) as tmp:
                 path=Path(tmp)
-                obj=dict(steps=events,base=events[0]['parent'] if events else None,head=r.head(),
+                obj=dict(trailhistory_version=r.VERSION,steps=events,base=events[0]['parent'] if events else None,head=r.head(),
                          complete_range=not (r.HOME/'history.git/shallow').exists())
                 document(path,obj,None,True)
                 r.scan(path)
@@ -116,7 +116,7 @@ def build(r,group,out,auto=False,standalone=False):
                 name=f'{n:03d}-{e["commit"][:9]}.patch'
                 (path/name).write_bytes(data)
                 e['patch']=name
-            obj=dict(format=1,base=events[0]['parent'],head=events[-1]['commit'],steps=events,
+            obj=dict(trailhistory_version=r.VERSION,format=1,base=events[0]['parent'],head=events[-1]['commit'],steps=events,
                      complete_range=bool(events[0]['parent']) and not any(e.get('unconfirmed') for e in events),
                      notice='Project step index only. Original agent traces and source baseline are not included.')
             obj.update(format=3,source_replay=False,environment_verified=False)
@@ -180,7 +180,8 @@ def document(path,obj,group,auto=False):
     parts=['''<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>项目留档</title><style>
 body{font:16px/1.65 system-ui;background:#f6f6f1;color:#173934;margin:0 auto;padding:4vw;max-width:1080px}h1{font-size:2.3rem;letter-spacing:-1px;margin:.3em 0}h2{margin:1.4em 0 .6em;font-size:1.2rem}small,code{font:13px/1.6 ui-monospace,monospace;overflow-wrap:anywhere}a{color:#006f66}header,article{padding:22px;background:white;border-radius:12px;margin-bottom:10px}article{border-left:4px solid #348875;display:grid;grid-template-columns:minmax(160px,24%) 1fr;gap:15px}article.bad{border-color:#c66034}article.note{border-color:#9bada8}b{font-size:17px}p{margin:.4em 0}.muted{color:#586f69}input{padding:10px 14px;border-radius:7px;border:1px solid #9bada8;max-width:90%}.chain{border-left:4px solid #246a60;padding:14px 20px;margin-bottom:12px;background:#fff;border-radius:10px}.chain p{overflow-wrap:anywhere}details{margin-bottom:12px}summary{padding:12px;background:#deebe3;cursor:pointer;border-radius:8px}article[hidden],details[hidden]{display:none}@media(max-width:640px){article{display:block}}
-</style><body>''',f'<header><small>PROJECT HISTORY　/　UTC</small><h1>{title}</h1><b>{len(events)} 步　 ·　 {sessions} 个会话　 ·　 {code} 步代码变化　 ·　 {tests} 次验证尝试</b>',
+header{overflow-wrap:anywhere}
+</style><body>''',f'<header><small>TrailHistory v{esc(obj["trailhistory_version"])}　/　UTC</small><h1>{title}</h1><b>{len(events)} 步　 ·　 {sessions} 个会话　 ·　 {code} 步代码变化　 ·　 {tests} 次验证尝试</b>',
         f'<p class="muted">起点 <code>{obj["base"] or "本地历史已截短"}</code><br>终点 <code>{obj["head"]}</code></p>',
         '<p>按顺序对照会话短编号和每一步的改动。不含原始对话及起点源码。导出分享前请复核改动。</p>']
     if obj.get('source_replay'):
@@ -222,4 +223,6 @@ body{font:16px/1.65 system-ui;background:#f6f6f1;color:#173934;margin:0 auto;pad
         if e.get('patch'):parts.append(f'<a href="{e["patch"]}">查看这一步的补丁</a>')
         parts.append('</div></article>')
         if fold and n==end:parts.append('</details>')
+    if not events:
+        parts.append('<p class="muted">尚无记录。请修改并保存一个纳入留档的源文件，稍后刷新。</p>')
     (path/'index.html').write_text(''.join(parts)+'</body></html>')

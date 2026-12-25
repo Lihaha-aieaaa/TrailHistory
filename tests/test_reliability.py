@@ -95,6 +95,8 @@ r.watch()"""
         self.c.f.write_text('two  \n')
         r.snapshot('filesystem','local','change')
         out=report.build(r,None,r.HOME/'reports',standalone=True)
+        self.assertEqual(r.read(out/'timeline.json')['trailhistory_version'],r.VERSION)
+        self.assertIn('TrailHistory v'+r.VERSION,(out/'index.html').read_text())
         (r.HOME/'history.git').rename(r.HOME/'disconnected')
         target=r.HOME/'restored'
         self.assertEqual(replay.verify(out,target),2)
