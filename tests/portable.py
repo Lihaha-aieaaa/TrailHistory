@@ -73,12 +73,29 @@ def run(root):
     for path in src.iterdir():
         if path.name!='.env':assert (out/'src'/path.name).read_bytes()==path.read_bytes()
     assert not (out/'src/other.js').exists() and not (out/'src/.env').exists()
+    # A separate CLI process starts the watcher, then exits. Check a second project too.
+    other=root/'second'
+    other.mkdir()
+    sample=other/'second.py'
+    sample.write_bytes(b'baseline')
+    cmd(*cli,'projects','add','second',other,'--scope','second.py')
+    cmd(tool,'start')
+    try:
+        assert b'already running' in cmd(tool,'start')
+        sample.write_bytes(b'new')
+        until=time.monotonic()+40
+        page=store/'projects/second/latest.html'
+        while 'second.py' not in page.read_text(encoding='utf-8'):
+            if time.monotonic()>until:raise TimeoutError('secondary project watcher')
+            time.sleep(.3)
+    finally:
+        cmd(tool,'stop')
     cmd(*setup,'uninstall')
     assert not tool.exists() and head()==before
     cmd(*setup,'restore')
     assert b'Enabled' in cmd(tool,'status') and head()==before
     cmd(*setup,'uninstall')
-    print('402 files, change batch, lock, upgrade, offline replay, restore OK')
+    print('402 files, change batch, lock, upgrade, offline replay, background multi-project capture, restore OK')
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:run(Path(tmp).resolve())

@@ -137,7 +137,7 @@ class Workers:
         self.children={}
         self.next=0
     def tick(self):
-        if (self.r.HOME/'uninstalled').exists():return False
+        if (self.r.HOME/'uninstalled').exists() or (self.r.HOME/'stop.request').exists():return False
         if time.monotonic()<self.next or (self.r.HOME/'maintenance').exists() or (self.r.HOME/'uninstalled').exists():return True
         self.next=time.monotonic()+3
         r=self.r
@@ -155,8 +155,10 @@ class Workers:
         return True
     def close(self):
         for child in self.children.values():
-            if child.poll() is None:child.terminate()
-        for child in self.children.values():child.wait(timeout=5)
+            try:child.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                child.terminate()
+                child.wait(timeout=5)
 
 def dispatch(r,args):
     adapters=r.extension('adapters')
@@ -176,7 +178,7 @@ def dispatch(r,args):
         if len(args)<2:raise ValueError('Expected project name')
         name=args[1]
         args=args[2:]
-    elif args[:1]==['watch']:name='default'
+    elif args[:1] and args[0] in ('watch','start','stop'):name='default'
     else:name=select(r,Path.cwd()) or 'default'
     target=bind(r,name)
     if target.CFG.get('archived') and args[:1] not in ([],['status'],['tree'],['collab'],['log'],['report'],['diff']):
@@ -185,7 +187,9 @@ def dispatch(r,args):
         if name=='default' or len(args)!=2 or os.getppid()!=int(args[1]):return
         parent=int(args[1])
         def live():
-            return os.getppid()==parent and not (r.HOME/'uninstalled').exists() and not (r.HOME/'maintenance').exists() and not entries(r).get(name,{'archived':True}).get('archived')
+            if os.getppid()!=parent or any((r.HOME/f).exists() for f in ('stop.request','uninstalled','maintenance')):return False
+            if r.host.WINDOWS and not r.host.running(r.HOME):return False
+            return not entries(r).get(name,{'archived':True}).get('archived')
         with target.lock('watch.lock'):
             if live():target.extension('monitor').run(target,live)
         return

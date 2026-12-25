@@ -68,3 +68,40 @@ def cli_stdio():
     if WINDOWS:
         for stream in (sys.stdin,sys.stdout,sys.stderr):
             if hasattr(stream,'reconfigure'):stream.reconfigure(encoding='utf-8')
+
+def running(folder):
+    try:
+        with locked(folder/'watch.lock',timeout=0):return False
+    except TimeoutError:return True
+
+def background(r,action):
+    """Manual installs use a detached watcher for this login, never signal a PID from disk."""
+    import subprocess
+    if not r.CFG.get('manual'):raise ValueError('Use the system service for this installation')
+    with locked(r.HOME/'control.lock',timeout=20):
+        stop=r.HOME/'stop.request'
+        if action=='stop':
+            if running(r.HOME):
+                stop.touch()
+                with locked(r.HOME/'watch.lock',timeout=20):pass
+            stop.unlink(missing_ok=True)
+            print('Watcher stopped')
+            return
+        if running(r.HOME):
+            print('Watcher already running')
+            return
+        stop.unlink(missing_ok=True)
+        options={'creationflags':subprocess.DETACHED_PROCESS|subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {'start_new_session':True}
+        with (r.HOME/'watch.log').open('ab') as log:
+            proc=subprocess.Popen([r.CFG['python'],'-IB',str(r.BASE/'recorder.py'),'watch'],
+                cwd=r.HOME,stdin=subprocess.DEVNULL,stdout=log,stderr=log,**options)
+        until=time.monotonic()+20
+        while time.monotonic()<until:
+            if proc.poll() is not None:break
+            beat=r.read(r.HOME/'heartbeat.json',{})
+            if beat.get('pid')==proc.pid and beat.get('build')==r.build_id():
+                print('Watcher running',proc.pid)
+                return
+            time.sleep(.2)
+        if proc.poll() is None:proc.terminate()
+        raise RuntimeError('Watcher startup failed. Check watch.log')

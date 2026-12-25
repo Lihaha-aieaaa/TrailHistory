@@ -418,16 +418,20 @@ def command(argv):
     if host.WINDOWS and argv[:1]==['share']:raise ValueError('CommonTraces review is not supported on Windows')
     if argv[:1] in (['share'],['storage']):return extension(argv[0]).main(context(),argv[1:])
     parser=argparse.ArgumentParser(description='项目源码历史')
-    parser.add_argument('action',nargs='?',default='status',choices=['status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage'])
+    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage'])
     parser.add_argument('sha',nargs='?')
     parser.add_argument('--out')
     parser.add_argument('--standalone',action='store_true',help='include all tracked baseline sources for offline verification')
     args=parser.parse_args(argv)
     if args.standalone and args.action!='report':parser.error('--standalone requires report')
+    if args.action in ('start','stop'):
+        if BASE!=HOME:raise ValueError('Run start/stop on the default installation')
+        return host.background(context(),args.action)
     if args.action=='watch':
+        if (HOME/'uninstalled').exists():raise ValueError('Restore this installation first')
         if not (HOME/'history.git').exists() and (HOME/'previous.git').is_dir():
             (HOME/'previous.git').rename(HOME/'history.git')
-        with lock('watch.lock'),contextlib.closing(extension('projects').Workers(context())) as workers:
+        with host.locked(HOME/'watch.lock',timeout=0),contextlib.closing(extension('projects').Workers(context())) as workers:
             extension('monitor').run(context(),workers.tick)
     elif args.action=='pause':(HOME/'paused').touch();print('paused')
     elif args.action=='resume':

@@ -112,7 +112,7 @@ def register(cfg):
             start(tx,loader())
         tx.pop_all()
     print('Installed:',binary,'\nProject:',cfg['root'],'\nSync:',cfg['repo'] or 'local only')
-    if cfg['manual']:print('Run in foreground:',binary,'watch')
+    if cfg['manual']:print('Start in background:',binary,'start','\nRun in foreground:',binary,'watch')
     if cfg.get('claude'):print('Review .claude/settings.local.json and restart Claude Code.')
     if cfg['codex']:print('Inspect and trust the three project hooks in Codex.')
     print('Optional DeepSeek Harness plugin file:',base/'bridge.mjs')
@@ -241,6 +241,7 @@ def main():
     r=loader()
     require((base/'run').exists(),'Run setup.py upgrade first')
     if a.action=='uninstall':
+        if r.CFG['manual'] and host.running(base):host.background(r,'stop')
         (base/'uninstalled').touch()
         (base/'paused').touch()
         return uninstall(r.CFG)
