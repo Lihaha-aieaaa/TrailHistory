@@ -41,9 +41,14 @@ SPECIAL={'package.json','package-lock.json','pnpm-lock.yaml','yarn.lock','requir
          'pyproject.toml','project.godot','tsconfig.json','Cargo.toml','Cargo.lock','Info.plist'}
 BADNAME=re.compile(r'(?i)(?:^|[./_-])(?:secrets?|passwords?|token|api[_-]?key|credentials?|personal|private|auth|users?|session|id_rsa|cookies?|config\.local|backup|dump|history|chat|transcript)(?:[./_-]|$)|[\x00-\x1f:@\\]|(?:隐私|私人|学号|密码|心理课|通讯录|聊天记录)')
 BLOCK=re.compile(r'(?i)(?:/Users/|/home/|/private/var/folders/|[A-Z]:\\Users\\|-----BEGIN [^\n]*PRIVATE KEY|\b(?:gh[pousr]_|github_pat_|sk-)[a-zA-Z0-9_-]{12,}|\bAKIA[A-Z0-9]{16}|\bbearer\s+[a-z0-9_.-]{8,}|(?:api[_-]?key|access[_-]?token|password|secret|private[_-]?key)["\x27]?\s*[:=]\s*["\x27]?[^\s"\x27]{5,}|[a-z0-9_.+-]{1,64}@[a-z0-9.-]+\.[a-z]{2,}|\b1[3-9]\d{9}\b|身份证|学号|心理课|个人信息|手机号|[A-Za-z0-9+/]{300}|\x00)')
+# Only explicitly selected repository metadata, never arbitrary dotfiles.
+def repo_file(rel):
+    return rel in EXTRA and (rel in ('.gitignore','.gitattributes') or
+        re.fullmatch(r'\.github/workflows/[a-zA-Z0-9_-]+\.ya?ml',rel))
 def allowed(rel):
     p=Path(rel)
     if p.is_absolute() or not p.parts or '..' in p.parts or BADNAME.search(rel):return False
+    if p.parts[0] in SCOPE and repo_file(rel):return True
     if any(x.startswith('.') or x.lower() in SKIP or x.lower().endswith(('.app','.framework','.bundle')) for x in p.parts):return False
     if (len(p.parts)>1 or not CFG.get('include_top')) and p.parts[0] not in SCOPE:return False
     if p.suffix=='.html':return p.name=='index.html' or rel in EXTRA or (len(p.parts)>1 and p.name.isascii())
@@ -57,7 +62,9 @@ def inventory():
     def fail(e):raise e
     for d,dirs,files in os.walk(ROOT,onerror=fail,followlinks=False):
         w=Path(d)
-        dirs[:]=[s for s in dirs if (w!=ROOT or s in SCOPE) and s.lower() not in SKIP and not s.startswith('.') and not s.endswith('.app') and not host.linked(w/s)]
+        dirs[:]=[s for s in dirs if (w!=ROOT or s in SCOPE) and s.lower() not in SKIP
+                 and (not s.startswith('.') or (w==ROOT and s=='.github' and any(repo_file(x) for x in EXTRA)))
+                 and not s.endswith('.app') and not host.linked(w/s)]
         for n in files:
             p=w/n;r=p.relative_to(ROOT).as_posix()
             if not allowed(r):continue
@@ -84,6 +91,19 @@ def execute(argv,cwd=None,timeout=60,stdin=None):
         raise RuntimeError(f'{Path(argv[0]).name} exit {p.returncode} '+','.join(info))
     return p.stdout.decode().strip()
 
+def blocked_source(rel,text):
+    # Local secondary projects may pin reviewed detector literals and test fixtures.
+    # The registry lives outside the source tree. Never exempt a file or a prompt.
+    approved=CFG.get('reviewed_lines',{}).get(rel,())
+    if REPO or HOME==BASE or not approved:return bool(BLOCK.search(text))
+    for m in BLOCK.finditer(text):
+        start=text.rfind('\n',0,m.start())+1
+        end=text.find('\n',m.start())
+        if end<0:end=len(text)
+        if m.end()>end or hashlib.sha256(text[start:end].encode()).hexdigest() not in approved:
+            return True
+    return False
+
 def copy_checked(out,items,names=None):
     for rel in (items if names is None else names):
         st=items[rel]
@@ -93,7 +113,7 @@ def copy_checked(out,items,names=None):
             b=f.read(1024*1024+1)
         if len(b)!=st[0] or len(b)>1024*1024:raise RuntimeError('source changed during read')
         s=b.decode('utf-8')
-        if BLOCK.search(s) or BLOCK.search(rel) or Path.home().name.lower() in (s+'\n'+rel).lower():
+        if blocked_source(rel,s) or BLOCK.search(rel) or Path.home().name.lower() in (s+'\n'+rel).lower():
             raise RuntimeError('sensitive pattern: '+rel)
         dest=out/rel;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         dest.write_bytes(b);dest.chmod(0o700 if st[3]&0o111 else 0o600)

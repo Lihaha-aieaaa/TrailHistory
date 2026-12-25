@@ -52,7 +52,9 @@ def classify(cmd,valid):
     checks=[]
     if isinstance(cmd,str) and not re.match(r'^\s*(?:\S*/)?(?:dsh|kimi|codex|zcode|claude|gemini|agy)\s',cmd):
         for pattern,label in [(r'\bnode\s+--test\b','node --test'),(r'\b(?:npm|pnpm|yarn) (?:run )?test\b','package test'),
-                (r'\bpytest\b','pytest'),(r'\b(?:[Gg]odot|GODOT_BIN)\b[^\n]*?\s-s\s+[^\s]*test/','Godot test'),
+                (r'\bpytest\b','pytest'),
+                (r'(?:^|[;&|\n])\s*(?:\S*/)?python[0-9.]*\s+(?:-[IB]+\s+)*(?:\./)?test_suite\.py(?:\s|$)','test_suite.py'),
+                (r'\b(?:[Gg]odot|GODOT_BIN)\b[^\n]*?\s-s\s+[^\s]*test/','Godot test'),
                 (r'\bnode --check\b','node --check'),(r'\b(?:npm|pnpm) run build\b','build')]:
             if re.search(pattern,cmd):
                 checks.append(label)

@@ -15,6 +15,12 @@ class ExitStatus(unittest.TestCase):
             for obj in (result,{'content':result}):
                 self.assertEqual(self.details(obj),f'node --test exit={code} tests=1 pass=1')
 
+    def test_project_suite(self):
+        def event(cmd):
+            return r.event('codex',dict(tool_name='Bash',tool_input={'command':cmd},tool_response={'exit_code':1}))[2:]
+        self.assertEqual(event('python3 -IB test_suite.py'),('test','test_suite.py exit=1'))
+        self.assertEqual(event('cat test_suite.py'),('shell',''))
+
     def test_status_sources(self):
         self.assertEqual(self.details({'exit_code':0,'output':'exit code: 9'}),'node --test exit=0')
         self.assertEqual(self.details({'exitCode':7}),'node --test exit=7')
@@ -63,6 +69,33 @@ class Pilot(unittest.TestCase):
         self.f.unlink();self.f.symlink_to(r.ROOT/'note.md')
         with self.assertRaisesRegex(RuntimeError,'unsafe'):r.snapshot('codex','abc','edit')
         self.assertEqual(r.head(),self.base)
+    def test_local_reviewed_lines(self):
+        import hashlib
+        line='fixture = '+repr('password'+' = example-only')
+        digest=hashlib.sha256(line.encode()).hexdigest()
+        with patch.dict(r.CFG,reviewed_lines={'example.py':[digest]}),patch.object(r,'REPO',''):
+            self.assertFalse(r.blocked_source('example.py',line+'\nx=1'))
+            self.assertTrue(r.blocked_source('example.py',line+' changed'))
+            self.assertTrue(r.blocked_source('example.py',line+'\n'+line+'2'))
+            self.assertTrue(r.blocked_source('other.py',line))
+            self.assertFalse(r.prompt_text(line))
+            with patch.object(r,'REPO','test/remote'):
+                self.assertTrue(r.blocked_source('example.py',line))
+            with patch.object(r,'BASE',r.HOME):
+                self.assertTrue(r.blocked_source('example.py',line))
+
+    def test_explicit_repository_files(self):
+        workflow='.github/workflows/portable.yml'
+        (r.ROOT/'.github/workflows').mkdir(parents=True)
+        (r.ROOT/workflow).write_text('name: test')
+        (r.ROOT/'.github/other.py').write_text('x=1')
+        self.assertNotIn(workflow,r.inventory())
+        with patch.object(r,'EXTRA',{workflow,'.env','.git/config'}),patch.object(r,'SCOPE',{'.github','.env','.git'}):
+            self.assertIn(workflow,r.inventory())
+            self.assertNotIn('.github/other.py',r.inventory())
+            self.assertFalse(r.allowed('.env'))
+            self.assertFalse(r.allowed('.git/config'))
+
     def test_metadata(self):
         r.record('codex',dict(cwd=str(r.ROOT),session_id='do-not-store',turn_id='private-id',hook_event_name='PostToolUse',tool_name='Bash',
             tool_input={'command':'node --test; echo do-not-store'},tool_response={'exit_code':1,'output':'do-not-store # tests 3 # fail 1'}))
