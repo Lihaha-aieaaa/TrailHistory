@@ -1,14 +1,52 @@
-# TrailHistory v0.6.1
+# TrailHistory v0.7.0-beta.1
 
-**macOS 试用版** · Python 3.10+ · 命令行 Git · Gitleaks（需支持 `dir` 命令） · [MITNC-1.1](LICENSE)
+**Windows、Linux、macOS 测试分支** · Python 3.10+ · Git 2.25+ · Gitleaks 8.30.1 · [MITNC-1.1](LICENSE)
 
-**TrailHistory 是一款运行在 macOS 上的本地开发留档工具。** 它按项目记录源码变化，把相关的 AI 编程会话编号、工具调用和测试结果放在同一条离线时间线上。
+**TrailHistory 按项目记录源码变化，把相关的 AI 编程会话编号、工具调用和测试结果放在同一条离线时间线上。** 默认只在本机留档。
+
+## Windows 和 Linux 快速试用
+
+下载本分支的源码 ZIP，解压后在含 `setup.py` 的目录打开终端。请将 Git、Python 和 Gitleaks 加入 PATH。下列命令先在临时目录运行自检，再登记你指定的项目。把示例路径和 `src` 换成实际项目及其顶层源码目录。自检失败时请先排查依赖。
+
+**Windows PowerShell**
+
+```powershell
+python -IB selftest.py
+python -IB setup.py install "C:\Projects\demo" --scope src
+python -IB setup.py check
+$tool = "$HOME\.local\bin\trail-history.cmd"
+& $tool start
+& $tool clients
+Start-Process "$HOME\.local\share\trail-history\latest.html"
+```
+
+**Linux**
+
+```bash
+python3 -IB selftest.py
+python3 -IB setup.py install "$HOME/projects/demo" --scope src
+python3 -IB setup.py check
+tool="$HOME/.local/bin/trail-history"
+"$tool" start
+"$tool" clients
+```
+
+- 修改并保存一个纳入范围的文件，等待约 15 秒，再打开或刷新 `~/.local/share/trail-history/latest.html`。Linux 无桌面环境时可直接用 `"$tool" log` 查看近期变化。
+- 两个平台使用轮询。运行 `start` 后可以关掉启动它的终端，注销或重启后需再次运行 `start`。运行 `stop` 停止监听，使用 `watch` 可改为前台运行。一次启动即可监听所有已登记项目。macOS 默认仍由 LaunchAgent 管理。
+- 上面的命令只记录源码。若需要客户端事件，请在首次安装命令中按需加 `--codex` 或 `--claude`，检查项目钩子再授权。启用后会记录通过筛查的提示词。测试使用模拟事件，未验证 Windows 和 Linux 的真实客户端、登录状态或桌面端路径。
+- 导出时在 PowerShell 运行 `& $tool report --standalone`，Linux 运行 `"$tool" report --standalone`。独立报告含受监控的基线源码，请勿直接公开。
+- 升级前先执行 `stop`，在新版本目录运行 `python -IB setup.py upgrade`，然后再执行 `start`。卸载用 `python -IB setup.py uninstall`，保留个人历史，可用 `python -IB setup.py restore` 恢复后重新启动。Linux 请将 `python` 换为 `python3`。
+- Windows 版暂不提供 GitHub 私有同步或 CommonTraces 分享。Linux 版的这两种网络流程未经实测。首次试用建议只选一个不含私人数据的小项目。
+
+[查看 Windows 与 Ubuntu 验证结果](https://github.com/Lihaha-aieaaa/TrailHistory/actions/runs/51835759033) · [macOS 正式发布页](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.6.1)
+
+## 使用示例
 
 比如，你让 Codex 修了地图接缝，让 DeepSeek 补了测试，最后自己又调了两个参数。第二天接缝又出现了。你想知道的是，**昨天最后一次测试通过之后，代码还改过哪里？**
 
 在时间线上按文件名筛选，就能看到哪些步骤改过这个文件。想看具体改了哪几行，运行 `~/.local/bin/trail-history report`，在导出的网页里点开对应补丁。
 
-[先跑自检](#先用临时项目试一下) · [接入 Claude Code](#claude-code-快速接入) · [查看与导出](#查询和交接) · [安装与升级](#安装与升级) · [开发和许可](#开发和许可) · [实测客户端版本](#实测范围)
+[macOS 试用](#macos-试用) · [接入 Claude Code](#claude-code-快速接入) · [查看与导出](#查询和交接) · [安装与升级](#安装与升级) · [开发和许可](#开发和许可) · [实测客户端版本](#实测范围)
 
 ## 工作方式
 
@@ -22,16 +60,17 @@
 
 | 版本 | 主要变化 |
 | --- | --- |
-| **v0.6.1** | 时间线和新导出的报告显示生成版本，补充使用示例和升级说明。可从 v0.6.0 直接升级。 |
+| **v0.7.0-beta.1** | Windows 和 Linux 支持本地留档、后台启停、多项目、导出及重放。 |
+| v0.6.1 | 时间线和新导出的报告显示生成版本，补充使用示例和升级说明。可从 v0.6.0 直接升级。 |
 | v0.6.0 | 新增 Claude Code 项目级钩子、原生子代理识别，以及 Codex 和 DeepSeek Harness 调用 Claude Code 的关联。 |
 
-在 Apple Silicon Mac 上验证。Intel Mac 未验证，暂不提供 Windows 或 Linux 安装包。安装包未签名，无需管理员权限。各客户端的实测版本和验证范围见[下表](#实测范围)。
+本分支已在 Windows 和 Ubuntu 的 GitHub 托管运行器上验证本地功能。客户端实测版本见[下表](#实测范围)，仅适用于 macOS。Intel Mac 未验证。
 
 安装后运行 `~/.local/bin/trail-history status` 查看当前版本和构建编号。反馈问题时请附上工具版本、macOS 版本、所用客户端版本和最小复现步骤，避免粘贴私人路径、提示词或完整日志。
 
-## 先用临时项目试一下
+## macOS 试用
 
-从 GitHub Releases 的 **v0.6.1** 页面下载 **TrailHistory-macOS.zip**，解压后进入 TrailHistory 目录。安装后的历史目录、导出包和会话可能包含源码或私人信息。
+本分支请使用源码目录。若仅需 macOS v0.6.1，可下载正式版 TrailHistory-macOS.zip。以下示例沿用 macOS 命令和目录格式。安装后的历史目录、导出包和会话可能包含源码或私人信息。
 
 1. 准备命令行 Git、Python 3.10+ 和 Gitleaks。用 Homebrew 时可执行 `brew install python gitleaks`。
 2. 解压后双击 **SelfTest.command**，也可在解压目录运行 `bash SelfTest.command`。它在临时 HOME 中安装、模拟跨客户端事件和失败退出码、检查隐私过滤、重放源码并移除测试目录。不会登记真实项目、启用后台服务、修改客户端信任或调用模型。
@@ -74,7 +113,7 @@ python3 setup.py check
 
 Codex 与 DeepSeek 双向嵌套已确认父子轮次，内层再次启动沙箱在此机受阻，不能算测试通过。Codex 调用 Kimi 或 ZCode 时只得到候选关系。两者都执行了样例测试，Kimi 在嵌套环境中还报告了文件监听 EMFILE 警告。不要依赖候选推断作者。
 
-其余客户端验证基于 0.5.1。该版修正 Kimi 首轮编号和 ZCode 命令行输入识别。升级不重写既有历史。未验证 Intel Mac、Windows 或 Linux。
+其余客户端验证基于 0.5.1。该版修正 Kimi 首轮编号和 ZCode 命令行输入识别。升级不重写既有历史。本节不覆盖 Intel Mac、Windows 或 Linux 上的真实 AI 客户端。
 
 ## 桌面入口
 
@@ -139,7 +178,7 @@ T="$HOME/.local/bin/trail-history"
 
 执行 ~/.local/bin/trail-history report map-01 --standalone 可按需生成本机独立重放目录。将 map-01 替换成已有任务名。这个选项包含该任务开始前的全部受监控源码，即使文件在本次未修改也会被包括。仅在本机使用，审阅前不要发送。普通 report 保持轻量。若缺基线或夹杂其他任务，独立导出会拒绝生成。索引的 complete_range 只描述所选提交区间，source_replay 表示有基线，environment_verified 为 false。
 
-在可信的导出目录内运行 python3 -I replay.py 逐步核对 SHA-256 和 Git 树，加 --out /path/to/new-folder 可导出最后一步源码。校验清单可检测损坏，不能证明文件来源可信。验证依赖 Python 3.10+ 与 /usr/bin/git，不运行项目代码。environment.json 只记录导出机系统、Git、Python 及已有的锁文件路径，不保证还原当时的工具链、素材和服务。程序不自动发布或上传 CommonTraces。
+在可信的导出目录内运行 python3 -I replay.py 逐步核对 SHA-256 和 Git 树，加 --out /path/to/new-folder 可导出最后一步源码。校验清单可检测损坏，不能证明文件来源可信。验证依赖 Python 3.10+ 与 Git，不运行项目代码。environment.json 只记录导出机系统、Git、Python 及已有的锁文件路径，不保证还原当时的工具链、素材和服务。程序不自动发布或上传 CommonTraces。
 
 ## 多项目管理
 
@@ -198,9 +237,9 @@ Claude Code、Codex、DeepSeek、Kimi 和 ZCode 共用 adapters.py 的事件入�
 
 ## 安装与升级
 
-在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
+在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0、0.6.1 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
 
-本包是 macOS 多项目试用版。manifest.json 为版本与运行文件清单。仅在可信来源取得的包上运行安装器。
+本分支为跨平台测试版。manifest.json 为版本与运行文件清单。仅在可信来源取得的包上运行安装器。
 
 ## 开发和许可
 
