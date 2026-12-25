@@ -7,6 +7,9 @@ src=Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location('host',src/'host.py')
 host=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(host)
+spec=importlib.util.spec_from_file_location('remote',src/'remote.py')
+remote=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(remote)
 home=Path.home()
 base=home/'.local/share/trail-history'
 binary=home/'.local/bin'/('trail-history.cmd' if host.WINDOWS else 'trail-history')
@@ -130,34 +133,23 @@ def install(a):
         require(host.scope_ok(root,item),'Invalid top-level scope: '+item)
     cfg=dict(root=str(root),scope=sorted(set(a.scope)),identity=[root.stat().st_dev,root.stat().st_ino],
         gh='',git=host.git_exe(),repo=a.github,repo_id=None,scanner=host.find_tool(a.scanner),python=sys.executable,
-        manual=a.no_start or not host.MAC,codex=a.codex,claude=a.claude)
+        manual=a.no_start or not host.MAC,codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity)
     if a.autostart:
         require(not host.MAC and not a.no_start,'Autostart is for Windows and Linux desktop installations')
         cfg['autostart']=True
     if a.updates:cfg['updates']=True
-    if a.github:
-        require(not host.WINDOWS,'Private GitHub sync is not enabled on Windows in this beta')
-        require(re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+',a.github),'Expected OWNER/REPO')
-        cfg['gh']=host.find_tool('gh')
-        require(re.fullmatch('/[a-zA-Z0-9_./+-]+',cfg['gh']),'Unsupported gh path')
-        api=[cfg['gh'],'api','--hostname','github.com']
-        repo=json.loads(subprocess.check_output(api+['repos/'+a.github]))
-        require(repo['private'] and repo['visibility']=='private' and repo['permissions']['push'] and
-                repo['full_name']==a.github and not repo['archived'],'Expected a writable private repository')
-        cfg['repo_id']=repo['id']
+    if a.github:remote.configure(cfg,a.github)
     base.mkdir(parents=True,mode=0o700)
     try:
         with contextlib.ExitStack() as tx:
             r=install_files(cfg,tx)
             tx.pop_all()
         if a.sources:(base/'sources.enabled').touch()
-        if a.github:
-            r.private()
-            require(not r.execute([r.GIT,'-c','credential.helper=', '-c','credential.helper=!'+r.GH+' auth git-credential','-c','http.followRedirects=false','ls-remote','--heads',r.URL]),'Use an empty private repository')
         items=r.inventory()
         require(items and all(any(Path(p).parts[0]==s for p in items) for s in a.scope),'Scope contains no eligible source files')
         print('Eligible files:',len(items))
         r.snapshot('baseline','local','initial')
+        if a.github:remote.empty(r)
         r.extension('report').build(r,None,base,True)
         register(cfg)
     except BaseException:
@@ -177,12 +169,16 @@ def uninstall(cfg):
         r.extension('projects').hooks(r,tx,True)
         tx.pop_all()
     print('Archive preserved and paused:',base,'\nRemove any manually registered DeepSeek plugin separately.')
-def upgrade(claude=False):
+def upgrade(claude=False,github=None,expected=None,enable=()):
     cfg=json.loads((base/'settings.json').read_text())
-    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1',manifest['version']),'Unsupported version')
+    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2',manifest['version']),'Unsupported version')
     require(owned(),'Restore before upgrading')
     if not cfg['manual']:
         require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed')
+    if github:
+        require(not cfg.get('repo'),'Already bound to a repository')
+        require(not (base/'history.git/shallow').exists(),'Cannot bind partial history')
+        remote.configure(cfg,github,expected)
     paused=base/'paused'
     already_paused=paused.exists()
     with contextlib.ExitStack() as tx:
@@ -204,13 +200,13 @@ def upgrade(claude=False):
                         project=registry.bind(old,name)
                         for key in ('watch.lock','push.lock','capture.lock'):
                             stores.enter_context(project.lock(key))
-                if claude and not cfg.get('claude'):
-                    old.inventory()
-                    cfg['claude']=True
-                    enable_claude=True
-                else:enable_claude=False
+                requested=set(enable)|({'claude'} if claude else set())
+                added={key:True for key in requested if not cfg.get(key)}
+                if added:old.inventory()
+                cfg.update(added)
                 r=install_files(cfg,tx,True)
-                if enable_claude:r.extension('hooks').update(dict(cfg,codex=False),runtime,tx)
+                if github:remote.empty(r)
+                if added:r.extension('hooks').update(dict(root=cfg['root'],python=cfg['python'],**added),runtime,tx)
                 r.inventory()
                 r.git('fsck','--no-dangling')
                 with tempfile.TemporaryDirectory(dir=base) as tmp:
@@ -243,8 +239,14 @@ def main():
     p.add_argument('--autostart',action='store_true',help='Start now and at desktop login (Windows / Linux XDG)')
     p.add_argument('--updates',action='store_true',help='Allow checked updates at login or launcher startup')
     p.add_argument('--claude',action='store_true',help='Merge Claude Code project hooks. Includes filtered prompts.')
+    p.add_argument('--gemini',action='store_true')
+    p.add_argument('--antigravity',action='store_true')
     p.add_argument('--codex',action='store_true',help='Merge three project hooks. Includes filtered prompts.')
-    commands.add_parser('upgrade').add_argument('--claude',action='store_true',help='Also enable Claude Code for the default project')
+    u=commands.add_parser('upgrade')
+    u.add_argument('--github')
+    u.add_argument('--expected-id',type=int)
+    u.add_argument('--enable',choices=['codex','gemini','antigravity','claude'],action='append',default=[])
+    u.add_argument('--claude',action='store_true',help='Also enable Claude Code for the default project')
     for command in ['check','uninstall','restore']:commands.add_parser(command)
     a=parser.parse_args()
     if a.action=='install':return install(a)
@@ -253,7 +255,7 @@ def main():
         cfg=json.loads((base/'settings.json').read_bytes())
         restart=cfg.get('autostart') and host.running(base)
         if restart:host.background(loader(),'stop')
-        try:return upgrade(a.claude)
+        try:return upgrade(a.claude,a.github,a.expected_id,a.enable)
         finally:
             if restart:host.background(loader(),'start')
     r=loader()

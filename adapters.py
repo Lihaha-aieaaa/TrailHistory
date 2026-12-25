@@ -13,6 +13,8 @@ class Adapter(NamedTuple):
     setting:str=''
 
 CLIENTS={
+    'gemini':Adapter('cli','hook',setting='gemini'),
+    'antigravity':Adapter('app-cli','hook',setting='antigravity'),
     'claude':Adapter('cli','hook',setting='claude'),
     'codex':Adapter('unknown','hook','deepseek','DSH_SESSION_ID','DSH_TRAIL_CALL',rollout=True,setting='codex'),
     'deepseek':Adapter('harness','hook','codex','CODEX_THREAD_ID','CODEX_TOOL_CALL_ID'),
@@ -27,6 +29,7 @@ def enabled(kind,config):
 def hook(kind,data,env):
     spec=CLIENTS[kind]
     if spec.delivery!='hook':raise ValueError('not a hook adapter')
+    if kind in ('gemini','antigravity'):return google_hook(kind,data,env)
     if kind=='claude':return claude_hook(data,env)
     # Never accept parent evidence injected via the serialized tool arguments.
     return dict(data,_upstream=spec.launcher,_launcher=env.get(spec.parent_env,''),_call=env.get(spec.call_env,''))
@@ -65,7 +68,7 @@ def status(r):
     else:health='运行中'
     print('项目监听',health)
     sources=(r.HOME/'sources.enabled').is_file()
-    for label,kind in [('claude','claude'),('codex','codex'),('deepseek','deepseek'),('kimi-cli','kimi'),('kimi-app','kimi'),('zcode','zcode')]:
+    for label,kind in [('gemini','gemini'),('antigravity','antigravity'),('claude','claude'),('codex','codex'),('deepseek','deepseek'),('kimi-cli','kimi'),('kimi-app','kimi'),('zcode','zcode')]:
         event=r.read(r.HOME/(label+'.seen'),{})
         if not enabled(kind,r.CFG) or (CLIENTS[kind].delivery=='reader' and not sources):
             state='未启用'
@@ -120,3 +123,53 @@ def claude_hook(data,env):
                 tool_error=failed or bool(result.get('interrupted')),
                 output=stdout[-3000:] if isinstance(stdout,str) else '')
     return row
+
+def google_hook(kind,data,env):
+    """Normalize the two distinct Google schemas. Discard responses and transcripts."""
+    ag=kind=='antigravity'
+    sid=data.get('conversationId' if ag else 'session_id')
+    if not isinstance(sid,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',sid):raise ValueError('Missing session')
+    event=data.get('hookEventName' if ag else 'hook_event_name')
+    name=dict(PreInvocation='UserPromptSubmit',PostToolUse='PostToolUse',Stop='Stop') if ag else dict(
+        BeforeAgent='UserPromptSubmit',AfterTool='PostToolUse',AfterAgent='Stop')
+    row=dict(cwd=data.get('cwd'),session_id=sid,hook_event_name=name[event])
+    if ag:
+        if len(data.get('workspacePaths') or [])>1:raise ValueError('Multiple workspaces')
+        root=data.get('rootConversationId')
+        if root and root!=sid:row.update(session_origin='subagent',parent_session=root)
+    if name[event]=='UserPromptSubmit':
+        if ag and data.get('invocationNum',0)!=0:raise ValueError('Repeated invocation')
+        row['prompt']=data.get('lastUserInput' if ag else 'prompt','')
+        pairs=[(s.launcher,env[s.parent_env],env[s.call_env]) for s in CLIENTS.values()
+               if s.call_env and env.get(s.call_env) and env.get(s.parent_env)]
+        if len(pairs)==1:row['_upstream'],row['_launcher'],row['_call']=pairs[0]
+    elif name[event]=='PostToolUse':
+        call=data.get('toolCall') or {} if ag else data
+        tool=call.get('name' if ag else 'tool_name')
+        args=call.get('args' if ag else 'tool_input') or {}
+        row['tool_name']=tool
+        if tool==('run_command' if ag else 'run_shell_command'):
+            code=None
+            if ag:
+                match=re.match(r'\ACommand exited with code (-?\d{1,4})\.',str(data.get('result','')))
+                if match:code=int(match[1])
+            else:
+                resp=data.get('tool_response')
+                if isinstance(resp,dict):code=resp.get('exitCode',resp.get('exit_code'))
+            row.update(tool_name='shell',tool_input=dict(command=args.get('CommandLine' if ag else 'command','')),
+                       tool_response=dict(exit_code=code if type(code)==int else None,tool_error=bool(data.get('error'))))
+    return row
+
+def google_round(r,kind,event):
+    # Neither protocol provides a stable turn id. Reuse only the same open session.
+    import uuid
+    sid=event['session_id']
+    current=r.read(r.HOME/'current'/r.fingerprint(kind+'|'+sid),{})
+    active=r.relationship(current.get('round',''))
+    if event['hook_event_name']=='UserPromptSubmit':
+        if kind=='antigravity' and active and not active.get('closed'):return None
+        event['turn_id']=uuid.uuid4().hex
+    elif active.get('session')==sid and active.get('agent')==kind and not active.get('closed'):
+        event['_round']=active['round']
+    else:return None
+    return event

@@ -80,7 +80,7 @@ def test(src,root):
         except ValueError:pass
         else:raise AssertionError('tamper accepted')
         before=(app.STORE/'last.json').read_bytes()
-        (app.STORE/'settings.json').write_text(json.dumps(dict(cfg,version='0.7.0-beta.1')))
+        (app.STORE/'settings.json').write_text(json.dumps(dict(cfg,version='0.7.0-beta.2')))
         update.fetch=lambda u:package if u==url else json.dumps(records).encode()
         update.check(app.STORE)
         assert app.config()==cfg and before==(app.STORE/'last.json').read_bytes()

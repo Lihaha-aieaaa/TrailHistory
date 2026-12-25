@@ -5,8 +5,7 @@ from pathlib import Path
 def list_traces(r,group=None):
     from collections import Counter
     sessions={}
-    cli=Path.home()/'.local/bin/commontraces'
-    if cli.is_file():
+    if r.extension('share').executable():
         try:
             rows=list(r.extension('share').rows(r.ROOT,r.SESSIONS))
         except (RuntimeError,OSError,ValueError,subprocess.TimeoutExpired):

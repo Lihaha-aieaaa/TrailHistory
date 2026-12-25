@@ -5,19 +5,54 @@ from pathlib import Path
 def require(ok,msg):
     if not ok:raise ValueError(msg)
 
+SITE='https://commontraces.org'
+WHEEL='https://files.pythonhosted.org/packages/83/86/24baa8da8e241627cf612fa4182d852348d737846094f16689a47ec04ab9/commontraces-0.4.9-py3-none-any.whl'
+SHA='a74959184b9e4175402de7b3dddba4ec9d8fe3bcafa5a5a13428f24df326e427'
+TOOLS=Path.home()/'.local/share/trail-history-tools'
+LOCAL=TOOLS/'commontraces/commontraces.py'
+
+def install(fetch):
+    import zipfile
+    TOOLS.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=TOOLS) as tmp,zipfile.ZipFile(fetch(WHEEL,SHA)) as wheel:
+        dest=Path(tmp)/'ct'
+        dest.mkdir()
+        (dest/'commontraces.py').write_bytes(wheel.read('commontraces.py'))
+        (dest/'LICENSE').write_bytes(wheel.read('commontraces-0.4.9.dist-info/licenses/LICENSE'))
+        dest.rename(LOCAL.parent)
+
+def executable():
+    if LOCAL.is_file():return [sys.executable,'-IB','-X','utf8',str(LOCAL)]
+    name='commontraces.exe' if os.name=='nt' else 'commontraces'
+    for d in [Path.home()/'.local/bin',*map(Path,os.get_exec_path())]:
+        if d.is_absolute() and (d/name).is_file() and os.access(d/name,os.X_OK):return [str(d/name)]
+    return []
+
 def cli(action,*args):
-    exe=Path.home()/'.local/bin/commontraces'
-    env=dict(os.environ,COMMONTRACES_NO_UPDATE='1',HF_HUB_OFFLINE='1')
-    proc=subprocess.run([str(exe),'--site','https://commontraces.org',action,*args,'--json'],
-        stdin=subprocess.DEVNULL,capture_output=True,timeout=900 if action=='prep' else 90,env=env)
-    require(proc.returncode==0,'CommonTraces '+action+' 失败，请在本机检查，上传结果不明时请勿重试')
-    return json.loads(proc.stdout)
+    cmd=executable()
+    require(cmd,'请先在管理界面安装 CommonTraces')
+    env=dict(os.environ,COMMONTRACES_NO_UPDATE='1',PYTHONUTF8='1',PYTHONIOENCODING='utf-8')
+    if args!=('install',):env['HF_HUB_OFFLINE']='1'
+    scanner=TOOLS/('scanner/gitleaks.exe' if os.name=='nt' else 'scanner/gitleaks')
+    if scanner.is_file():env['COMMONTRACES_GITLEAKS']=str(scanner)
+    raw=action=='include' or args==('install',)
+    proc=subprocess.run([*cmd,'--site',SITE,action,*args,*([] if raw else ['--json'])],
+        stdin=subprocess.DEVNULL,cwd=Path.home(),capture_output=True,timeout=900 if raw or action=='prep' else 90,env=env)
+    if action=='whoami' and proc.returncode==1 and proc.stdout:
+        state=json.loads(proc.stdout)
+        if state.get('logged_in') is False:return state
+    require(proc.returncode==0,'CommonTraces '+action+' 失败，请检查连接与本地工具，上传结果不明时请勿重试')
+    if not raw:return json.loads(proc.stdout)
+
+def matches(folder,rule):
+    def norm(path):
+        return os.path.normcase(os.path.normpath(os.path.expanduser(str(path)))).replace(chr(92),'/')
+    pat=norm(rule).rstrip('/')
+    value=norm(folder)
+    return bool(rule) and (fnmatch.fnmatchcase(value,pat) or fnmatch.fnmatchcase(value,pat+'/*'))
 
 def permitted(folder,cfg):
-    def match(rule):
-        pat=os.path.expanduser(rule).rstrip('/')
-        return any(fnmatch.fnmatch(str(folder),x) for x in (pat,pat+'/*'))
-    return any(map(match,cfg.get('include',[]))) and not any(map(match,cfg.get('exclude',[])))
+    return any(matches(folder,x) for x in cfg.get('include',[])) and not any(matches(folder,x) for x in cfg.get('exclude',[]))
 
 def rows(root,sessions):
     cfg=cli('folders')
@@ -53,13 +88,13 @@ def check(path,root):
 def validate(folder,source):
     clean,review=folder/'trace.cleaned.jsonl',folder/'trace.review.json'
     hashes=[digest(p) for p in (source,clean,review)]
-    data=json.loads(review.read_text())
+    data=json.loads(review.read_bytes())
     require(data['session']==str(source) and data['cleaned']==str(clean) and not data['pictures']
         and data['secret_lines']==[] and data['model']['ran'] and data['gitleaks']['ran']
         and not data['gitleaks'].get('left'),'未通过清洗检查')
     require(not os.path.lexists(folder/'trace.images'),'检测到图片目录')
     roles=set()
-    with clean.open() as f:
+    with clean.open(encoding='utf-8') as f:
         for line in f:
             item=json.loads(line)
             require(not re.search(r'(?i)"(?:attachments|images|image_url|image_file|image_data|input_image)"|data:image|iVBORw0KGgo|/9j/4|R0lGOD|UklGR[A-Za-z0-9+/]{6,}|\.images/|[a-z0-9+/]{500}',json.dumps(item)),'检测到附件或编码数据')
@@ -85,8 +120,8 @@ def prepare(root,base,source,task):
     print('仅本机，整个会话。需逐行复核 trace.cleaned.jsonl 和 trace.review.json，疑点',unsure,folder)
     return folder
 
-def draft(r,link,folder,meta):
-    require(sys.stdin.isatty(),'仅支持交互复核')
+def draft(r,link,folder,meta,confirm=None):
+    require(confirm is not None or sys.stdin.isatty(),'仅支持交互复核')
     require(folder.parent==r.HOME/'share' and folder.resolve()==folder and folder.name.startswith(link['round']+'-'),'请指定同一轮清洗目录名称')
     source=locate(r.ROOT,r.SESSIONS,link)
     check(source,r.ROOT)
@@ -95,11 +130,12 @@ def draft(r,link,folder,meta):
     require(all(v.strip() and not v.startswith('-') and not r.BLOCK.search(v) and v.isprintable() for v in meta.values())
             and len(meta['title'])<=120,'请检查标题、备注和结果')
     with tempfile.TemporaryDirectory(dir=r.HOME) as tmp:
-        (Path(tmp)/'metadata.txt').write_text(json.dumps(meta,ensure_ascii=False))
+        (Path(tmp)/'metadata.txt').write_text(json.dumps(meta,ensure_ascii=False),encoding='utf-8')
         r.scan(Path(tmp))
     code=hashlib.sha256(json.dumps([hashes,meta],sort_keys=True).encode()).hexdigest()[:12]
-    print(folder,'疑点',unsure,meta)
-    answer=input('确认已逐行复核整份会话、疑点及备注，有权分享且无隐私，发送到 CommonTraces 私有草稿请输入 DRAFT '+code+' > ')
+    require(meta.get('outcome') in ('worked','partly','failed','unsure'),'请检查结果')
+    if confirm is None:print(folder,'疑点',unsure,meta)
+    answer=(confirm or input)('确认已逐行复核整份会话、疑点及备注，有权分享且无隐私，发送到 CommonTraces 私有草稿请输入 DRAFT '+code+' > ')
     require(answer=='DRAFT '+code,'已取消')
     require(locate(r.ROOT,r.SESSIONS,link)==source and validate(folder,source)[0]==hashes,'复核后内容或权限已变化')
     result=cli('upload',str(folder/'trace.cleaned.jsonl'),'--no-images','--yes',
@@ -107,7 +143,8 @@ def draft(r,link,folder,meta):
     require(result.get('uploaded') is True and result['images']==0 and result.get('anonymous') is False
         and not result.get('published') and not result.get('url') and result.get('review_url','').startswith('https://commontraces.org/'),
         '草稿状态不明，请在网站核对，不要重复上传')
-    print('私有草稿',result['review_url'])
+    if confirm is None:print('私有草稿',result['review_url'])
+    return result['review_url']
 
 def main(r,argv):
     p=argparse.ArgumentParser(prog='share',allow_abbrev=False)
@@ -119,6 +156,7 @@ def main(r,argv):
     p.add_argument('--notes')
     p.add_argument('--outcome',choices=['worked','partly','failed','unsure'])
     a=p.parse_args(argv)
+    require(re.fullmatch('[a-f0-9]{10}',a.round),'无效轮次')
     link=r.relationship(a.round)
     if not link:p.error('需要有效轮次')
     link.setdefault('round',a.round)

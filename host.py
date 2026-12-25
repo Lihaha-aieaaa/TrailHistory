@@ -23,6 +23,7 @@ def git_exe():
 
 def environment():
     keys={'HOME','USER','LOGNAME','TMPDIR','LANG','PATH','LC_ALL','SSH_AUTH_SOCK','__CF_USER_TEXT_ENCODING'}
+    if sys.platform=='linux':keys.update(('DBUS_SESSION_BUS_ADDRESS','XDG_RUNTIME_DIR'))
     if WINDOWS:keys.update(('SYSTEMROOT','WINDIR','TEMP','TMP','USERPROFILE','LOCALAPPDATA','APPDATA','PATHEXT','COMSPEC'))
     return {k:v for k,v in os.environ.items() if k in keys}
 

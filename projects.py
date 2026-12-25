@@ -38,7 +38,7 @@ def bind(r,name,cfg=None):
 
 def hooks(r,tx,remove=False):
     for cfg in entries(r).values():
-        if not (cfg.get('codex') or cfg.get('claude')) or cfg.get('archived'):continue
+        if not any(cfg.get(k) for k in r.extension('hooks').PROJECT_HOOKS) or cfg.get('archived'):continue
         root=Path(cfg['root'])
         if not root.is_dir() or [root.stat().st_dev,root.stat().st_ino]!=cfg['identity']:
             raise ValueError('Registered root unavailable or replaced')
@@ -57,7 +57,7 @@ def add(r,a):
         if not r.host.scope_ok(root,item):
             raise ValueError('Invalid top-level scope')
     cfg=dict(root=str(root),scope=sorted(set(a.scope)),identity=[root.stat().st_dev,root.stat().st_ino],
-             codex=a.codex,claude=a.claude,sources=a.sources)
+             codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity,sources=a.sources)
     with contextlib.ExitStack() as tx:
         store.mkdir(parents=True,mode=0o700)
         tx.callback(shutil.rmtree,store)
@@ -84,6 +84,8 @@ def main(r,argv):
     new.add_argument('path')
     new.add_argument('--scope',action='append',required=True)
     new.add_argument('--claude',action='store_true')
+    new.add_argument('--gemini',action='store_true')
+    new.add_argument('--antigravity',action='store_true')
     new.add_argument('--codex',action='store_true')
     new.add_argument('--sources',action='store_true')
     sub.add_parser('archive').add_argument('name')
@@ -112,7 +114,7 @@ def main(r,argv):
                 if not (project.HOME/'paused').exists():
                     (project.HOME/'paused').touch()
                     tx.callback((project.HOME/'paused').unlink)
-                if project.CFG.get('codex') or project.CFG.get('claude'):
+                if any(project.CFG.get(k) for k in r.extension('hooks').PROJECT_HOOKS):
                     root=project.ROOT
                     if [root.stat().st_dev,root.stat().st_ino]!=project.CFG['identity']:raise ValueError('Root replaced')
                     r.extension('hooks').update(project.CFG,r.BASE/'recorder.py',tx,True)
@@ -170,9 +172,14 @@ def dispatch(r,args):
             name=select(r,event.get('cwd'))
             if not name:return
             target=bind(r,name)
+            if args[0] in ('gemini','antigravity'):
+                event=adapters.google_round(target,args[0],event)
+                if not event:return
             if not target.CFG.get('archived') and adapters.enabled(args[0],target.CFG):
                 target.record(args[0],event)
         except (OSError,ValueError,KeyError,TypeError,AttributeError):return
+        finally:
+            if args[0] in ('gemini','antigravity'):print('{}')
         return
     if args[:1]==['--project']:
         if len(args)<2:raise ValueError('Expected project name')

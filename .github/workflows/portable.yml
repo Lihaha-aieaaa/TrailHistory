@@ -48,8 +48,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - run: python -IB tests/login.py
+      - run: python -IB tests/integrations.py
       - name: Install disposable CLI clients
-        run: npm install --prefix client-fixture --no-audit --no-fund @openai/codex@0.167.0 @anthropic-ai/claude-code@2.1.358
+        run: npm install --prefix client-fixture --no-audit --no-fund @openai/codex@0.167.0 @anthropic-ai/claude-code@2.1.358 @google/gemini-cli@0.74.1
       - name: Real clients with loopback model
         timeout-minutes: 4
         env:

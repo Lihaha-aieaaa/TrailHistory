@@ -11,6 +11,10 @@ class Local(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         def emit(kind,**fields):
             self.wfile.write(('event: '+kind+'\ndata: '+json.dumps(dict(type=kind,**fields))+'\n\n').encode())
+        if ':streamGenerateContent' in self.path:
+            obj=dict(candidates=[dict(content=dict(role='model',parts=[dict(text='fixture done')]),finishReason='STOP')])
+            self.wfile.write(('data: '+json.dumps(obj)+'\n\n').encode())
+            return
         if 'count_tokens' in self.path:
             self.wfile.write(b'{"input_tokens":10}')
             return
@@ -51,7 +55,7 @@ def run(root,url):
         p=subprocess.run(args,env=env,cwd=project,stdin=subprocess.DEVNULL,capture_output=True,timeout=90)
         if p.returncode:raise RuntimeError((p.stdout+p.stderr)[-1400:].decode(errors='replace'))
         return p.stdout.decode(errors='replace')
-    cmd(sys.executable,'-IB',SRC/'setup.py','install',project,'--scope','src','--codex','--claude','--no-start')
+    cmd(sys.executable,'-IB',SRC/'setup.py','install',project,'--scope','src','--codex','--claude','--gemini','--no-start')
     git=shutil.which('git')
     cmd(git,'init','-q')
     cmd(git,'config','user.name','fixture')
@@ -103,6 +107,14 @@ trust_level="trusted"
     log=history()
     assert 'Verify Claude fixture' in log and 'node --test' in log,log
     print('Claude prompt and Node test recorded')
+    (home/'.gemini').mkdir(exist_ok=True)
+    (home/'.gemini/settings.json').write_text(json.dumps(dict(security=dict(auth=dict(selectedType='gemini-api-key')),
+                                                            general=dict(enableAutoUpdate=False))))
+    env.update(GEMINI_API_KEY='placeholder',GOOGLE_GEMINI_BASE_URL=url,GEMINI_CLI_TRUST_WORKSPACE='true',
+               GEMINI_CLI_NO_RELAUNCH='true',NO_COLOR='1')
+    cmd(client('gemini'),'-p','Verify Gemini fixture','-m','gemini-2.5-flash')
+    assert 'Verify Gemini fixture' in history(),history()
+    print('Gemini CLI prompt recorded')
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp,http.server.ThreadingHTTPServer(('127.0.0.1',0),Local) as server:

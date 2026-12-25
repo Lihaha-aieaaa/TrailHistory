@@ -5,8 +5,8 @@ import subprocess, sys, tempfile, time
 import importlib.util
 from pathlib import Path
 
-VERSION='0.7.0-beta.2'
-RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py')
+VERSION='0.7.0-beta.3'
+RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -107,7 +107,7 @@ def git(*args,repo=None,stdin=None,timeout=60):
     return execute([GIT,'--git-dir='+str(repo or HOME/'history.git'),
         '-c','core.hooksPath='+os.devnull,'-c','core.autocrlf=false','-c','gc.auto=0','-c','core.precomposeunicode=false',
         '-c','user.name=Trail History','-c','user.email=history@localhost',
-        '-c','credential.helper=', '-c','credential.helper=!'+GH+' auth git-credential',
+        '-c','credential.helper=', '-c',extension('remote').helper(GH) if GH else 'credential.helper=',
         '-c','http.followRedirects=false',*args],timeout=timeout,stdin=stdin)
 
 def lock(name):
@@ -175,7 +175,7 @@ def origin(path):
 
 def tags(text):
     # A declared role is optional and distinct from the runtime that executed the task.
-    role=re.match(r'^\[(GPT|ChatGPT|Codex|Claude|DeepSeek|Kimi|GLM|ZCode)\]\s*',text,re.I)
+    role=re.match(r'^\[(GPT|ChatGPT|Codex|Claude|DeepSeek|Kimi|GLM|ZCode|Gemini|Antigravity)\]\s*',text,re.I)
     group=re.match(r'^\[任务[:：]([a-zA-Z0-9_-]{1,24})\]',text[role.end() if role else 0:])
     return (role[1].lower() if role else '',group[1] if group else '')
 
@@ -261,7 +261,7 @@ def event(kind,data):
     sid=str(data.get('session_id',''))
     # Preserve historical round IDs while disambiguating two clients sharing an ID.
     token=sid+'|'+str(data.get('turn_id',''))
-    task=fingerprint(token) if sid else 'local'
+    task=data.get('_round') if kind in ('gemini','antigravity') and data.get('_round') else (fingerprint(token) if sid else 'local')
     if sid:
         previous=read(HOME/'links'/(task+'.json'),{})
         if previous.get('agent',kind)!=kind:task=fingerprint(kind+'|'+token)
@@ -320,9 +320,7 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False):
 def private():
     if not REPO:raise RuntimeError('local only')
     info=json.loads(execute([GH,'api','repos/'+REPO,'--hostname','github.com'],timeout=25))
-    if not (info['id']==REPO_ID and info['private'] and info['visibility']=='private' and
-        info['full_name']==REPO and info['permissions']['push'] and not info['archived']):
-        raise RuntimeError('remote is not the bound private repository')
+    extension('remote').verify(info,REPO,REPO_ID)
 
 def compact(target,force=False):
     # Build replacement first. No local changes are dropped when the remote is behind.
@@ -415,7 +413,6 @@ def main():
     extension('projects').dispatch(context(),sys.argv[1:])
 
 def command(argv):
-    if host.WINDOWS and argv[:1]==['share']:raise ValueError('CommonTraces review is not supported on Windows')
     if argv[:1] in (['share'],['storage']):return extension(argv[0]).main(context(),argv[1:])
     parser=argparse.ArgumentParser(description='项目源码历史')
     parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage'])
