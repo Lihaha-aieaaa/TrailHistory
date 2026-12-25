@@ -4,13 +4,13 @@ import os,contextlib,time
 def run(r,tick=None):
     import concurrent.futures
     build=r.build_id()
-    jobs=concurrent.futures.ThreadPoolExecutor(max_workers=1)
     pending=None;retry=0;delay=0;pushes=0;unsynced_at=None
     sources=r.extension('sources').Reader(r) if (r.HOME/'sources.enabled').exists() else None
     poll_at=0;poll_delay=4
     report=r.extension('report')
     page=None;rendered=None;retry_page=0;revision=None
-    with r.extension('watch_backend').open_watcher(r) as (register,wait,files):
+    # Drain pending report and push work before releasing the process watch lock.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as jobs, r.extension('watch_backend').open_watcher(r) as (register,wait,files):
         audit=beat=0
         watching=False;observed=None;dirty_at=None;due=None
         while True:

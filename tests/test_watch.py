@@ -4,6 +4,31 @@ import subprocess,sys,time,unittest
 import recorder as r
 
 class Watch(unittest.TestCase):
+    def test_stop_waits_for_report(self):
+        import threading
+        from unittest.mock import patch
+        case=test_recorder.Pilot()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        started=threading.Event()
+        finished=threading.Event()
+        def render(*args):
+            started.set()
+            time.sleep(.25)
+            finished.set()
+        def tick():
+            if not getattr(tick,'first',False):
+                tick.first=True
+                return True
+            self.assertTrue(started.wait(3))
+            return False
+        from contextlib import nullcontext
+        last=dict(r.read(r.HOME/'last.json'),time=0)
+        with patch.object(r,'REPO',''),patch.object(r,'reconcile',return_value=last),patch.object(
+            r.extension('report'),'build',side_effect=render),patch.object(r.extension('watch_backend'),'open_watcher',
+                return_value=nullcontext((lambda files:False,lambda timeout:None,{}))):
+            r.extension('monitor').run(r,tick)
+            self.assertTrue(finished.is_set())
     def test_changes_from_disk(self):
         case=test_recorder.Pilot()
         case.setUp()

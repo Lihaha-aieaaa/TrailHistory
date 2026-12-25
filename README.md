@@ -65,7 +65,7 @@ tool="$HOME/.local/bin/trail-history"
 
 - 修改并保存一个纳入范围的文件，等待约 15 秒，再打开或刷新 `~/.local/share/trail-history/latest.html`。Linux 无桌面环境时可直接用 `"$tool" log` 查看近期变化。
 - 两个平台使用轮询。运行 `start` 后可以关掉启动它的终端，注销或重启后需再次运行 `start`。运行 `stop` 停止监听，使用 `watch` 可改为前台运行。一次启动即可监听所有已登记项目。macOS 默认仍由 LaunchAgent 管理。
-- 上面的命令只记录源码。若需要客户端事件，请在首次安装命令中按需加 `--codex` 或 `--claude`，检查项目钩子再授权。启用后会记录通过筛查的提示词。客户端授权由使用者控制。
+- 上面的命令只记录源码。若需要客户端事件，请在首次安装命令中按需加 `--codex`、`--claude`、`--gemini` 或 `--antigravity`，检查项目钩子再授权。启用后会记录通过筛查的提示词。客户端授权由使用者控制。
 - 导出时在 PowerShell 运行 `& $tool report --standalone`，Linux 运行 `"$tool" report --standalone`。独立报告含受监控的基线源码，请勿直接公开。
 - 升级前先执行 `stop`，在新版本目录运行 `python -IB setup.py upgrade`，然后再执行 `start`。卸载用 `python -IB setup.py uninstall`，保留个人历史，可用 `python -IB setup.py restore` 恢复后重新启动。Linux 请将 `python` 换为 `python3`。
 - Windows 和 Linux 已测试本地 Git 推送、GitHub CLI 凭据助手、CommonTraces 目录筛选和合成数据检查。远端建库、浏览器授权和私有草稿发送使用测试替身，未向真实账号写入。
@@ -149,11 +149,11 @@ python3 setup.py check
 
 Codex 与 DeepSeek 双向嵌套已确认父子轮次，内层再次启动沙箱在此机受阻，不能算测试通过。Codex 调用 Kimi 或 ZCode 时只得到候选关系。两者都执行了样例测试，Kimi 在嵌套环境中还报告了文件监听 EMFILE 警告。不要依赖候选推断作者。
 
-其余客户端验证基于 0.5.1。该版修正 Kimi 首轮编号和 ZCode 命令行输入识别。升级不重写既有历史。本节不覆盖 Intel Mac、Windows 或 Linux 上的真实 AI 客户端。
+其余客户端验证基于 0.5.1。该版修正 Kimi 首轮编号和 ZCode 命令行输入识别。升级不重写既有历史。除兼容性表列明的三款 CLI 外，其他客户端未在 Windows 和 Linux 实机验证。
 
 ## 桌面入口
 
-装好下面的依赖后，双击 TrailHistory.command 可选项目和顶层文件范围，确认后开启本地源码留档。以后双击直接打开时间线。需要跨模型或 GitHub 功能时，请在首次安装时用下面的命令行选项。macOS 若拦截未签名的脚本，请审阅源码后在解压目录运行 bash TrailHistory.command。
+装好下面的依赖后，双击 TrailHistory.command 可选项目和顶层文件范围，确认后开启本地源码留档。以后双击直接打开时间线。桌面包支持在管理界面接入钩子和 GitHub，源码安装可用下面的命令行选项。macOS 若拦截未签名的脚本，请审阅源码后在解压目录运行 bash TrailHistory.command。
 
 ## 从解压后的目录开始
 
