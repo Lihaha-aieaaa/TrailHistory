@@ -1,0 +1,64 @@
+"""Only install newer published code assets from our GitHub release feed."""
+import hashlib,io,json,os,re,subprocess,sys,tempfile,time,urllib.request,zipfile
+from pathlib import Path
+
+REPO='Lihaha-aieaaa/TrailHistory'
+ASSET='TrailHistory-update.zip'
+MAX=4*1024*1024
+
+def version(tag):
+    m=re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?',tag)
+    if not m:return ()
+    return (*map(int,m.groups()[:3]),m[4] is None,int(m[4] or 0))
+
+def candidate(records,current):
+    matches=[]
+    for release in records:
+        tag=release['tag_name']
+        if release['draft'] or not tag.startswith('v') or version(tag)<=version(current):continue
+        if release['prerelease'] and '-beta.' not in current:continue
+        for asset in release['assets']:
+            url=f'https://github.com/{REPO}/releases/download/{tag}/{ASSET}'
+            if asset['name']==ASSET and asset['browser_download_url']==url and 0<asset['size']<=MAX:
+                matches.append((version(tag),tag[1:],url,asset.get('digest') or ''))
+    return max(matches,default=None)
+
+def fetch(url):
+    with urllib.request.urlopen(url,timeout=12) as response:
+        if not response.geturl().startswith('https://'):raise ValueError('HTTPS required')
+        data=response.read(MAX+1)
+    if len(data)>MAX:raise ValueError('Update too large')
+    return data
+
+def unpack(data,expected,target,folder):
+    if 'sha256:'+hashlib.sha256(data).hexdigest()!=expected:raise ValueError('Release digest mismatch')
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        files=z.infolist()
+        if sum(item.file_size for item in files)>MAX:raise ValueError('Update too large')
+        for item in files:
+            if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]*',item.filename):raise ValueError('Unexpected update path')
+            with (folder/item.filename).open('xb') as out:out.write(z.read(item))
+    manifest=json.loads((folder/'manifest.json').read_bytes())
+    if manifest['version']!=target:raise ValueError('Unexpected release version')
+    expected_files=set(manifest['runtime'])|{'manifest.json','setup.py','LICENSE'}
+    if expected_files!={p.name for p in folder.iterdir()}:raise ValueError('Unexpected update contents')
+
+def check(base,scheduled=False):
+    cfg=json.loads((base/'settings.json').read_bytes())
+    stamp=base/'update-check.txt'
+    if (base/'uninstalled').exists() or (base/'maintenance').exists():return
+    if scheduled and (not cfg.get('updates') or (stamp.exists() and time.time()-stamp.stat().st_mtime<86400)):return
+    records=json.loads(fetch(f'https://api.github.com/repos/{REPO}/releases?per_page=20'))
+    item=candidate(records,cfg['version'])
+    if item:
+        _,target,url,expected=item
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            unpack(fetch(url),expected,target,folder)
+            subprocess.run([cfg['python'],'-IB',folder/'setup.py','upgrade'],cwd=folder,check=True)
+        print('Updated to',target)
+    else:print('No newer compatible update')
+    stamp.touch()
+
+if __name__=='__main__':
+    check(Path(__file__).resolve().parent,'--scheduled' in sys.argv)

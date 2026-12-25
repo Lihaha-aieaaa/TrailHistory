@@ -104,6 +104,11 @@ def register(cfg):
         else:
             binary.symlink_to(command)
             tx.callback(binary.unlink)
+        if cfg.get('autostart'):
+            r.extension('startup').register(home,cfg,base,tx)
+            if not (base/'uninstalled').exists():
+                host.background(r,'start')
+                tx.callback(host.background,r,'stop')
         if not cfg['manual']:
             plist.parent.mkdir(parents=True,exist_ok=True)
             with plist.open('xb') as f:
@@ -112,7 +117,7 @@ def register(cfg):
             start(tx,loader())
         tx.pop_all()
     print('Installed:',binary,'\nProject:',cfg['root'],'\nSync:',cfg['repo'] or 'local only')
-    if cfg['manual']:print('Start in background:',binary,'start','\nRun in foreground:',binary,'watch')
+    if cfg['manual'] and not cfg.get('autostart'):print('Start in background:',binary,'start','\nRun in foreground:',binary,'watch')
     if cfg.get('claude'):print('Review .claude/settings.local.json and restart Claude Code.')
     if cfg['codex']:print('Inspect and trust the three project hooks in Codex.')
     print('Optional DeepSeek Harness plugin file:',base/'bridge.mjs')
@@ -126,6 +131,10 @@ def install(a):
     cfg=dict(root=str(root),scope=sorted(set(a.scope)),identity=[root.stat().st_dev,root.stat().st_ino],
         gh='',git=host.git_exe(),repo=a.github,repo_id=None,scanner=host.find_tool(a.scanner),python=sys.executable,
         manual=a.no_start or not host.MAC,codex=a.codex,claude=a.claude)
+    if a.autostart:
+        require(not host.MAC and not a.no_start,'Autostart is for Windows and Linux desktop installations')
+        cfg['autostart']=True
+    if a.updates:cfg['updates']=True
     if a.github:
         require(not host.WINDOWS,'Private GitHub sync is not enabled on Windows in this beta')
         require(re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+',a.github),'Expected OWNER/REPO')
@@ -155,6 +164,7 @@ def install(a):
         shutil.rmtree(base)
         raise
 def uninstall(cfg):
+    if cfg.get('autostart'):loader().extension('startup').unregister(home,cfg,base)
     if host.MAC and plist.exists():
         require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed. Inspect it manually.')
         if subprocess.run(['/bin/launchctl','print',domain+'/'+label],capture_output=True).returncode==0:
@@ -169,7 +179,7 @@ def uninstall(cfg):
     print('Archive preserved and paused:',base,'\nRemove any manually registered DeepSeek plugin separately.')
 def upgrade(claude=False):
     cfg=json.loads((base/'settings.json').read_text())
-    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1',manifest['version']),'Unsupported version')
+    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1',manifest['version']),'Unsupported version')
     require(owned(),'Restore before upgrading')
     if not cfg['manual']:
         require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed')
@@ -230,6 +240,8 @@ def main():
     p.add_argument('--sources',action='store_true',help='Read future project prompts and tool metadata from Kimi Code and ZCode')
     p.add_argument('--github',default='',help='Auto-sync to an empty private OWNER/REPO')
     p.add_argument('--no-start',action='store_true')
+    p.add_argument('--autostart',action='store_true',help='Start now and at desktop login (Windows / Linux XDG)')
+    p.add_argument('--updates',action='store_true',help='Allow checked updates at login or launcher startup')
     p.add_argument('--claude',action='store_true',help='Merge Claude Code project hooks. Includes filtered prompts.')
     p.add_argument('--codex',action='store_true',help='Merge three project hooks. Includes filtered prompts.')
     commands.add_parser('upgrade').add_argument('--claude',action='store_true',help='Also enable Claude Code for the default project')
@@ -237,7 +249,13 @@ def main():
     a=parser.parse_args()
     if a.action=='install':return install(a)
     require(runtime.is_file(),'No installation')
-    if a.action=='upgrade':return upgrade(a.claude)
+    if a.action=='upgrade':
+        cfg=json.loads((base/'settings.json').read_bytes())
+        restart=cfg.get('autostart') and host.running(base)
+        if restart:host.background(loader(),'stop')
+        try:return upgrade(a.claude)
+        finally:
+            if restart:host.background(loader(),'start')
     r=loader()
     require((base/'run').exists(),'Run setup.py upgrade first')
     if a.action=='uninstall':
@@ -250,6 +268,7 @@ def main():
         r.inventory()
         register(r.CFG)
         (base/'uninstalled').unlink(missing_ok=True)
+        if r.CFG.get('autostart'):host.background(r,'start')
         subprocess.run([r.CFG['python'],'-IB',str(runtime),'--project','default','resume'],check=True)
         return
     r.inventory()
