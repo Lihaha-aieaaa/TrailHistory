@@ -114,3 +114,11 @@ jobs:
         run: python -IB tests/desktop.py packages/trial/TrailHistory
       - if: runner.os == 'Linux'
         run: xvfb-run -a python -IB tests/desktop.py packages/trial/TrailHistory
+      - name: Retain the tested desktop package
+        uses: actions/upload-artifact@v6
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: packages/TrailHistory-[WL]*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
