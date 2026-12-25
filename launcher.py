@@ -128,6 +128,23 @@ def main():
             return
         show(run(STORE/'recorder.py','clients').splitlines()[0])
         button('打开时间线',open_page)
+        def connect():
+            if not (STORE/'connections.py').exists():
+                messagebox.showinfo('需要更新','请先点击「检查并安装更新」。')
+                return
+            spec=importlib.util.spec_from_file_location('desktop_runtime',STORE/'recorder.py')
+            r=importlib.util.module_from_spec(spec)
+            sys.modules[spec.name]=r
+            spec.loader.exec_module(r)
+            def change(*args):
+                restart=cfg['manual'] and not cfg.get('autostart') and r.host.running(STORE)
+                if restart:run(STORE/'recorder.py','stop')
+                try:
+                    run(STORE/'setup.py','upgrade',*args)
+                finally:
+                    if restart:run(STORE/'recorder.py','start')
+            r.extension('connections').open_panel(window,r,change,manage)
+        button('客户端、GitHub 与 CommonTraces…',connect)
         def export():
             if not messagebox.askyesno('导出独立报告','包含已留档的基线源码、补丁和事件。请先检查隐私与分享权限。'):return
             target=filedialog.askdirectory(parent=window,title='选择本地导出目录')
@@ -189,7 +206,9 @@ def main():
         scroll.pack(side='right',fill='y')
         listing.pack(side='left',fill='both',expand=True)
         flags={}
-        for flag,text in [('autostart','登录桌面时启动留档'),('updates','允许自动更新（每天最多检查一次）'),('codex','接入 Codex，记录筛查后的提示词和工具事件'),('claude','接入 Claude Code，记录筛查后的提示词和工具事件')]:
+        for flag,text in [('autostart','登录桌面时启动留档'),('updates','允许自动更新（每天最多检查一次）'),('codex','接入 Codex，记录筛查后的提示词和工具事件'),('claude','接入 Claude Code，记录筛查后的提示词和工具事件'),
+                          ('gemini','接入 Gemini CLI，记录筛查后的提示词和工具事件'),
+                          ('antigravity','接入 Antigravity，记录筛查后的提示词和工具事件')]:
             if MAC and flag=='autostart':continue
             flags[flag]=tk.BooleanVar(value=flag=='autostart')
             ttk.Checkbutton(frame,text=text,variable=flags[flag]).pack(anchor='w',pady=2)
@@ -205,7 +224,7 @@ def main():
             window.update_idletasks()
             try:install(root,scope,opts)
             finally:start.config(state='normal',text='安装并打开时间线')
-            if '--codex' in opts or '--claude' in opts:messagebox.showinfo('客户端接入','请在客户端审阅项目钩子，按提示授权并重新打开项目。')
+            if set(opts)&{'--codex','--claude','--gemini','--antigravity'}:messagebox.showinfo('客户端接入','请在客户端审阅项目钩子，按提示授权并重新打开项目。')
             manage()
             open_page()
         start=button('安装并打开时间线',begin)

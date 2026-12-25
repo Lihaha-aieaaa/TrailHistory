@@ -62,3 +62,19 @@ class Installer(unittest.TestCase):
         self.assertEqual(len(json.loads(path.read_text())['hooks']['Stop']),1)
         a.uninstall(a.loader().CFG)
         self.assertEqual(json.loads(path.read_text()),{'permissions':{'allow':['Read']}})
+
+    def test_bind_late_with_rollback(self):
+        a=self.app
+        with patch.object(sys,'argv',self.args+['--no-start']):a.main()
+        before=(a.base/'settings.json').read_bytes()
+        original=a.loader().head()
+        repo='example/fixture'
+        info=dict(id=72,private=True,visibility='private',full_name=repo,permissions={'push':True},archived=False)
+        with patch.object(a.remote,'api',return_value=info),patch.object(a.remote,'executable',return_value='/tmp/Program Files/gh'):
+            with self.assertRaises(RuntimeError):a.upgrade(github=repo,expected=73)
+            with patch.object(a.remote,'empty',side_effect=ValueError('nonempty')),self.assertRaises(ValueError):
+                a.upgrade(github=repo,expected=72)
+            self.assertEqual(before,(a.base/'settings.json').read_bytes())
+            with patch.object(a.remote,'empty'):a.upgrade(github=repo,expected=72)
+        self.assertEqual(a.loader().CFG['repo_id'],72)
+        self.assertEqual(a.loader().head(),original)

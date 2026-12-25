@@ -47,6 +47,40 @@ def test(src,root):
         for item in walk(window):
             if isinstance(item,ttk.Button) and item.cget('text')=='从独立报告还原源码':item.invoke()
         assert (root/'TrailHistory-restored/src/demo.py').read_bytes()==b'n=2\r\n'
+        def press(label):
+            key=next(child for child in walk(window) if isinstance(child,ttk.Button) and child.cget('text')==label)
+            key.invoke()
+        press('客户端、GitHub 与 CommonTraces…')
+        runtime=sys.modules['desktop_runtime']
+        remote=runtime.extension('remote')
+        share=runtime.extension('share')
+        def tick():
+            until=time.time()+20
+            while time.time()<until:
+                window.update()
+                if not any(isinstance(w,ttk.Button) and w.instate(['disabled']) for w in walk(window)):return
+                time.sleep(.05)
+            raise TimeoutError('UI still busy')
+        remote.executable=lambda:'gh'
+        remote.login=lambda gh,note:'fixture'
+        press('登录或检查 GitHub 账号')
+        tick()
+        share.executable=lambda:['commontraces']
+        share.cli=lambda op:dict(logged_in=True,name='fixture')
+        press('登录或检查 CommonTraces 账号')
+        tick()
+        assert any(isinstance(w,ttk.Label) and 'fixture' in str(w.cget('text')) for w in walk(window))
+        from tkinter import simpledialog
+        simpledialog.askstring=lambda *a,**kw:'demo'
+        messagebox.askyesno=lambda *a,**kw:False
+        remote.create=lambda *a:(_ for _ in ()).throw(AssertionError('cancelled'))
+        press('创建私有仓库并开启自动同步')
+        assert not app.config()['repo']
+        messagebox.askyesno=lambda *a,**kw:True
+        next(w for w in walk(window) if isinstance(w,ttk.Checkbutton) and w.cget('text')=='gemini').invoke()
+        press('接入勾选的客户端')
+        tick()
+        assert app.config()['gemini'] and (project/'.gemini/settings.json').is_file()
         window.destroy()
     tk.Tk.mainloop=drive
     app.webbrowser.open=lambda url:menu.append(url)

@@ -68,9 +68,9 @@ def start(tx,r):
     health(r,since)
 
 def install_files(cfg,tx,upgrade=False):
-    for name in manifest['runtime']:
+    for name in [*manifest['runtime'],'setup.py','manifest.json']:
         require(Path(name).name==name,'Invalid manifest')
-        if name=='gitleaks.toml' and upgrade:continue
+        if (name=='gitleaks.toml' and upgrade) or src==base:continue
         replace(tx,base/name,(src/name).read_bytes())
     cfg.update(version=manifest['version'],schema=1)
     replace(tx,base/'settings.json',json.dumps(cfg).encode())
@@ -252,12 +252,13 @@ def main():
     if a.action=='install':return install(a)
     require(runtime.is_file(),'No installation')
     if a.action=='upgrade':
-        cfg=json.loads((base/'settings.json').read_bytes())
-        restart=cfg.get('autostart') and host.running(base)
-        if restart:host.background(loader(),'stop')
-        try:return upgrade(a.claude,a.github,a.expected_id,a.enable)
-        finally:
-            if restart:host.background(loader(),'start')
+        with host.locked(base/'setup.lock',timeout=0):
+            cfg=json.loads((base/'settings.json').read_bytes())
+            restart=cfg.get('autostart') and host.running(base)
+            if restart:host.background(loader(),'stop')
+            try:return upgrade(a.claude,a.github,a.expected_id,a.enable)
+            finally:
+                if restart:host.background(loader(),'start')
     r=loader()
     require((base/'run').exists(),'Run setup.py upgrade first')
     if a.action=='uninstall':

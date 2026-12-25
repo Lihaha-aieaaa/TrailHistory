@@ -117,7 +117,7 @@ def prepare(root,base,source,task):
     hashes,unsure=validate(folder,source)
     require(before==hashes[0],'原始会话有更新，请待会话结束后重新清洗')
     (folder/'checks.json').write_text(json.dumps(hashes))
-    print('仅本机，整个会话。需逐行复核 trace.cleaned.jsonl 和 trace.review.json，疑点',unsure,folder)
+    if sys.stdout is not None:print('仅本机，整个会话。需逐行复核 trace.cleaned.jsonl 和 trace.review.json，疑点',unsure,folder)
     return folder
 
 def draft(r,link,folder,meta,confirm=None):
@@ -126,7 +126,7 @@ def draft(r,link,folder,meta,confirm=None):
     source=locate(r.ROOT,r.SESSIONS,link)
     check(source,r.ROOT)
     hashes,unsure=validate(folder,source)
-    require(hashes==json.loads((folder/'checks.json').read_text()),'清洗文件或原件已变化，需重新清洗复核')
+    require(hashes==json.loads((folder/'checks.json').read_bytes()),'清洗文件或原件已变化，需重新清洗复核')
     require(all(v.strip() and not v.startswith('-') and not r.BLOCK.search(v) and v.isprintable() for v in meta.values())
             and len(meta['title'])<=120,'请检查标题、备注和结果')
     with tempfile.TemporaryDirectory(dir=r.HOME) as tmp:

@@ -1,16 +1,16 @@
-# TrailHistory v0.7.0-beta.2
+# TrailHistory v0.7.0-beta.3
 
 **TrailHistory 按项目记录源码变化，把相关的 AI 编程会话编号、工具调用和测试结果放在同一条离线时间线上。** 默认只在本机留档。
 
 ## 下载和安装
 
-[下载测试版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.7.0-beta.2) · [macOS v0.6.1 正式版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.6.1) · [许可](LICENSE)
+[下载测试版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.7.0-beta.3) · [macOS v0.6.1 正式版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.6.1) · [许可](LICENSE)
 
 | 系统 | 下载后完整解压 | 打开 |
 | --- | --- | --- |
-| Windows x64 | [Windows ZIP](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.2/TrailHistory-Windows-x64.zip) | 双击 `TrailHistory.cmd` |
-| Ubuntu 等 Linux x64 桌面 | [Linux 压缩包](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.2/TrailHistory-Linux-x64.tar.gz) | 运行 `TrailHistory.sh` 或在解压目录执行 `bash TrailHistory.sh` |
-| Apple Silicon Mac | [macOS 压缩包](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.2/TrailHistory-macOS-arm64.tar.gz) | 双击 `TrailHistory.command` |
+| Windows x64 | [Windows ZIP](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.3/TrailHistory-Windows-x64.zip) | 双击 `TrailHistory.cmd` |
+| Ubuntu 等 Linux x64 桌面 | [Linux 压缩包](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.3/TrailHistory-Linux-x64.tar.gz) | 运行 `TrailHistory.sh` 或在解压目录执行 `bash TrailHistory.sh` |
+| Apple Silicon Mac | [macOS 压缩包](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.3/TrailHistory-macOS-arm64.tar.gz) | 双击 `TrailHistory.command` |
 
 1. 选择具体项目，核对自动勾选的源码范围。建议先选一个没有私人数据的小项目。
 2. 点击**安装并打开时间线**。保存一次源码修改，约 15 秒后刷新页面。下次打开同一个启动文件即可管理留档，建议保留解压目录。
@@ -24,7 +24,17 @@
 - **自动更新默认关闭。** 启用后，打开管理界面时检查更新，Windows 和 Linux 开启登录自启时也会在登录时检查。每天最多自动检查一次。更新器读取本仓库的 GitHub Releases，核对发布资源的 SHA-256 后安装新版本。测试版可收到更新的测试版，正式版跳过预发布。更新针对留档程序，不升级 Python、Git 或 Gitleaks。可随时使用“检查并安装更新”手动检查。
 - **跨系统重放**　有源码变化后点击“导出独立报告”。核对权限后，将整个报告文件夹传到另一台机器。在已安装的管理界面选择“从独立报告还原源码”，指定报告目录和目标父目录。程序会校验每步源码树并写入新建的 `TrailHistory-restored` 目录，不覆盖已有目录。源码重放不包含运行环境、数据库或素材。报告内可能含私人源码，不能仅凭校验通过就认定其可信。
 - **卸载与恢复**　管理界面可停止留档并移除本工具的入口和钩子。历史、配置和运行工具保留在本机，重新打开安装包即可恢复。
-- Windows 版暂不提供 GitHub 私有同步或 CommonTraces 分享。Linux 上这两种网络流程未验证。Windows 和 Ubuntu 已在临时账号环境中执行登录启动项，未重启整机。Codex CLI 0.167.0 和 Claude Code 2.1.358 使用真实客户端和本机固定模型响应，未使用在线账号。其他客户端的验证范围见下文。
+- 已有 beta.2 安装的用户请解压新版桌面包，用新版入口点击「检查并安装更新」，再重新打开。旧启动器不会自行出现新按钮。更新保留原项目、设置和历史。不要卸载后重新安装。
+
+## 连接账号与分享
+
+打开管理界面中的 **客户端、GitHub 与 CommonTraces**。无需登录也可以在本机留档。以下设置只作用于默认项目，额外项目仍只在本机留档。
+
+1. **接入客户端**　勾选 Codex、Claude Code、Gemini CLI 或 Antigravity 后确认。在对应客户端审阅钩子并重新打开项目。仅接入需要保存提示词的项目。项目配置文件可能含本机安装路径，不要随项目提交给其他人。
+2. **私有同步**　点「登录或检查 GitHub 账号」。缺少 gh 时可同意下载并校验 GitHub CLI 2.108.0。按界面提示用浏览器授权，确认账号后点「创建私有仓库并开启自动同步」。默认仓库名为随机名称，可自行更改。确认后将上传整个已留档历史及未来修改，包括旧版源码、已删除的文件和筛查后的提示词。先在时间线核对内容。同步前会检查仓库 ID、可见性、写入权限及归档状态。网络中断会重试。若建库后绑定失败，先检查 GitHub 上是否已有空仓库，避免重复创建。可用源码命令 `python setup.py upgrade --github OWNER/REPO` 绑定空私有仓库。CLI 自行管理登录凭据，参阅 [GitHub 登录说明](https://cli.github.com/manual/gh_auth_login)。
+3. **CommonTraces**　可按提示安装 CommonTraces 0.4.9，检查清洗工具与允许范围。初次下载本地模型约需 300 MB。选择已有结束轮次的 Codex 会话进行本地无图清洗，逐行查看原会话、清洗副本和疑点。需要发送草稿时先登录，填写任务标题、交付和验证说明，选择结果并输入本次确认码。只生成私有草稿，公开需另行操作。GitHub 同步不会触发这一步。
+
+**Google 客户端**　[Gemini CLI](https://geminicli.com/docs/hooks/reference/) 使用项目 `.gemini/settings.json`，记录提示、工具事件和结束事件。[Antigravity](https://antigravity.google/docs/hooks/) 使用项目 `.agents/hooks.json`，按会话和根会话号区分主会话与子代理，多工作区事件跳过。根会话号不能证明直接上级。两者都没有稳定的逐轮编号，按同会话的开始与结束事件关联。缺失事件或并行轮次可能造成遗漏或错配。客户端标识不证明后端模型身份。两者的原始会话暂不接入分享。
 
 ## Windows 和 Linux 源码安装
 
@@ -58,9 +68,9 @@ tool="$HOME/.local/bin/trail-history"
 - 上面的命令只记录源码。若需要客户端事件，请在首次安装命令中按需加 `--codex` 或 `--claude`，检查项目钩子再授权。启用后会记录通过筛查的提示词。客户端授权由使用者控制。
 - 导出时在 PowerShell 运行 `& $tool report --standalone`，Linux 运行 `"$tool" report --standalone`。独立报告含受监控的基线源码，请勿直接公开。
 - 升级前先执行 `stop`，在新版本目录运行 `python -IB setup.py upgrade`，然后再执行 `start`。卸载用 `python -IB setup.py uninstall`，保留个人历史，可用 `python -IB setup.py restore` 恢复后重新启动。Linux 请将 `python` 换为 `python3`。
-- Windows 版暂不提供 GitHub 私有同步或 CommonTraces 分享。Linux 版的这两种网络流程未经实测。首次试用建议只选一个不含私人数据的小项目。
+- Windows 和 Linux 已测试本地 Git 推送、GitHub CLI 凭据助手、CommonTraces 目录筛选和合成数据检查。远端建库、浏览器授权和私有草稿发送使用测试替身，未向真实账号写入。
 
-[查看 Windows 与 Ubuntu 验证结果](https://github.com/Lihaha-aieaaa/TrailHistory/actions/runs/51837609647) · [macOS 正式发布页](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.6.1)
+[查看 Windows 与 Ubuntu 验证结果](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml) · [macOS 正式发布页](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.6.1)
 
 ## 使用示例
 
@@ -82,12 +92,13 @@ tool="$HOME/.local/bin/trail-history"
 
 | 版本 | 主要变化 |
 | --- | --- |
-| **v0.7.0-beta.2** | 新增图形化安装、登录启动、更新检查和跨系统导出还原。 |
+| **v0.7.0-beta.3** | Windows 私有同步、图形化登录和建库、无图草稿复核、Gemini CLI 与 Antigravity 项目钩子。 |
+| v0.7.0-beta.2 | 新增图形化安装、登录启动、更新检查和跨系统导出还原。 |
 | v0.7.0-beta.1 | Windows 和 Linux 支持本地留档、后台启停、多项目、导出及重放。 |
 | v0.6.1 | 时间线和新导出的报告显示生成版本，补充使用示例和升级说明。可从 v0.6.0 直接升级。 |
 | v0.6.0 | 新增 Claude Code 项目级钩子、原生子代理识别，以及 Codex 和 DeepSeek Harness 调用 Claude Code 的关联。 |
 
-本分支已在 Windows 和 Ubuntu 的 GitHub 托管运行器上验证本地功能。客户端实测版本见[下表](#实测范围)，仅适用于 macOS。Intel Mac 未验证。
+本分支已在 Windows 和 Ubuntu 的 GitHub 托管运行器上验证本地功能。Windows 和 Ubuntu 上的 Codex CLI 0.167.0、Claude Code 2.1.358、Gemini CLI 0.74.1 使用真实客户端和本机固定模型回复。Intel Mac 未验证。
 
 安装后运行 `~/.local/bin/trail-history status` 查看当前版本和构建编号。反馈问题时请附上工具版本、操作系统版本、所用客户端版本和最小复现步骤，避免粘贴私人路径、提示词或完整日志。
 
@@ -127,6 +138,8 @@ python3 setup.py check
 
 | 客户端 | 实测结果 |
 | --- | --- |
+| Gemini CLI 0.74.1 | 真实 CLI 接收本机固定回复，确认项目钩子收到了用户提示。 |
+| Antigravity | 根据官方原生协议执行合成事件，覆盖主会话、子代理、工具与结束。未跑实际客户端。 |
 | Claude Code 2.1.358 | 0.6.0 实测主会话、原生 Agent、Bash 成功与失败、后台通知过滤、Codex 和 DeepSeek 启动 Claude Code。成功用例有通过计数但无数值退出码，失败用例记录为 1。 |
 | Codex CLI 0.167.0 | 真实项目钩子记录提示、测试退出码 0 和 1。另经 app-server 运行一次测试，识别为 desktop/IDE。 |
 | DeepSeek Harness CLI 0.3.0-rc.4 | headless 桥接记录提示、测试退出码 0 和 1。桌面 0.2.2-rc.5 用自带 Electron 和 Cordis 验证模拟事件与调用号传递。 |
@@ -240,7 +253,7 @@ Claude Code、Codex、DeepSeek、Kimi 和 ZCode 共用 adapters.py 的事件入�
 
 ## 本地证据与会话分享
 
-`~/.local/bin/trail-history share 0123456789` 使用本机轮次编号核对留存步骤和对应会话，默认不清洗也不上传。先在 CommonTraces 设置非空目录允许列表和排除项。仅支持本机 ~/.local/bin/commontraces 可识别的 Codex 原始会话，按 0.4.9 验证。一个会话可能跨多个轮次、目录或任务。逐条检查原始输入、回复、工具输出和附件，跳过私人、混合或无权分享的会话。其他客户端保留本地证据，不能从时间线补造对话。
+`~/.local/bin/trail-history share 0123456789` 使用本机轮次编号核对留存步骤和对应会话，默认不清洗也不上传。先在 CommonTraces 设置非空目录允许列表和排除项。支持桌面安装或 PATH 中的 CommonTraces 可识别的 Codex 原始会话，按 0.4.9 验证。一个会话可能跨多个轮次、目录或任务。逐条检查原始输入、回复、工具输出和附件，跳过私人、混合或无权分享的会话。其他客户端保留本地证据，不能从时间线补造对话。
 
 选定后运行 `~/.local/bin/trail-history share 0123456789 --prep`。在本机检查是否允许，要求已装脱敏模型和 Gitleaks，使用 --no-images。输出只存本机 share 子目录。逐行查看整个 trace.cleaned.jsonl、trace.review.json 和 unsure，复核文件名、中文身份信息和内部数据。任何疑问都留在本机。内容变化后需重新清洗复核。
 
@@ -260,7 +273,7 @@ Claude Code、Codex、DeepSeek、Kimi 和 ZCode 共用 adapters.py 的事件入�
 
 ## 安装与升级
 
-在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0、0.6.1、0.7.0-beta.1 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
+在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0、0.6.1、0.7.0-beta.1、0.7.0-beta.2 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
 
 本分支为跨平台测试版。manifest.json 为版本与运行文件清单。仅在可信来源取得的包上运行安装器。
 

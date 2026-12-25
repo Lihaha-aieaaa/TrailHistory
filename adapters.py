@@ -144,7 +144,7 @@ def google_hook(kind,data,env):
                if s.call_env and env.get(s.call_env) and env.get(s.parent_env)]
         if len(pairs)==1:row['_upstream'],row['_launcher'],row['_call']=pairs[0]
     elif name[event]=='PostToolUse':
-        call=data.get('toolCall') or {} if ag else data
+        call=(data.get('toolCall') or {}) if ag else data
         tool=call.get('name' if ag else 'tool_name')
         args=call.get('args' if ag else 'tool_input') or {}
         row['tool_name']=tool

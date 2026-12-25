@@ -1,5 +1,5 @@
 """Exercise real local Git, project hook commands and CommonTraces without real account data."""
-import importlib.util,json,os,shutil,subprocess,sys,tempfile,contextlib
+import importlib.util,json,os,shutil,subprocess,sys,tempfile
 from unittest.mock import patch
 from pathlib import Path
 SRC=Path(__file__).resolve().parents[1]
@@ -33,6 +33,7 @@ def run(base):
     remote=r.extension('remote')
     # A real Windows path with spaces crosses Git's shell boundary.
     gh=shutil.which('gh')
+    if os.environ.get('CI'):assert gh
     if gh:
         result=subprocess.run([r.GIT,'-c','credential.helper=','-c',remote.helper(gh),'credential','fill'],
             input=b'protocol=https\nhost=github.com\n\n',env=dict(os.environ,GH_TOKEN='fixture-value',
@@ -73,7 +74,7 @@ def run(base):
     entries=json.loads(ag.read_bytes())['trail-history']
     def fire(event,**kw):
         data=dict(conversationId='main-id',rootConversationId='main-id',cwd=str(project),
-                  workspacePaths=[str(project)],hookEventName=event,lastUserInput='Inspect sample',**kw)
+                  workspacePaths=[str(project)],hookEventName=event,lastUserInput='Inspect sample')|kw
         hook=entries[event][0]
         cmd=hook['hooks'][0]['command'] if 'hooks' in hook else hook['command']
         assert subprocess.check_output(cmd,shell=True,cwd=project,input=json.dumps(data).encode()).strip()==b'{}'
@@ -81,9 +82,14 @@ def run(base):
     fire('PreInvocation',invocationNum=1)
     (project/'demo.py').write_text('x=2')
     fire('PostToolUse',toolCall={'name':'run_command','args':{'CommandLine':'node --test'}},result='Command exited with code 3.\nsecret output')
+    fire('PreInvocation',invocationNum=0,conversationId='child-id',lastUserInput='omit subagent prompt')
+    fire('Stop',conversationId='child-id')
     fire('Stop')
+    links=[json.loads(p.read_bytes()) for p in (store/'links').glob('*.json')]
+    assert len(links)==2 and any(x['edge']=='native' and x['mode']=='subagent' for x in links),links
+    assert all(x.get('closed') for x in links)
     log=r.git('log','--format=%B','main')
-    assert log.count('Inspect sample')==1 and 'secret output' not in log and 'exit=3' in log,log
+    assert log.count('Inspect sample')==1 and 'omit subagent prompt' not in log and 'secret output' not in log and 'exit=3' in log,log
     info['private']=False
     try:r.sync()
     except RuntimeError:pass
@@ -115,6 +121,55 @@ def run(base):
     assert share.locate(project,r.SESSIONS,link)==file
     assert share.cli('check',str(file))['allowed']
     print('CommonTraces 0.4.9 include, list and check OK')
+    if os.environ.get('TEST_MODEL_ENV'):
+        cache=home/'.cache/commontraces'
+        cache.mkdir(parents=True,exist_ok=True)
+        (cache/'model-env').symlink_to(os.environ['TEST_MODEL_ENV'])
+        os.environ['COMMONTRACES_GITLEAKS']=str(r.SCANNER)
+        folder=share.prepare(project,store/'share',file,link['round'])
+        assert share.validate(folder,file)[0][0]==share.digest(file)
+        print('Real local model, no images and Gitleaks OK')
+    # Exercise the same manual draft gate with no server or real session.
+    folder=store/'share/0123456789-sample'
+    folder.mkdir(parents=True)
+    clean=folder/'trace.cleaned.jsonl'
+    clean.write_text(''.join(json.dumps({'message':{'role':role,'content':'示例'}},ensure_ascii=False)+'\n'
+                             for role in ('user','assistant')),encoding='utf-8')
+    r.write(folder/'trace.review.json',dict(session=str(file),cleaned=str(clean),pictures=None,
+        unsure=[],secret_lines=[],model=dict(ran=True),gitleaks=dict(ran=True)))
+    r.write(folder/'checks.json',share.validate(folder,file)[0])
+    meta=dict(title='测试 sample',notes='验证 Windows 草稿',outcome='unsure')
+    sent=[]
+    def local(cmd,*args):
+        if cmd=='upload':
+            assert '--no-images' in args and not set(args)&{'--anonymous','--publish','--force'}
+            sent.append(1)
+            return dict(uploaded=True,images=0,anonymous=False,review_url='https://commontraces.org/draft/fixture')
+        if cmd=='folders':return rules
+        if cmd=='list':return [dict(harness='codex',path=str(file),folder=str(project))]
+        if cmd=='check':return dict(allowed=True,path=str(file),folder=str(project))
+        if cmd in ('model','gitleaks'):return dict(installed=True)
+        raise AssertionError(cmd)
+    def submit(confirm):
+        return share.draft(r,link,folder,meta,confirm)
+    def yes(prompt):return 'DRAFT '+prompt.split()[-2]
+    with patch.object(share,'cli',local):
+        def revoke(prompt):
+            rules['exclude']=[str(project)]
+            return yes(prompt)
+        for answer in [lambda text:'',revoke]:
+            try:submit(answer)
+            except ValueError:pass
+            else:raise AssertionError('confirmation bypassed')
+        assert not sent
+        rules['exclude']=[]
+        assert submit(yes).endswith('/fixture') and sent==[1]
+        clean.write_bytes(clean.read_bytes()+b' ')
+        try:submit(yes)
+        except ValueError:pass
+        else:raise AssertionError('modified draft accepted')
+        assert sent==[1]
+    print('Draft confirmation, revocation, no images and tamper checks OK')
     subprocess.run([*setup,'uninstall'],check=True)
     assert json.loads(ag.read_bytes())=={'existing':{'enabled':False}}
     assert not (project/'.gemini/settings.json').exists()
