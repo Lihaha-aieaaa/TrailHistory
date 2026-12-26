@@ -96,10 +96,21 @@ def owned():
         return not host.linked(binary) and binary.is_file() and binary.read_bytes()==command.read_bytes()
     return binary.is_symlink() and binary.readlink() in (runtime,command)
 
-def register(cfg):
+def restore_readers(r,tx):
+    # Only the registered stores with optional readers need a cutoff. Do not
+    # inspect project files or open any client history while restoring.
+    registry=r.extension('projects')
+    since=json.dumps(dict(since=int(time.time()*1000))).encode()
+    for name,cfg in registry.entries(r).items():
+        if cfg.get('archived'):continue
+        store=registry.directory(r,name)
+        if (store/'sources.enabled').is_file() and not (store/'paused').exists():
+            replace(tx,store/'resumed.json',since)
+
+def register(r,*,restoring=False):
+    cfg=r.CFG
     require(not binary.exists() and not binary.is_symlink(),'Command already exists')
     with contextlib.ExitStack() as tx:
-        r=loader()
         r.extension('hooks').update(cfg,runtime,tx)
         r.extension('projects').hooks(r,tx)
         binary.parent.mkdir(parents=True,exist_ok=True)
@@ -110,17 +121,31 @@ def register(cfg):
         else:
             binary.symlink_to(command)
             tx.callback(binary.unlink)
+        if restoring:
+            # Watchers reject 'uninstalled'. Allow only their heartbeat while
+            # paused + maintenance still gate hooks, sources and other workers.
+            marker=base/'uninstalled'
+            maintenance=base/'maintenance'
+            require(not maintenance.exists() and not host.linked(maintenance),'Installation busy')
+            with host.open_source(marker) as f:resume=f.read(8)==b'resume\n'
+            marker.rename(maintenance)
+            tx.callback(maintenance.rename,marker)
         if cfg.get('autostart'):
             r.extension('startup').register(home,cfg,base,tx)
-            if not (base/'uninstalled').exists():
-                host.background(r,'start')
-                tx.callback(host.background,r,'stop')
+            host.background(r,'start')
+            tx.callback(host.background,r,'stop')
         if not cfg['manual']:
             plist.parent.mkdir(parents=True,exist_ok=True)
             with plist.open('xb') as f:
                 tx.callback(plist.unlink)
                 f.write(job(cfg))
-            start(tx,loader())
+            start(tx,r)
+        if restoring:
+            restore_readers(r,tx)
+            if resume:
+                tx.callback((base/'paused').touch)
+                r.command(['resume'])
+            maintenance.unlink()
         tx.pop_all()
     print('Installed:',binary,'\nProject:',cfg['root'],'\nSync:',cfg['repo'] or 'local only')
     if cfg['manual'] and not cfg.get('autostart'):print('Start in background:',binary,'start','\nRun in foreground:',binary,'watch')
@@ -154,7 +179,7 @@ def install(a):
         r.snapshot('baseline','local','initial',initial=items)
         if a.github:remote.empty(r)
         r.extension('report').build(r,None,base,True)
-        register(cfg)
+        register(r)
     except BaseException:
         host.remove_tree(base)
         raise
@@ -162,8 +187,7 @@ def uninstall(cfg):
     if cfg.get('autostart'):loader().extension('startup').unregister(home,cfg,base)
     if host.MAC and plist.exists():
         require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed. Inspect it manually.')
-        if subprocess.run(['/bin/launchctl','print',domain+'/'+label],capture_output=True).returncode==0:
-            launch('bootout',domain+'/'+label)
+        stop()
         plist.unlink()
     if owned():binary.unlink()
     r=loader()
@@ -174,7 +198,7 @@ def uninstall(cfg):
     print('Archive preserved and paused:',base,'\nRemove any manually registered DeepSeek plugin separately.')
 def upgrade(claude=False,github=None,expected=None,enable=()):
     cfg=json.loads((base/'settings.json').read_text())
-    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3','0.7.0-beta.4','0.7.0-beta.5','0.7.0-beta.6','0.7.0','0.8.0','0.9.0','1.0.0-rc.1','1.0.0-rc.2',manifest['version']),'Unsupported version')
+    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3','0.7.0-beta.4','0.7.0-beta.5','0.7.0-beta.6','0.7.0','0.8.0','0.9.0','1.0.0-rc.1','1.0.0-rc.2','1.0.0-rc.3',manifest['version']),'Unsupported version')
     require(owned(),'Restore before upgrading')
     if not cfg['manual']:
         require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed')
@@ -270,21 +294,24 @@ def main():
             try:return upgrade(a.claude,a.github,a.expected_id,a.enable)
             finally:
                 if restart:host.background(loader(),'start')
-    r=loader()
     require((base/'run').exists(),'Run setup.py upgrade first')
-    if a.action=='uninstall':
-        if r.CFG['manual']:host.stop_watcher(base)
-        (base/'uninstalled').touch()
-        (base/'paused').touch()
-        return uninstall(r.CFG)
-    if a.action=='restore':
-        require((base/'paused').exists() and not plist.exists() and not plist.is_symlink(),'Uninstall first')
-        r.inventory()
-        register(r.CFG)
-        (base/'uninstalled').unlink(missing_ok=True)
-        if r.CFG.get('autostart'):host.background(r,'start')
-        subprocess.run([r.CFG['python'],'-IB',str(runtime),'--project','default','resume'],check=True)
-        return
+    if a.action in ('uninstall','restore'):
+        with host.locked(base/'setup.lock',timeout=0):
+            r=loader()
+            marker=base/'uninstalled'
+            paused=base/'paused'
+            require(not host.linked(marker) and not host.linked(paused),'Linked installation state')
+            if a.action=='uninstall':
+                if r.CFG['manual']:host.stop_watcher(base)
+                # Keep the original intent on retry. Old empty markers do not
+                # establish that the user wanted recording to resume.
+                if not marker.exists():atomic(marker,b'paused\n' if paused.exists() else b'resume\n')
+                if not paused.exists():paused.touch(exist_ok=False)
+                return uninstall(r.CFG)
+            require(marker.is_file() and paused.is_file() and not plist.exists() and not plist.is_symlink(),'Uninstall first')
+            r.inventory()
+            return register(r,restoring=True)
+    r=loader()
     r.inventory()
     r.git('fsck','--no-dangling')
     with tempfile.TemporaryDirectory(dir=base) as tmp:

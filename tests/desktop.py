@@ -215,7 +215,22 @@ def test(src,root):
         next(w for w in walk(window) if isinstance(w,ttk.Checkbutton) and w.cget('text')=='gemini').invoke()
         press('接入勾选的客户端')
         tick()
-        assert app.config()['gemini'] and (project/'.gemini/settings.json').is_file()
+        hook=project/'.gemini/settings.json'
+        assert app.config()['gemini'] and hook.is_file()
+        # Re-enter through the actual buttons, including an explicitly paused project.
+        press('暂停此项目')
+        saved={p:p.read_bytes() for p in [hook,app.STORE/'settings.json',app.STORE/'projects.json',
+                                          app.STORE/'last.json',other_home/'last.json']}
+        assert (app.STORE/'paused').is_file()
+        press('卸载并保留历史')
+        assert (app.STORE/'uninstalled').is_file() and not hook.exists()
+        press('恢复原有安装')
+        assert not (app.STORE/'uninstalled').exists() and (app.STORE/'paused').is_file()
+        assert not (other_home/'paused').exists()
+        for path,data in saved.items():assert path.read_bytes()==data,path.name
+        press('继续此项目')
+        assert not (app.STORE/'paused').exists()
+        print('Desktop uninstall, scoped hooks, both histories, paused restore and explicit resume OK')
         window.destroy()
     tk.Tk.mainloop=drive
     app.webbrowser.open=lambda url:menu.append(url)

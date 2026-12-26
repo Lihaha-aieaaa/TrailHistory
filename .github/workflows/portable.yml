@@ -48,7 +48,7 @@ jobs:
           path: exchange/
           if-no-files-found: error
           retention-days: 1
-      - if: runner.os != 'macOS'
+      - name: Verify login, restore and post-restore capture
         run: python -IB tests/login.py
       - run: python -IB tests/integrations.py
       - name: Install disposable CLI clients

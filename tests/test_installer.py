@@ -147,3 +147,116 @@ class Installer(unittest.TestCase):
         with self.assertRaisesRegex((RuntimeError,ValueError),'type'):a.upgrade()
         self.assertEqual(json.loads(path.read_bytes()),cfg)
         self.assertFalse((a.base/'maintenance').exists())
+
+    def setup_cli(self,*args):
+        with patch.object(sys,'argv',['setup.py',*args]):self.app.main()
+
+    def test_restore_allows_heartbeat_before_reenabling_capture(self):
+        a=self.app
+        with patch.object(a,'active',return_value=False),patch.object(a,'launch'),patch.object(a,'health'):
+            self.setup_cli(*self.args[1:])
+        with patch.object(a,'active',return_value=False):
+            self.setup_cli('uninstall')
+        prior=a.loader().head()
+        hook=self.hook.read_bytes()
+        def check_start(*args):
+            self.assertFalse((a.base/'uninstalled').exists(),'watch rejects an uninstalled store')
+            self.assertTrue((a.base/'paused').is_file())
+            self.assertTrue((a.base/'maintenance').is_file())
+            raise RuntimeError('no heartbeat')
+        with patch.object(a,'active',return_value=False),patch.object(a,'launch'),patch.object(a,'health',side_effect=check_start):
+            with self.assertRaisesRegex(RuntimeError,'no heartbeat'):self.setup_cli('restore')
+        self.assertEqual(self.hook.read_bytes(),hook)
+        self.assertTrue((a.base/'uninstalled').is_file())
+        self.assertTrue((a.base/'paused').is_file())
+        self.assertFalse((a.base/'maintenance').exists() or a.binary.is_symlink() or a.plist.exists())
+        with patch.object(a,'active',return_value=False),patch.object(a,'launch'),patch.object(a,'health'):
+            self.setup_cli('restore')
+        self.assertFalse(any((a.base/f).exists() for f in ('maintenance','paused','uninstalled')))
+        self.assertEqual(a.loader().head(),prior)
+        self.assertTrue(a.plist.exists() and a.owned())
+
+    def test_restore_respects_explicit_pause_and_skips_offline_reader_events(self):
+        a=self.app
+        self.setup_cli(*self.args[1:],'--no-start')
+        r=a.loader()
+        extra=self.root/'extra'
+        extra.mkdir()
+        (extra/'example.py').write_bytes(b'x = 1\n')
+        r.extension('projects').main(r,['add','second',str(extra),'--scope','example.py','--sources'])
+        child=r.extension('projects').bind(r,'second')
+        (a.base/'paused').touch()
+        self.setup_cli('uninstall')
+        self.setup_cli('uninstall')
+        import time
+        cutoff=int(time.time()*1000)
+        self.setup_cli('restore')
+        self.assertTrue((a.base/'paused').is_file())
+        self.assertFalse((child.HOME/'paused').exists())
+        self.assertGreaterEqual(r.read(child.HOME/'resumed.json',{}).get('since',0),cutoff)
+        self.assertFalse((a.base/'uninstalled').exists())
+        self.assertEqual(r.git('rev-list','--count','main'),'1')
+        self.assertEqual(child.git('rev-list','--count','main'),'1')
+
+    def test_failed_autostart_restore_keeps_uninstalled_state_and_is_retryable(self):
+        a=self.app
+        self.setup_cli(*self.args[1:],'--no-start')
+        self.setup_cli('uninstall')
+        settings=a.base/'settings.json'
+        cfg=json.loads(settings.read_bytes())
+        cfg['autostart']=True
+        settings.write_text(json.dumps(cfg))
+        before=self.hook.read_bytes()
+        with patch.dict(os.environ,XDG_CONFIG_HOME=str(self.root/'xdg')),patch.object(
+                a.host,'background',side_effect=RuntimeError('failed startup')):
+            with self.assertRaisesRegex(RuntimeError,'failed startup'):self.setup_cli('restore')
+            self.assertTrue((a.base/'uninstalled').exists() and (a.base/'paused').exists())
+            self.assertFalse((a.base/'maintenance').exists() or a.owned())
+            self.assertFalse((self.root/'xdg/autostart/trail-history.desktop').exists())
+            self.assertEqual(self.hook.read_bytes(),before)
+        with patch.dict(os.environ,XDG_CONFIG_HOME=str(self.root/'xdg')),patch.object(a.host,'background') as start:
+            self.setup_cli('restore')
+            start.assert_called_once()
+        self.assertTrue(a.owned())
+
+    def test_legacy_uninstall_without_pause_intent_stays_paused(self):
+        a=self.app
+        self.setup_cli(*self.args[1:],'--no-start')
+        self.setup_cli('uninstall')
+        (a.base/'uninstalled').write_bytes(b'')
+        self.setup_cli('restore')
+        self.assertTrue(a.owned())
+        self.assertTrue((a.base/'paused').is_file())
+        self.assertFalse((a.base/'uninstalled').exists())
+
+    def test_restore_skips_events_from_while_the_installation_was_off(self):
+        import time
+        a=self.app
+        self.setup_cli(*self.args[1:],'--no-start')
+        r=a.loader()
+        extra=self.root/'other'
+        extra.mkdir()
+        (extra/'demo.py').write_bytes(b'x=1\n')
+        projects=r.extension('projects')
+        projects.main(r,['add','second',str(extra),'--scope','demo.py','--sources'])
+        child=projects.bind(r,'second')
+        reader=child.extension('sources').Reader
+        fake=self.root/'client'
+        where=reader(child,fake).paths['kimi-cli']
+        self.setup_cli('uninstall')
+        folder=where/'sessions'/'trial'
+        wire=folder/'agents/main/wire.jsonl'
+        wire.parent.mkdir(parents=True)
+        index=where/'session_index.jsonl'
+        index.write_text(json.dumps(dict(sessionId='trial',workDir=str(extra),sessionDir=str(folder)))+'\n')
+        def append(turn,message):
+            with wire.open('a') as f:
+                print(json.dumps(dict(time=int(time.time()*1000),type='turn.prompt',origin={'kind':'user'},
+                                      turnId=turn,input=message)),file=f)
+        append('first','offline fixture')
+        self.setup_cli('restore')
+        append('second','active fixture')
+        reader(child,fake).poll()
+        log=child.git('log','--format=%B','main')
+        self.assertIn('active fixture',log)
+        self.assertNotIn('offline fixture',log)
