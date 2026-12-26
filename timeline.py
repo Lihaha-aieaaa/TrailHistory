@@ -1,5 +1,5 @@
 """One self-contained offline view. Project strings are escaped markup, never program text."""
-import base64,hashlib,html
+import base64,hashlib,html,json
 
 esc=html.escape
 NAMES={'codex':'Codex','deepseek':'DeepSeek','claude':'Claude','kimi':'Kimi','zcode':'ZCode','gemini':'Gemini',
@@ -28,7 +28,7 @@ def check_card(test):
     code=test['exit_code']
     tag='exit '+str(code) if code is not None else 'exit ?'
     return (f'<button class="check {state}" data-jump="{n}" data-ref="{n}">'
-            f'<span><strong>{esc(test["command"] or "验证命令")}</strong>　<code>{tag}</code></span>'
+            f'<span><strong data-value>{esc(test["command"] or "验证命令")}</strong>　<code>{tag}</code></span>'
             f'<b>{OUTCOME[test["result"]]}</b><small>#{n:02} · {label(test["source"])} · {BASIS[test["evidence"]]}</small></button>')
 
 def checks(versions,actions):
@@ -86,7 +86,7 @@ def activity(events,data):
     for n,e in enumerate(events,1):
         if e.get('unconfirmed'):continue
         row=order[e['source']]
-        desc=ACTIONS.get(e['action'],e['action'])
+        desc=ACTIONS.get(e['action'],'其他事件')
         cells='edit' if e['files'] else 'event'
         if e['action']=='test':cells+=' test'
         title=f'#{n:02} · {label(e["source"])} · {esc(desc)} · {len(e["files"])} 个文件'
@@ -130,6 +130,7 @@ def articles(events,data):
             if fold:
                 count=len({f.split('\t',1)[-1] for item in events[n-1:end] for f in item['files']})
                 parts.append(f'<details><summary>{label(key[0])} 触发 · 轮次 {esc(key[1])} · {end-n+1} 步连续改动 · {count} 个文件 · 作者未确认</summary>')
+        original='' if e['action'] in ACTIONS else ' data-value'
         action=ACTIONS.get(e['action'],e['action'])
         turn=turns.get(e['round'])
         mode=EDGES[turn['edge']] if turn else '触发来源'
@@ -143,7 +144,7 @@ def articles(events,data):
         if e.get('session'):parts.append(f'<small>会话 {esc(e["session"])}</small>')
         if e.get('trace'):parts.append(f'<small>协作链 {esc(e["trace"])}</small>')
         if turn and turn['parent']:parts.append(f'<small>上级轮次 {esc(turn["parent"])}</small>')
-        parts.append(f'</div><div><b>{esc(action)}</b>　<code>{e["commit"][:12]} · {esc(e["round"])}</code>')
+        parts.append(f'</div><div><b{original}>{esc(action)}</b>　<code>{e["commit"][:12]} · {esc(e["round"])}</code>')
         if e.get('task'):parts.append('<p>任务　<code>'+esc(e['task'])+'</code></p>')
         if e.get('result'):
             parts.append('<p><code>'+esc(e['result'])+'</code></p>')
@@ -171,6 +172,7 @@ header small,header code,header a{color:#d1e9de}header a{margin-left:15px;white-
 button,select,input{font:inherit;color:inherit;background:white;border:1px solid #cbdad3;border-radius:8px;min-width:0;padding:7px 10px;max-width:100%}
 button,summary,select{cursor:pointer}button:hover,summary:hover{background:#e2f2eb}button:focus-visible,article:focus,select:focus-visible,input:focus-visible{outline:3px solid #12a380;outline-offset:2px}
 .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px;margin-bottom:14px;position:sticky;top:6px;z-index:4;box-shadow:0 3px 8px #18363108}
+#language{color:#163a34;background:#eaf4ef;font-size:14px}
 .toolbar select,.toolbar input,.toolbar label,.toolbar button{font-size:14px}.toolbar label{white-space:nowrap;display:flex;align-items:center}
 #version{max-width:275px}#query{flex:1;min-width:145px}.toolbar input[type=checkbox]{accent-color:#116b5d}
 .row{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}.row+.muted{margin-top:6px}
@@ -203,13 +205,42 @@ summary{background:#dcebe2;padding:12px;border-radius:9px;margin-bottom:9px}foot
 @media(max-width:780px){.toolbar{position:static}.metrics{grid-template-columns:1fr 1fr}main{padding:12px 10px 60px}.panel,header,article{padding:15px}article{display:block}article>div+div{margin-top:10px}#version{width:100%;max-width:100%}.toolbar select{max-width:100%}.toolbar #client{flex:1}header a{margin:0 10px 0 0}html{scroll-padding:14px}.matrix{grid-template-columns:94px repeat(var(--steps),29px)}}
 """
 
-SCRIPT="""
+SCRIPT=r"""
 'use strict';
 const $=id=>document.getElementById(id);
 const elements=selector=>Array.from(document.querySelectorAll(selector));
 const steps=elements('article'),versions=elements('.segment'),refs=elements('[data-ref]');
 const controls=['query','changes','version','client','kind'];
-const texts=steps.map(el=>el.textContent.toLowerCase());
+let texts=[];
+const catalogs=__WORDS__;
+const language=$('language');
+const localeIndex=()=>['en','zh-Hant'].indexOf(language.value);
+const localize=key=>localeIndex()<0?key:catalogs[key][localeIndex()];
+const labels=[];
+const pattern=new RegExp(Object.keys(catalogs).sort((a,b)=>b.length-a.length).map(k=>k.replace(/[.*+?^\x24{}()|[\]\\]/g,'\\$&')).join('|'),'gu');
+function capture(node,key){
+  const original=node[key];
+  if(/[\u3400-\u9fff]/u.test(original))labels.push([node,key,original]);
+}
+const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+while(walker.nextNode()){
+  const node=walker.currentNode;
+  if(!node.parentElement.closest('code,script,style,[data-value],#language'))capture(node,'nodeValue');
+}
+capture(document.querySelector('title').firstChild,'nodeValue');
+for(const el of elements('[title],[aria-label],[placeholder]')){
+  for(const a of ['title','aria-label','placeholder'])if(el.hasAttribute(a))capture(el.getAttributeNode(a),'value');
+}
+function applyLanguage(){
+  document.documentElement.lang=language.value;
+  for(const [node,key,original] of labels)node[key]=original.replace(pattern,localize);
+  texts=steps.map(el=>el.textContent.toLowerCase());
+  update();
+}
+const initial=new URLSearchParams(location.hash.slice(1)).get('lang');
+if(['en','zh-Hant','zh'].includes(initial))language.value=initial;
+language.addEventListener('change',applyLanguage);
+
 function update(){
   const q=$('query').value.trim().toLowerCase(), v=$('version').value, c=$('client').value, k=$('kind').value;
   const changed=$('changes').checked, visible=new Set(), included=new Set();
@@ -245,8 +276,8 @@ function update(){
   if(relations)relations.scrollTop=0;
   $('no-checks').hidden=!!document.querySelector('.batch:not([hidden])');
   $('no-steps').hidden=visible.size>0;
-  $('total').textContent=visible.size+' / '+steps.length+' 步';
-  $('overview').textContent=included.size+' 个版本 · '+visible.size+' 步';
+  $('total').textContent=visible.size+' / '+steps.length+' '+localize('步');
+  $('overview').textContent=included.size+' '+localize('个版本')+' · '+visible.size+' '+localize('步');
   const selected=versions.find(el=>el.dataset.select===v);
   if(selected){
     const strip=selected.parentElement;
@@ -275,10 +306,10 @@ document.addEventListener('click',e=>{
   if(select){$('version').value=$('version').value===select?'':select;update()}
   if(agent){$('client').value=$('client').value===agent?'':agent;update()}
 });
-update();
+applyLanguage();
 """
 
-def document(path,obj,group,auto,data):
+def document(path,obj,group,auto,data,languages):
     events=obj['steps'];stats=data['summary']
     actors=list(dict.fromkeys(e['source'] for e in events if not e.get('unconfirmed')))
     title=esc(group or '项目修改历史')
@@ -297,12 +328,17 @@ def document(path,obj,group,auto,data):
     options,strip=version_select(data)
     sources=''.join(f'<option value="{esc(a)}">{label(a)}</option>' for a in actors)
     latest_checks=stats['sandbox_unavailable']+stats['tool_error']+stats['unknown']
-    key=base64.b64encode(hashlib.sha256(SCRIPT.encode()).digest()).decode()
+    # Only static application labels are script input. No paths, commands or project event data.
+    words=json.dumps(languages.WEB,ensure_ascii=False,separators=(',',':')).replace('<',r'\u003c')
+    script=SCRIPT.replace('__WORDS__',words)
+    key=base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    selector='<select id="language" aria-label="语言">'+''.join(
+        f'<option value="{code}">{esc(name)}</option>' for code,name in languages.NAMES.items())+'</select>'
     page=f'''<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-{key}'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · TrailHistory</title><style>{STYLE}</style></head><body><main>
-<header><nav><span class="kicker"><svg class="icon" width="25" height="25" viewBox="0 0 25 25" aria-hidden="true"><path d="M2 19L9 6l4 8 4-6 6 11H2z" stroke="currentColor" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>TrailHistory v{esc(obj["trailhistory_version"])}</span>{links}</nav>
+<header><nav><span class="kicker"><svg class="icon" width="25" height="25" viewBox="0 0 25 25" aria-hidden="true"><path d="M2 19L9 6l4 8 4-6 6 11H2z" stroke="currentColor" fill="none" stroke-width="2" stroke-linejoin="round"/></svg>TrailHistory v{esc(obj["trailhistory_version"])}</span>{links}{selector}</nav>
 <h1>{title}</h1><small>{len(events)} 个步骤　·　{code} 步源码改动　·　按采集顺序排列，时间为 UTC</small>
 <div class="metrics"><div><b>{stats['versions']}</b><span>源码版本</span></div>
 <div><b>{stats['multiple_clients']}</b><span>有多客户端活动的版本</span></div>
@@ -327,5 +363,5 @@ def document(path,obj,group,auto,data):
 {articles(events,data)}
 <footer><small>BUILD {esc(obj['build'])}　·　仅供本地核对</small>
 <small>起点 <code>{esc(obj['base'] or '本地历史已截短')}</code>　终点 <code>{esc(obj['head'])}</code></small></footer>
-</main><script>{SCRIPT}</script></body></html>'''
+</main><script>{script}</script></body></html>'''
     (path/'index.html').write_text(page,encoding='utf-8',newline='\n')

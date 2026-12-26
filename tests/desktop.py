@@ -38,7 +38,7 @@ def test(src,root):
     def drive(window):
         window.update_idletasks()
         switch=next(child for child in walk(window) if isinstance(child,ttk.Combobox))
-        for lang,title in [('English','Install and open timeline'),('简体中文','安装并打开时间线')]:
+        for lang,title in [('English','Install and open timeline'),('繁體中文','安裝並開啟時間軸'),('简体中文','安装并打开时间线')]:
             switch.set(lang)
             switch.event_generate('<<ComboboxSelected>>')
             window.update()
@@ -102,12 +102,18 @@ def test(src,root):
         assert (app.STORE/'projects/second/paused').exists() and not (app.STORE/'paused').exists()
         press('Resume this project')
         press('Open timeline')
-        assert menu[-1]==(app.STORE/'projects/second/latest.html').as_uri()
+        assert menu[-1]==(app.STORE/'projects/second/latest.html').as_uri()+'#lang=en'
+        assert app.languages.read(app.HOME/'.local/share/trail-history-language')=='en'
         press('Manage local history…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
         assert next(w for w in walk(panel) if isinstance(w,ttk.Combobox)).get()=='second'
         panel.destroy()
         select('default')
+        press('Clients, GitHub and CommonTraces…')
+        panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        assert any(isinstance(w,ttk.Button) and w.cget('text')=='Create private repository and enable automatic sync'
+                   for w in walk(panel))
+        panel.destroy()
         switch.set('简体中文')
         switch.event_generate('<<ComboboxSelected>>')
         window.update()

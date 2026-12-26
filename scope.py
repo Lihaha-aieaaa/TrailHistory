@@ -13,6 +13,27 @@ def selected(root,names):
         else:raise ValueError('Choose regular files or directories')
     return kinds
 
+def missing_kinds(old,names):
+    """Backfilled histories can start empty. Read just the retained Git path metadata once."""
+    if (old.HOME/'history.git/shallow').exists():
+        raise ValueError('Cannot infer missing scope types from a shallow archive')
+    # Keep the command small on Windows. Never expand a glob in an archived file name.
+    selected=sorted(names) if sum(len(n)+3 for n in names)<12000 else []
+    raw=old.git('--literal-pathspecs','log','--format=','--no-renames','--raw','--root','-z',
+                '--diff-filter=AT','main','--',*selected)
+    records=iter(raw.rstrip('\0').split('\0') if raw else ())
+    result={}
+    for meta in records:
+        path=next(records,None)
+        if not path or not meta.startswith(':') or len(meta.split())!=5:
+            raise ValueError('Unrecognized archived scope metadata')
+        name,sep,_=path.partition('/')
+        if name not in names:continue
+        kind='directory' if sep else 'file'
+        if meta.split()[1] not in ('100644','100755') or result.setdefault(name,kind)!=kind:
+            raise ValueError('Conflicting or unsafe archived scope types')
+    return result
+
 def migrate(cfg,old):
     """Only inspect archived tree metadata during a legacy installation's first upgrade."""
     if 'scope_types' in cfg:return cfg
@@ -22,13 +43,17 @@ def migrate(cfg,old):
     for row in old.git('ls-tree','-z',first).split('\0'):
         if not row:continue
         meta,name=row.split('\t',1)
-        if name in names:kinds[name]='directory' if meta.split()[1]=='tree' else 'file'
+        if name not in names:continue
+        mode=meta.split()[0]
+        if mode not in ('040000','100644','100755'):raise ValueError('Unsafe retained scope type')
+        kinds[name]='directory' if mode=='040000' else 'file'
+    if names-kinds.keys():kinds.update(missing_kinds(old,names-kinds.keys()))
     if set(kinds)!=names:
         raise ValueError('Cannot confirm the original scope types. Check the retained baseline.')
     for rel in old.read(old.HOME/'files.json'):
         name,sep,_=rel.partition('/')
         if name in kinds and kinds[name]!=('directory' if sep else 'file'):
-            raise ValueError('Scope type differs from the first retained tree. Review the previous archive.')
+            raise ValueError('Scope type differs from archived types. Review the previous archive.')
     return dict(cfg,scope_types=kinds)
 
 def eligible(r,part):

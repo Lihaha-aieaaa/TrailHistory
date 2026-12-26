@@ -5,7 +5,8 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 PREVIOUS={'0.7.0-beta.3':'d2b5d783149bea47ea64829cf4f441907951c354',
           '0.7.0-beta.4':'06eeb84421e69c34542c7495f5c3c1574198b6c1',
-          '0.7.0-beta.5':'96c6b21e7d89190c933c8fc29fd8da81a1879cf5'}
+          '0.7.0-beta.5':'96c6b21e7d89190c933c8fc29fd8da81a1879cf5',
+          '0.7.0-beta.6':'bad31304a6a5ce9fbc3aab37771a589b87207377'}
 
 def load(folder,name):
     spec=importlib.util.spec_from_file_location(name,folder/(name+'.py'))
@@ -103,7 +104,7 @@ def trial(src,prior,version,mode):
         cfg=read(store/'settings.json')
         registry=read(store/'projects.json')
         assert cfg['version']==version and not cfg['repo']
-        assert bool(cfg.get('scope_types'))==(version=='0.7.0-beta.5')
+        assert bool(cfg.get('scope_types'))==(version not in ('0.7.0-beta.3','0.7.0-beta.4'))
         if mode=='bundle':
             # Exercise safe rollback when an old selected file is now a directory.
             chosen=project/'app.js'
@@ -112,7 +113,8 @@ def trial(src,prior,version,mode):
             (chosen/'unselected.py').write_bytes(b'unselected')
             run(src/'setup.py','upgrade',fail=True)
             assert read(store/'settings.json')==cfg and read(store/'projects.json')==registry
-            assert not (store/'actions.py').exists() and not (store/'maintenance').exists()
+            assert not (store/'maintenance').exists()
+            assert (store/'recorder.py').read_bytes()==(prior/'recorder.py').read_bytes()
             (chosen/'unselected.py').unlink()
             chosen.rmdir()
             chosen.write_bytes(b'let x=1\n')

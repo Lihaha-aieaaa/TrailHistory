@@ -118,7 +118,7 @@ def build(r,group,out,auto=False,standalone=False):
                 obj=dict(trailhistory_version=r.VERSION,steps=events,base=events[0]['parent'] if events else None,head=r.head(),
                          complete_range=not (r.HOME/'history.git/shallow').exists())
                 obj.update(info)
-                r.extension('timeline').document(path,obj,None,True,data)
+                r.extension('timeline').document(path,obj,None,True,data,r.extension('languages'))
                 r.scan(path)
                 os.replace(path/'index.html',r.HOME/'latest.html')
                 return obj['head']
@@ -147,7 +147,7 @@ def build(r,group,out,auto=False,standalone=False):
             versions.export(path,data)
             if standalone:baseline(r,path,obj)
             (path/'timeline.json').write_text(json.dumps(obj,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
-            r.extension('timeline').document(path,obj,group,False,data)
+            r.extension('timeline').document(path,obj,group,False,data,r.extension('languages'))
             if standalone:
                 replay=r.extension('replay')
                 checks={f.name:replay.digest(f) for f in path.iterdir()}

@@ -79,71 +79,13 @@ def install(root,scope,flags):
     call(exe,SRC/'setup.py',*args)
     if not MAC and '--autostart' not in flags:call(exe,STORE/'recorder.py','start')
 
-EN={
-    '范围与活动…':'Scope and activity…',
-    '暂停此项目':'Pause this project',
-    '继续此项目':'Resume this project',
-    '记录范围':'Recorded scope',
-    '文件':'File',
-    '目录':'Folder',
-    '类型未确认':'Unknown type',
-    '合规顶层文件也会自动纳入':'Other eligible top-level files are included',
-    '仅本地':'Local only',
-    '私有同步':'Private sync',
-    '已开启可选客户端读取':'Optional session readers enabled',
-    '已关闭可选客户端读取':'Optional session readers disabled',
-    '后台运行中':'Running',
-    '暂无近期心跳':'No recent heartbeat',
-    '已暂停':'Paused',
-    '需要检查':'Needs attention',
-    '已归档':'Archived',
-    '文件数':'Files',
-    '上次心跳':'Last heartbeat',
-    '后台检查次数':'Inventory checks',
-    '源码读取次数':'Source reads',
-    '读取字节数':'Bytes read',
-    '源码扫描批次':'Source scans',
-    '新增快照':'Snapshots',
-    '计数仅包括本次后台进程，约每 10 秒写入一次。钩子、手动命令和报告扫描另计。':'Totals from this watcher run, saved about every 10 seconds. Hook processes, manual commands and report scans are excluded.',
-    '暂无后台计数':'No watcher counts yet',
-    '从当前安装包升级':'Upgrade from this package',
-    '保留本地历史、项目选择和配置。安装测试版后，自动更新将跟随测试版渠道。':'Keep history, selected projects and settings. Installing a beta switches automatic updates to the beta channel.',
-    '升级完成':'Upgrade complete',
-    '所有项目':'All projects',
-    '刷新':'Refresh',
-    '时间线正在生成，请稍后再打开。':'The timeline is being generated. Please try again shortly.',
+def local_module(name):
+    spec=importlib.util.spec_from_file_location('desktop_'+name,SRC/(name+'.py'))
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
-    '选择一个项目开始留档':'Choose a project',
-    '默认只在本机记录所选源码。按住或点击列表中的条目可调整范围。':'Source history stays local by default. Select files and folders to include.',
-    '尚未选择文件夹':'No folder selected',
-    '选择项目文件夹…':'Choose project folder…',
-    '登录桌面时启动留档':'Start recording at sign-in',
-    '允许自动更新（每天最多检查一次）':'Check for updates daily',
-    '安装后将随登录启动。':'Recording will start at sign-in.',
-    '安装并打开时间线':'Install and open timeline',
-    '正在检查源码并创建本地基线…':'Checking files and creating a local baseline…',
-    '项目留档':'Project history',
-    '打开时间线':'Open timeline',
-    '客户端、GitHub 与 CommonTraces…':'Clients, GitHub and CommonTraces…',
-    '导出独立报告':'Export standalone report',
-    '从独立报告还原源码':'Restore source from a standalone report',
-    '启动后台留档':'Start recording',
-    '停止后台留档':'Stop recording',
-    '检查并安装更新':'Check for updates',
-    '卸载并保留历史':'Uninstall and keep history',
-    '恢复原有安装':'Restore installation',
-    '已卸载，原来的历史和配置仍保留在本机。':'Uninstalled. Local history and settings have been kept.',
-    '管理本地记录…':'Manage local history…',
-    '清空时间线':'Reset timeline',
-    '撤销清空':'Undo reset',
-    '永久删除撤销副本':'Permanently delete undo copy',
-    '已同步或已归档的项目不能重置。':'Reset is disabled for synced or archived projects.',
-    '保留最新留档源码作为起点，旧记录移到撤销副本。原项目、导出和草稿不动。产生新步骤后将无法直接撤销。':'Keep the last recorded source as a baseline. Move history to one undo copy. Files, exports and drafts stay untouched. New steps prevent undo.',
-    '恢复原时间线，不会改动项目文件。':'Restore the previous timeline. Project files stay untouched.',
-    '删除后无法撤销。请键入 DELETE 确认。':'This cannot be undone. Type DELETE to confirm.',
-}
-for client in ('Codex','Claude Code','Gemini CLI','Antigravity'):
-    EN['接入 '+client+'，记录筛查后的提示词和工具事件']='Connect '+client+' and record filtered prompts and tool events'
+languages=local_module('languages')
 
 def recommended(rows):
     common={'src','tests','lib','app','scripts','source'}
@@ -206,7 +148,7 @@ def cleanup_panel(window,run,tr,selected='default'):
         def label(text):
             ttk.Label(area,text=text,wraplength=450).pack(anchor='w',pady=5)
         label(state['project'])
-        label(f"{state['steps']} steps   ·   {state['archive_bytes']/1048576:.2f} MiB   ·   Undo {state['backup_bytes']/1048576:.2f} MiB")
+        label(f"{state['steps']} {tr('步骤')}   ·   {state['archive_bytes']/1048576:.2f} MiB   ·   {tr('撤销副本')} {state['backup_bytes']/1048576:.2f} MiB")
         if not state['local']:
             label(tr('已同步或已归档的项目不能重置。'))
             return
@@ -233,17 +175,15 @@ def main():
     window=tk.Tk()
     window.title('TrailHistory  ·  '+VERSION)
     window.geometry('610x740')
-    pref=HOME/'.local/share/trail-history-language'
-    language=tk.StringVar(value='English' if pref.is_file() and pref.read_bytes()==b'en' else '简体中文')
-    switch=ttk.Combobox(window,textvariable=language,values=['简体中文','English'],width=12,state='readonly')
+    pref=languages.preference()
+    language=tk.StringVar(value=languages.NAMES[languages.read(pref)])
+    def code():return next(k for k,v in languages.NAMES.items() if v==language.get())
+    switch=ttk.Combobox(window,textvariable=language,values=list(languages.NAMES.values()),width=12,state='readonly')
     switch.pack(anchor='e',padx=20,pady=(8,0))
     def tr(text):
-        return EN.get(text,text) if language.get()=='English' else text
+        return languages.translate(code(),text)
     def switch_language(event):
-        pref.parent.mkdir(parents=True,exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=pref.parent,delete=False) as tmp:
-            tmp.write(b'en' if language.get()=='English' else b'zh')
-        os.replace(tmp.name,pref)
+        languages.save(pref,code())
         if (STORE/'settings.json').exists():manage()
         else:
             for widget in frame.winfo_children():
@@ -271,11 +211,11 @@ def main():
         if not page.is_file():
             messagebox.showinfo('TrailHistory',tr('时间线正在生成，请稍后再打开。'))
             return
-        webbrowser.open(page.as_uri())
+        webbrowser.open(page.as_uri()+('#lang='+code() if code()!='zh' else ''))
     def replay():
-        folder=filedialog.askdirectory(parent=window,title='选择包含 timeline.json 的独立报告文件夹')
+        folder=filedialog.askdirectory(parent=window,title=tr('选择包含 timeline.json 的独立报告文件夹'))
         if not folder:return
-        target=filedialog.askdirectory(parent=window,title='选择存放还原源码的上级目录')
+        target=filedialog.askdirectory(parent=window,title=tr('选择存放还原源码的上级目录'))
         if not target:return
         # Use our installed verifier, never run code from the selected report.
         cfg=config()
@@ -285,10 +225,8 @@ def main():
         result=subprocess.run([cfg['python'],'-IB',STORE/'replay.py','--from-dir',folder,'--out',dest],
                               env=env,capture_output=True,cwd=STORE)
         if result.returncode:raise ValueError(result.stderr.decode('utf-8','replace')[-500:])
-        messagebox.showinfo('已逐步校验并还原源码',str(dest))
-    spec=importlib.util.spec_from_file_location('package_update',SRC/'update.py')
-    updater=importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(updater)
+        messagebox.showinfo(tr('已逐步校验并还原源码'),str(dest))
+    updater=local_module('update')
     scheduled=False
     def manage(event=None):
         nonlocal scheduled
@@ -333,7 +271,7 @@ def main():
         button('打开时间线',open_page)
         def connect():
             if not (STORE/'connections.py').exists():
-                messagebox.showinfo('需要更新','请先点击「检查并安装更新」。')
+                messagebox.showinfo(tr('需要更新'),tr('请先点击「检查并安装更新」。'))
                 return
             spec=importlib.util.spec_from_file_location('desktop_runtime',STORE/'recorder.py')
             r=importlib.util.module_from_spec(spec)
@@ -349,11 +287,11 @@ def main():
             r.extension('connections').open_panel(window,r,change,manage)
         if current.get()=='default':button('客户端、GitHub 与 CommonTraces…',connect)
         def export():
-            if not messagebox.askyesno('导出独立报告','包含已留档的基线源码、补丁和事件。请先检查隐私与分享权限。'):return
-            target=filedialog.askdirectory(parent=window,title='选择本地导出目录')
+            if not messagebox.askyesno(tr('导出独立报告'),tr('包含已留档的基线源码、补丁和事件。请先检查隐私与分享权限。')):return
+            target=filedialog.askdirectory(parent=window,title=tr('选择本地导出目录'))
             if target:
                 path=run(cli,'--project',current.get(),'report','--standalone','--out',target).strip().splitlines()[-1]
-                messagebox.showinfo('已导出',str(Path(path).parent))
+                messagebox.showinfo(tr('已导出'),str(Path(path).parent))
         button('导出独立报告',export)
         button('从独立报告还原源码',replay)
         if (STORE/'cleanup.py').is_file() and (not modern or row['state']!='archived'):
@@ -367,7 +305,7 @@ def main():
         def upgrade():
             if newer:
                 title=tr('从当前安装包升级')
-                text='v'+cfg['version']+'  →  v'+VERSION+'\\n\\n'+tr('保留本地历史、项目选择和配置。安装测试版后，自动更新将跟随测试版渠道。')
+                text='v'+cfg['version']+'  →  v'+VERSION+'\\n\\n'+tr('保留本地历史、项目选择和配置。安装测试版后，自动更新将跟随测试版渠道。' if '-beta.' in VERSION else '保留本地历史、项目选择和配置。')
                 if not messagebox.askyesno(title,text,parent=window,default='no'):return
                 run(SRC/'update.py','--from-package')
                 messagebox.showinfo(tr('升级完成'),'TrailHistory v'+config()['version'])
@@ -375,7 +313,7 @@ def main():
             manage()
         button('从当前安装包升级' if newer else '检查并安装更新',upgrade)
         def uninstall():
-            if messagebox.askyesno('卸载','停止留档并移除程序入口和本工具的钩子？历史与配置将保留。'):
+            if messagebox.askyesno(tr('卸载'),tr('停止留档并移除程序入口和本工具的钩子？历史与配置将保留。')):
                 run(SRC/'setup.py','uninstall')
                 manage()
         button('卸载并保留历史',uninstall)
@@ -383,7 +321,7 @@ def main():
             scheduled=True
             subprocess.Popen([cfg['python'],'-IB',STORE/'update.py','--scheduled'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def error(typ,exc,tb):
-        messagebox.showerror('TrailHistory',str(exc),parent=window)
+        messagebox.showerror('TrailHistory',tr(str(exc)),parent=window)
     window.report_callback_exception=error
     if (STORE/'settings.json').exists():
         manage()
@@ -396,7 +334,7 @@ def main():
             if not selected:return
             root,rows=selected
             count=len(listing.curselection())
-            unit='items selected' if language.get()=='English' else '项已选'
+            unit=tr('项已选')
             info.config(text=f'{root.name}  ·  {count}/{len(rows)} {unit}')
         def browse():
             folder=filedialog.askdirectory(parent=window,mustexist=True)
@@ -411,7 +349,7 @@ def main():
                 listing.insert('end','  '+item+('/' if directory else ''))
             for i in recommended(rows):listing.selection_set(i)
             update_count()
-            if not rows:messagebox.showinfo('范围','没有找到可记录的源码，请重新选择。')
+            if not rows:messagebox.showinfo(tr('范围'),tr('没有找到可记录的源码，请重新选择。'))
         button('选择项目文件夹…',browse)
         box=ttk.Frame(frame)
         box.pack(fill='both',expand=True,pady=6)
@@ -432,17 +370,17 @@ def main():
             control.pack(anchor='w',pady=2)
         if MAC:show('安装后将随登录启动。')
         def begin():
-            if not listing.curselection():raise ValueError('请至少选择一个源码目录或文件')
+            if not listing.curselection():raise ValueError(tr('请至少选择一个源码目录或文件'))
             root,rows=selected
             scope=[rows[i][0] for i in listing.curselection()]
             opts=['--'+key for key,value in flags.items() if value.get()]
             if WIN and not shutil.which('git') and not (TOOLS/'MinGit/cmd/git.exe').exists():
-                if not messagebox.askyesno('需要 Git','下载并校验 Git for Windows 提供的 MinGit（约 53 MB）？仅安装在你的用户目录。'):return
+                if not messagebox.askyesno(tr('需要 Git'),tr('下载并校验 Git for Windows 提供的 MinGit（约 53 MB）？仅安装在你的用户目录。')):return
             start.config(state='disabled',text=tr('正在检查源码并创建本地基线…'))
             window.update_idletasks()
             try:install(root,scope,opts)
             finally:start.config(state='normal',text=tr('安装并打开时间线'))
-            if set(opts)&{'--codex','--claude','--gemini','--antigravity'}:messagebox.showinfo('客户端接入','请在客户端审阅项目钩子，按提示授权并重新打开项目。')
+            if set(opts)&{'--codex','--claude','--gemini','--antigravity'}:messagebox.showinfo(tr('客户端接入'),tr('请在客户端审阅项目钩子，按提示授权并重新打开项目。'))
             manage()
             open_page()
         start=button('安装并打开时间线',begin)
