@@ -12,7 +12,8 @@ PREVIOUS={'0.7.0-beta.3':'d2b5d783149bea47ea64829cf4f441907951c354',
           '0.9.0':'a73ddd5690ce0ccf043d026c2073c9f70d610e6a',
           '1.0.0-rc.1':'d9b63eede24046b8167095eb16a705ce8119e632',
           '1.0.0-rc.2':'a1b9691ba98321b78e2074d4bd4cc6742bea03f6',
-          '1.0.0-rc.3':'678dae3b0abec28a5406269191106b4c6ed61976'}
+          '1.0.0-rc.3':'678dae3b0abec28a5406269191106b4c6ed61976',
+          '1.0.0-rc.4':'7eee7f4542edab9bba6741350ba50cbcbcb70edf'}
 
 def load(folder,name):
     spec=importlib.util.spec_from_file_location(name,folder/(name+'.py'))
@@ -52,15 +53,17 @@ def upgrade_ui(src,version):
     messagebox.showerror=lambda *a,**k:errors.append(str(a))
     def drive(window):
         window.update_idletasks()
-        frame=next(w for w in window.winfo_children() if isinstance(w,ttk.Frame))
-        button=next(w for line in frame.winfo_children() for w in line.winfo_children() if isinstance(w,ttk.Button) and w.cget('text')=='从当前安装包升级')
+        def walk(parent):
+            for child in parent.winfo_children():
+                yield child
+                yield from walk(child)
+        button=next(w for w in walk(window) if isinstance(w,ttk.Button) and w.cget('text')=='从当前安装包升级')
         button.invoke()
         assert app.config()['version']==version and not errors,errors
         button.invoke()
         window.update_idletasks()
         assert len(confirmed)==2 and app.config()['version']==app.VERSION and not errors,errors
-        assert any(isinstance(w,ttk.Treeview) and 'second' in w.get_children() for line in frame.winfo_children()
-                   for w in line.winfo_children())
+        assert any(isinstance(w,ttk.Treeview) and 'second' in w.get_children() for w in walk(window))
         window.destroy()
     tk.Tk.mainloop=drive
     app.main()
@@ -129,7 +132,7 @@ def trial(src,prior,version,mode):
         if mode=='feed':
             old=load(store,'update')
             if old.version(target):
-                release(old,store,src.parents[1]/'TrailHistory-update.zip',target)
+                release(old,store,next(p/'TrailHistory-update.zip' for p in src.parents if (p/'TrailHistory-update.zip').is_file()),target)
             else:
                 # Older clients cannot parse rc tags. Verify fail-closed, then open the new installer.
                 assert not old.candidate([dict(tag_name='v'+target,draft=False,prerelease=True)],version)
@@ -177,7 +180,7 @@ def main(src):
                 archive.extractall(prior,members=files)
             env={k:v for k,v in os.environ.items() if k in ('PATH','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','LANG','DISPLAY','XAUTHORITY')}
             env.update(HOME=str(home),USERPROFILE=str(home),TEMP=str(root),TMP=str(root),TMPDIR=str(root),
-                       APPDATA=str(home/'AppData/Roaming'),XDG_CONFIG_HOME=str(home/'.config'))
+                       APPDATA=str(home/'AppData/Roaming'),XDG_CONFIG_HOME=str(home/'.config'),XDG_DATA_HOME=str(home/'.local/share'))
             mode='feed' if version in ('0.7.0-beta.3','1.0.0-rc.2') else 'bundle'
             subprocess.run([exe,'-IB',Path(__file__).resolve(),src,prior,version,mode],env=env,check=True,timeout=210)
 

@@ -27,6 +27,24 @@ function monitored(cwd){
     return !isAbsolute(path) && first!==".." && scope?.includes(first) && scope_types?.[first]!=="file";
   });
 }
+// A higher-level working directory is not permission to record that conversation.
+// Only route a single structured edit. The Python side checks scope and file identity.
+function externalEdit(cwd,kind,exec,session){
+  if(kind!=="PostToolUse" || !["edit","write","str_replace_editor","write_file","apply_patch","fileedit","multiedit"].includes(String(exec.name).toLowerCase()))return;
+  const values=exec.arguments??{};
+  if("workdir" in values)return;
+  const fields=["path","file_path"].filter(key=>key in values);
+  if(!fields.length || fields.some(k=>typeof values[k]!=="string"||!values[k]||values[k].split(/[\\/]/).includes("..")))return;
+  const paths=new Set(fields.map(key=>resolve(cwd,values[key])));
+  if(paths.size!==1)return;
+  const [path]=paths;
+  const inside=(base,child)=>{
+    const local=relative(base,child);
+    return local && !isAbsolute(local) && local.split(sep,1)[0]!=="..";
+  };
+  if(roots.filter(({root})=>inside(cwd,root)&&inside(root,path)).length!==1)return;
+  return {cwd,session_id:String(session.id),hook_event_name:kind,tool_name:exec.name,tool_input:{path}};
+}
 export function apply(ctx){
   const turns=new WeakMap(),tickets=new Map();
   // An optional shell service keeps older Harness versions usable. No global env changes.
@@ -39,7 +57,12 @@ export function apply(ctx){
       if (!agent?.session) return;
       const session=agent.session;
       const cwd=resolve(ctx.workingDirectory.get(session) || session.header?.cwd || "/");
-      if (exec.host || ctx.workingDirectory.host?.(session) || !monitored(cwd)) return;
+      if (exec.host || ctx.workingDirectory.host?.(session)) return;
+      if(!monitored(cwd)){
+        const edit=externalEdit(cwd,kind,exec,session);
+        if(edit)await deliver(edit);
+        return;
+      }
       const arg=exec.arguments ?? {};
       const cmd=arg.cmd ?? arg.command ?? arg.script;
       const origin=session.header?.origin ?? "harness";
@@ -55,11 +78,14 @@ export function apply(ctx){
           path:arg.path,file_path:arg.file_path,workdir:arg.workdir},
         tool_response:{exit_code:conflict?null:(exitCode??exit_code??null),tool_error:!!result.isError,
           output:(result.content??[]).filter(c=>c.type==="text").map(c=>c.text).join("\n").slice(-6000)}};
+      await deliver(msg);
+    } catch {} // Recording must not change the tool outcome.
+  }
+  async function deliver(msg){
       await new Promise(done=>{
         const child=execFile(settings.python,["-IB",fileURLToPath(new URL("./recorder.py",import.meta.url)),"deepseek"],{timeout:10000},done);
         child.stdin.on("error",()=>{});child.stdin.end(JSON.stringify(msg));
       });
-    } catch {} // Recording must not change the tool outcome.
   }
   ctx.on("agent/pre-step",async ({agent,turn,messages=[]},next)=>{
     if(agent?.session){

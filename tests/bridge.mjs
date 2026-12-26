@@ -61,5 +61,16 @@ try {
   assert.equal(rows().at(-1).session_id,"registered");
   await hooks["agent/turn-stopping"]({agent:{session}});
   assert.equal(rows().at(-1).hook_event_name,"Stop");
+  const parent={id:"parent",header:{cwd:dir}};
+  const post=(args)=>hooks["tools/post-execute"]({agent:{session:parent},name:"edit",arguments:args},
+    {content:[{type:"text",text:"omit tool output"}]},next);
+  const before=rows().length;
+  await post({file_path:join(src,"item.py"),command:"omit command",contents:"omit change"});
+  const last=rows().at(-1);
+  assert.deepEqual(last,{cwd:dir,session_id:"parent",hook_event_name:"PostToolUse",tool_name:"edit",tool_input:{path:join(src,"item.py")}});
+  await post({path:join(second,"other.py")});
+  await post({path:join(src,"item.py"),file_path:join(src,"other.py")});
+  await post({path:join(src,"item.py"),workdir:dir});
+  assert.equal(rows().length,before+1);
   console.log("Bridge routing, selected scopes, subagents and per-invocation IDs OK");
 } finally {rmSync(dir,{recursive:true,force:true});}

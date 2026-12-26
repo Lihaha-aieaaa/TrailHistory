@@ -2,7 +2,7 @@
 import argparse,json,re,time
 
 STATE=('history.git','last.json','links','current','calls.json','launches.json','graph.json','actions.json',
-       'prompt.json','verified-results.json','latest.html','sources.json','resumed.json')
+       'prompt.json','verified-results.json','latest.html','sources.json','resumed.json','association.json','candidates.json')
 MARK='clear.json'
 
 def inspect(r,totals=None):
@@ -22,7 +22,7 @@ def inspect(r,totals=None):
                 archive_bytes=sum(usage.get(name,0) for name in STATE),
                 backup_bytes=usage.get('undo-clear',0),backup=info.get('previous'),
                 can_undo=info.get('baseline')==head and not any((home/k).exists() for k in
-                    ('links','current','prompt.json','calls.json','launches.json','actions.json')))
+                    ('links','current','prompt.json','calls.json','launches.json','actions.json','association.json','candidates.json')))
 
 def baseline(r,stage,head):
     # Copy only the current tree and reachable blobs. Never read the working directory.

@@ -1,0 +1,581 @@
+// Native home and menu bar. The same CLI owns project selection and all record changes.
+import AppKit
+
+let files = FileManager.default
+let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory(), isDirectory: true)
+let shared = home.appendingPathComponent(".local/share", isDirectory: true)
+let resources = Bundle.main.resourceURL!.appendingPathComponent("TrailHistory", isDirectory: true)
+let python = resources.appendingPathComponent("python/bin/python3.13")
+let appVersion = Bundle.main.infoDictionary?["TrailHistoryVersion"] as? String ?? ""
+let checking = CommandLine.arguments.dropFirst().first == "--check-ui"
+let accent = NSColor(srgbRed:0.16,green:0.32,blue:0.66,alpha:1)
+let ink = NSColor(name:nil) { style in
+    style.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ?
+        NSColor(srgbRed:0.94,green:0.96,blue:1,alpha:1) : NSColor(srgbRed:0.09,green:0.15,blue:0.26,alpha:1)
+}
+let secondary = NSColor(name:nil) { style in
+    style.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ?
+        NSColor(srgbRed:0.69,green:0.75,blue:0.84,alpha:1) : NSColor(srgbRed:0.31,green:0.38,blue:0.50,alpha:1)
+}
+final class Surface: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua
+        (dark ? NSColor(srgbRed:0.085,green:0.113,blue:0.17,alpha:1) :
+                NSColor(srgbRed:0.94,green:0.96,blue:0.985,alpha:1)).setFill()
+        dirtyRect.fill()
+    }
+}
+final class Banner: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        let base = NSColor(srgbRed:0.096,green:0.13,blue:0.25,alpha:1)
+        let edge = NSColor(srgbRed:0.155,green:0.24,blue:0.425,alpha:1)
+        NSGradient(starting:base,ending:edge)!.draw(in:bounds,angle:4)
+        let origin = floor(bounds.width*0.54)
+        let block: CGFloat = 6
+        for (dx,y,w,h) in [(-9,0,4,3),(-6,3,2,1),(-4,4,5,1),(1,3,1,1),(2,2,6,1),(8,3,1,1),(9,4,1,6),(8,10,1,1),(3,11,5,1),(2,12,1,1),(1,13,1,6)] {
+            NSColor.white.withAlphaComponent(0.065).setFill()
+            NSRect(x:origin+CGFloat(dx)*block,y:CGFloat(y)*block,width:CGFloat(w)*block,height:CGFloat(h)*block).fill()
+        }
+        NSColor.systemMint.withAlphaComponent(0.2).setFill()
+        NSRect(x:origin+7*block,y:9*block,width:3*block,height:3*block).fill()
+    }
+}
+let tint = NSColor(name: nil) { appearance in
+    appearance.bestMatch(from:[.aqua, .darkAqua]) == .darkAqua ? .systemMint :
+        NSColor(srgbRed:0.02,green:0.45,blue:0.37,alpha:1)
+}
+let caution = NSColor(name:nil) { appearance in
+    appearance.bestMatch(from:[.aqua, .darkAqua]) == .darkAqua ? .systemOrange :
+        NSColor(srgbRed:0.65,green:0.32,blue:0.02,alpha:1)
+}
+
+// Foundation rewrites /private/tmp to /tmp. Use the same canonical paths as the recorder.
+func directPath(_ file: URL) -> Bool {
+    guard let resolved = realpath(file.path, nil) else { return false }
+    defer { free(resolved) }
+    return String(cString:resolved) == file.path
+}
+
+func smallText(_ file: URL, max: Int = 64) -> String? {
+    guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]),
+          values.isRegularFile == true, values.isSymbolicLink == false, (values.fileSize ?? max+1) <= max else { return nil }
+    return try? String(contentsOf: file, encoding: .utf8).trimmingCharacters(in:.whitespacesAndNewlines)
+}
+
+// An existing custom installation can opt in with a single store name. Never discover other folders.
+func selectedStore() -> URL? {
+    let setting = shared.appendingPathComponent("trail-history-desktop-store")
+    let name = files.fileExists(atPath: setting.path) ? smallText(setting) : "trail-history"
+    guard let name, name.range(of: "^[a-z][a-z0-9_-]{0,62}$", options: .regularExpression) != nil else { return nil }
+    let folder = shared.appendingPathComponent(name, isDirectory: true)
+    if files.fileExists(atPath:folder.path) && !directPath(folder) { return nil }
+    if name != "trail-history" && !files.fileExists(atPath: folder.appendingPathComponent("settings.json").path) { return nil }
+    return folder
+}
+
+struct Project: Decodable {
+    let name, root, state: String
+    let files: Int
+    let sync: Bool
+    let hooks: [String]
+    let lastChange: Double?
+    let associated: Bool?
+    var title: String { URL(fileURLWithPath: root).lastPathComponent }
+    var paused: Bool { state == "paused" }
+    var valid: Bool {
+        name.range(of: "^[a-z][a-z0-9_-]{0,31}$", options: .regularExpression) != nil && root.hasPrefix("/")
+    }
+}
+
+final class Click: NSButton {
+    var run: (() -> Void)?
+    var primary = false
+    override func draw(_ dirtyRect:NSRect) {
+        if !primary { super.draw(dirtyRect); return }
+        (isHighlighted ? accent.blended(withFraction:0.25,of:.black)! : accent).setFill()
+        NSBezierPath(roundedRect:bounds,xRadius:8,yRadius:8).fill()
+        let attributes:[NSAttributedString.Key:Any] = [.font:font!, .foregroundColor:NSColor.white]
+        let text = NSAttributedString(string:title,attributes:attributes)
+        let size = text.size()
+        let x = floor((bounds.width-size.width-21)/2)
+        if let icon = image?.copy() as? NSImage {
+            icon.isTemplate = true
+            let target = NSRect(x:x,y:floor((bounds.height-15)/2),width:15,height:15)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current?.cgContext.beginTransparencyLayer(auxiliaryInfo:nil)
+            icon.draw(in:target,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+            NSColor.white.setFill()
+            target.fill(using:.sourceAtop)
+            NSGraphicsContext.current?.cgContext.endTransparencyLayer()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        text.draw(at:NSPoint(x:x+21,y:floor((bounds.height-size.height)/2)))
+    }
+    override var intrinsicContentSize: NSSize {
+        guard primary,let font else { return super.intrinsicContentSize }
+        let text = (title as NSString).size(withAttributes:[.font:font])
+        return NSSize(width:ceil(text.width)+51,height:34)
+    }
+    init(_ title: String, symbol: String? = nil, primary: Bool = false, _ handler: @escaping () -> Void) {
+        super.init(frame: .zero)
+        self.title = title
+        self.target = self
+        self.action = #selector(performAction)
+        self.run = handler
+        bezelStyle = .rounded
+        controlSize = .large
+        font = .systemFont(ofSize: 13, weight: primary ? .semibold : .regular)
+        if let symbol {
+            image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+            imagePosition = .imageLeading
+            imageHugsTitle = true
+        }
+        if primary {
+            self.primary = true
+            isBordered = false
+            focusRingType = .exterior
+            invalidateIntrinsicContentSize()
+        }
+        setContentHuggingPriority(.required, for: .horizontal)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    @objc func performAction() { run?() }
+}
+
+func label(_ text: String, _ size: CGFloat = 13, _ weight: NSFont.Weight = .regular,
+           _ color: NSColor = .labelColor) -> NSTextField {
+    let field = NSTextField(labelWithString: text)
+    field.font = .systemFont(ofSize: size, weight: weight)
+    field.textColor = color
+    field.lineBreakMode = .byTruncatingMiddle
+    field.maximumNumberOfLines = 1
+    field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    return field
+}
+func stack(_ views: [NSView], vertical: Bool = false, spacing: CGFloat = 10) -> NSStackView {
+    let view = NSStackView(views: views)
+    view.orientation = vertical ? .vertical : .horizontal
+    view.alignment = vertical ? .leading : .centerY
+    view.spacing = spacing
+    view.detachesHiddenViews = false
+    return view
+}
+func spacer() -> NSView {
+    let v = NSView()
+    v.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    return v
+}
+
+final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+    let store = selectedStore()
+    var language = "zh"
+    var window: NSWindow!
+    var status: NSStatusItem!
+    var projects = [Project]()
+    var panel: Process?
+    var busy = false
+    var issue = false
+    var installed = false
+    var refreshTime = Date.distantPast
+    var pendingRefresh = false
+    var pendingChanges = [Project]()
+    var scroll: NSScrollView?
+    func t(_ zh: String, _ en: String, _ traditional: String) -> String {
+        language == "en" ? en : language == "zh-Hant" ? traditional : zh
+    }
+    var openTitle: String { t("打开 TrailHistory","Open TrailHistory","打開 TrailHistory") }
+    var manageTitle: String { t("管理项目…","Manage projects…","管理專案…") }
+    var timelineTitle: String { t("打开时间线","Open timeline","打開時間軸") }
+    var quitTitle: String { t("退出界面，保留后台留档","Quit interface, keep recording","結束介面，保留背景留檔") }
+    func state(_ project: Project) -> String {
+        switch project.state {
+        case "running": return t("留档中","Recording","留檔中")
+        case "offline": return t("后台未响应","Recorder offline","背景未回應")
+        case "paused": return t("已暂停","Paused","已暫停")
+        case "archived": return t("已归档","Archived","已封存")
+        default: return t("需要检查","Check status","需要檢查")
+        }
+    }
+    func toggleTitle(_ project: Project) -> String {
+        project.paused ? t("继续留档","Resume","繼續留檔") : t("暂停留档","Pause","暫停留檔")
+    }
+    func applicationDidFinishLaunching(_ note: Notification) {
+        language = smallText(shared.appendingPathComponent("trail-history-language")) ?? "zh"
+        let style: NSWindow.StyleMask = [.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView]
+        window = NSWindow(contentRect: NSRect(x:0,y:0,width:748,height:482),styleMask:style,backing:.buffered,defer:false)
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.title = "TrailHistory"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.minSize = NSSize(width: 630,height: 378)
+        if checking && CommandLine.arguments.contains("--compact") { window.setContentSize(window.minSize) }
+        window.backgroundColor = NSColor(srgbRed:0.10,green:0.14,blue:0.27,alpha:1)
+        if checking,let preview = ProcessInfo.processInfo.environment["TRAIL_THEME"] {
+            NSApp.appearance = NSAppearance(named:preview=="light" ? .aqua : .darkAqua)
+        }
+        window.center()
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let icon = NSImage(contentsOf:resources.deletingLastPathComponent().appendingPathComponent("Route.png")) {
+            icon.size = NSSize(width:19,height:19)
+            icon.accessibilityDescription = "TrailHistory"
+            icon.isTemplate = true
+            status.button?.image = icon
+        } else { status.button?.title = "TH" }
+        status.button?.toolTip = "TrailHistory"
+        let menu = NSMenu()
+        menu.delegate = self
+        status.menu = menu
+        buildMenus()
+        refresh()
+        if !checking { show() }
+    }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if window != nil && !checking && window.isVisible && !busy && Date().timeIntervalSince(refreshTime)>2 { refresh() }
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if window != nil { show() }
+        return true
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let child = panel, child.isRunning {
+            NSRunningApplication(processIdentifier:child.processIdentifier)?.activate(options:[.activateIgnoringOtherApps])
+            alert(t("请先关闭项目管理窗口，避免中断当前操作。","Close the manager first so its current operation can finish.","請先關閉專案管理視窗，避免中斷操作。"))
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+    func alert(_ message: String) {
+        NSApp.activate(ignoringOtherApps:true)
+        let a = NSAlert()
+        a.messageText = "TrailHistory"
+        a.informativeText = message
+        a.runModal()
+    }
+    @objc func show() {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps:true)
+        if !busy && Date().timeIntervalSince(refreshTime)>2 { refresh() }
+    }
+    @objc func manage() { openManager("default") }
+    @objc func quit() { NSApp.terminate(nil) }
+    @objc func reload() { refresh() }
+    @objc func openFromMenu(_ item: NSMenuItem) {
+        if let project = item.representedObject as? Project { openTimeline(project) }
+    }
+    @objc func toggleFromMenu(_ item: NSMenuItem) {
+        if let project = item.representedObject as? Project { toggle(project) }
+    }
+    func item(_ name: String, _ action: Selector?, key: String = "", project: Project? = nil) -> NSMenuItem {
+        let result = NSMenuItem(title:name,action:action,keyEquivalent:key)
+        result.target = self
+        result.representedObject = project
+        return result
+    }
+    func buildMenus() {
+        let main = NSMenu()
+        let app = NSMenu()
+        let top = NSMenuItem()
+        main.addItem(top)
+        top.submenu = app
+        app.addItem(withTitle:t("关于 TrailHistory","About TrailHistory","關於 TrailHistory"),
+                    action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
+        app.addItem(.separator())
+        app.addItem(item(openTitle,#selector(show),key:"1"))
+        app.addItem(item(manageTitle,#selector(manage),key:","))
+        app.addItem(item(t("刷新","Refresh","重新整理"),#selector(reload),key:"r"))
+        app.addItem(.separator())
+        app.addItem(withTitle:t("隐藏 TrailHistory","Hide TrailHistory","隱藏 TrailHistory"),
+                    action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
+        app.addItem(item(quitTitle,#selector(quit),key:"q"))
+        let windows = NSMenu(title:t("窗口","Window","視窗"))
+        main.addItem(withTitle:windows.title,action:nil,keyEquivalent:"").submenu = windows
+        windows.addItem(withTitle:t("关闭窗口","Close Window","關閉視窗"),
+                        action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
+        windows.addItem(withTitle:t("最小化","Minimize","最小化"),
+                        action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
+        NSApp.windowsMenu = windows
+        NSApp.mainMenu = main
+        populate(status.menu!)
+    }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        populate(menu)
+        // Refresh cached state on demand only. Never poll a project or client log from the UI.
+        if !checking && !busy && Date().timeIntervalSince(refreshTime)>5 { refresh() }
+    }
+    func populate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        menu.addItem(item(openTitle,#selector(show)))
+        menu.addItem(.separator())
+        for project in projects where project.state != "archived" {
+            let parent = item(project.title+"   ·   "+state(project),nil)
+            let actions = NSMenu()
+            actions.addItem(item(timelineTitle,#selector(openFromMenu(_:)),project:project))
+            actions.addItem(item(toggleTitle(project),#selector(toggleFromMenu(_:)),project:project))
+            parent.submenu = actions
+            menu.addItem(parent)
+        }
+        if !projects.isEmpty { menu.addItem(.separator()) }
+        if store != nil { menu.addItem(item(manageTitle,#selector(manage))) }
+        menu.addItem(item(quitTitle,#selector(quit)))
+    }
+    func openManager(_ name: String) {
+        guard let store else { return }
+        if let child = panel, child.isRunning {
+            NSRunningApplication(processIdentifier:child.processIdentifier)?.activate(options:[.activateIgnoringOtherApps])
+            return
+        }
+        let child = Process()
+        child.executableURL = python
+        child.currentDirectoryURL = resources
+        child.arguments = ["-IB",resources.appendingPathComponent("launcher.py").path,"--mac-panel",store.lastPathComponent,name]
+        child.standardError = FileHandle.nullDevice
+        child.standardOutput = FileHandle.nullDevice
+        child.terminationHandler = { [weak self] task in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.panel = nil
+                if task.terminationStatus != 0 {
+                    self.alert(self.t("管理窗口打开失败。请检查应用包和本地安装。","Cannot open manager. Check the app bundle and local installation.","管理視窗開啟失敗。請檢查應用程式和本機安裝。"))
+                }
+                self.refresh()
+                self.show()
+            }
+        }
+        do { try child.run(); panel = child }
+        catch { alert(t("无法启动管理窗口。","Unable to start manager.","無法啟動管理視窗。")) }
+    }
+    func openTimeline(_ project: Project) {
+        guard let store, project.valid else { return }
+        let folder = project.name == "default" ? store : store.appendingPathComponent("projects/"+project.name)
+        let page = folder.appendingPathComponent("latest.html")
+        guard directPath(page),
+              (try? page.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true else {
+            alert(t("时间线尚未生成，请稍后再试。","The timeline is not ready yet.","時間軸尚未產生，請稍後再試。"))
+            return
+        }
+        var url = URLComponents(url:page,resolvingAgainstBaseURL:false)!
+        if language != "zh" { url.fragment = "lang="+language }
+        if let target = url.url { NSWorkspace.shared.open(target) }
+    }
+    func toggle(_ project: Project) {
+        guard project.valid, project.state != "archived" else { return }
+        if busy {
+            // A menu opening can already be refreshing status. Keep the explicit user action.
+            if !pendingChanges.contains(where:{ $0.name == project.name }) { pendingChanges.append(project) }
+            return
+        }
+        busy = true
+        // Explicit pause/resume is idempotent, even if the displayed status just changed.
+        invoke(["--project",project.name,project.paused ? "resume" : "pause"]) { [weak self] result in
+            guard let self else { return }
+            self.busy = false
+            if result == nil { self.alert(self.t("操作失败，请检查后台状态。","Check the recorder status and try again.","操作失敗，請檢查背景狀態。")) }
+            self.refresh()
+        }
+    }
+    func invoke(_ args: [String], _ completion: @escaping (Data?) -> Void) {
+        guard let store else { completion(nil); return }
+        let command = store.appendingPathComponent("recorder.py")
+        guard directPath(command) else { if checking { print("CLI path changed") }; completion(nil);return }
+        DispatchQueue.global(qos:.userInitiated).async {
+            let proc = Process()
+            let pipe = Pipe()
+            proc.executableURL = python
+            proc.currentDirectoryURL = store
+            proc.arguments = ["-IB",command.path] + args
+            proc.standardOutput = pipe
+            proc.standardError = checking ? FileHandle.standardError : FileHandle.nullDevice
+            do {
+                try proc.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                if checking { print("CLI status",proc.terminationStatus,"read",data.count) }
+                let output = proc.terminationStatus == 0 ? data : nil
+                DispatchQueue.main.async { completion(output) }
+            } catch { if checking { print("Could not launch CLI",error.localizedDescription) };DispatchQueue.main.async { completion(nil) } }
+        }
+    }
+    func refresh() {
+        if busy { pendingRefresh = true; return }
+        let newLanguage = smallText(shared.appendingPathComponent("trail-history-language")) ?? "zh"
+        if newLanguage != language { language = newLanguage; buildMenus() }
+        guard let store else { issue = true; display(); return }
+        installed = files.fileExists(atPath:store.appendingPathComponent("settings.json").path)
+            && !files.fileExists(atPath:store.appendingPathComponent("uninstalled").path)
+        if !installed { pendingChanges.removeAll(); projects = []; issue = false; display(); return }
+        busy = true
+        invoke(["projects","list","--json"]) { [weak self] data in
+            guard let self else { return }
+            self.busy = false
+            if let data, let rows = try? JSONDecoder().decode([Project].self, from:data),
+               !rows.isEmpty, rows.allSatisfy({ $0.valid }) {
+                self.projects = rows
+                self.issue = false
+            } else { self.issue = true; self.projects = [] }
+            self.display()
+            while !self.pendingChanges.isEmpty {
+                let requested = self.pendingChanges.removeFirst()
+                if let current = self.projects.first(where:{ $0.name == requested.name && $0.root == requested.root }),
+                   current.state != "archived", current.paused == requested.paused {
+                    self.toggle(current)
+                    return
+                }
+            }
+            if self.pendingRefresh { self.pendingRefresh = false; self.refresh() }
+        }
+    }
+    func card(_ project: Project) -> NSView {
+        let card = NSBox()
+        card.boxType = .custom
+        card.fillColor = NSColor(name:nil) { style in
+            style.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ?
+                NSColor(srgbRed:0.135,green:0.17,blue:0.25,alpha:1) : .white
+        }
+        card.borderColor = .separatorColor
+        card.cornerRadius = 14
+        card.borderWidth = 1
+        card.contentViewMargins = .zero
+        let name = label(project.title,18,.semibold,ink)
+        name.toolTip = project.root
+        let stateColor: NSColor = project.state == "running" ? tint :
+            (project.paused || project.state == "archived" ? secondary : caution)
+        let health = label("●  " + state(project), 12, .medium, stateColor)
+        health.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let storage = project.sync ? t("私有同步","Private sync","私有同步") : t("仅本机","Local only","僅本機")
+        let storageLabel = label(storage,12,.medium,secondary)
+        storageLabel.setContentCompressionResistancePriority(.required, for:.horizontal)
+        let symbol = project.sync ? "lock.icloud" : "internaldrive"
+        let mode = NSImageView(image:NSImage(systemSymbolName:symbol,accessibilityDescription:storage) ?? NSImage())
+        mode.contentTintColor = secondary
+        let headline = stack([name,health,spacer(),stack([mode,storageLabel],spacing:5)])
+        let count = "\(project.files) " + t("个文件",project.files == 1 ? "file" : "files","個檔案")
+        let extra = project.associated == true ? "    ·    " + t("已关联对话","Conversation linked","已關聯對話") : ""
+        var detail = count
+        if let stamp = project.lastChange {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "MM-dd HH:mm"
+            detail += "    ·    " + t("最近留档 ","Last snapshot ","最近留檔 ") + formatter.string(from:Date(timeIntervalSince1970:stamp))
+        }
+        let summary = label(detail+extra,13,.regular,secondary)
+        summary.toolTip = detail+extra
+        let actions = stack([Click(timelineTitle,symbol:"clock.arrow.circlepath",primary:true) { [weak self] in self?.openTimeline(project) }],spacing:8)
+        if project.state != "archived" {
+            actions.addArrangedSubview(Click(toggleTitle(project),symbol:project.paused ? "play" : "pause") { [weak self] in self?.toggle(project) })
+        }
+        actions.addArrangedSubview(spacer())
+        actions.addArrangedSubview(Click(t("项目设置…","Settings…","專案設定…"),symbol:"slider.horizontal.3") { [weak self] in self?.openManager(project.name) })
+        let box = stack([headline,summary,actions],vertical:true,spacing:7)
+        box.setCustomSpacing(12,after:summary)
+        box.translatesAutoresizingMaskIntoConstraints = false
+        let inside = card.contentView!
+        inside.addSubview(box)
+        NSLayoutConstraint.activate([box.leadingAnchor.constraint(equalTo:inside.leadingAnchor,constant:20),
+            box.trailingAnchor.constraint(equalTo:inside.trailingAnchor,constant:-20),
+            box.topAnchor.constraint(equalTo:inside.topAnchor,constant:16),
+            box.bottomAnchor.constraint(equalTo:inside.bottomAnchor,constant:-14),
+            headline.widthAnchor.constraint(equalTo:box.widthAnchor), actions.widthAnchor.constraint(equalTo:box.widthAnchor),
+            summary.widthAnchor.constraint(lessThanOrEqualTo:box.widthAnchor)])
+        return card
+    }
+    func display() {
+        refreshTime = Date()
+        let content = Surface()
+        let band = Banner()
+        band.appearance = NSAppearance(named:.darkAqua)
+        band.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(band)
+        NSLayoutConstraint.activate([band.topAnchor.constraint(equalTo:content.topAnchor),
+            band.widthAnchor.constraint(equalTo:content.widthAnchor),band.leadingAnchor.constraint(equalTo:content.leadingAnchor),
+            band.heightAnchor.constraint(equalToConstant:116)])
+        let logo = resources.deletingLastPathComponent().appendingPathComponent("TrailHistory.icns")
+        let icon = NSImageView(image:NSImage(contentsOf:logo) ?? NSApp.applicationIconImage)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.widthAnchor.constraint(equalToConstant:58).isActive = true
+        icon.heightAnchor.constraint(equalToConstant:58).isActive = true
+        let title = label("TrailHistory",24,.bold,.white)
+        let total = projects.filter { $0.state == "running" }.count
+        let running = "\(total) / \(projects.count) " + t("正在运行","running","正在執行")
+        let info = t("项目留档","Project history","專案留檔") + "    ·    " + (projects.isEmpty ? "v"+appVersion : running)
+        let header = stack([icon,stack([title,label(info,13,.regular,NSColor.white.withAlphaComponent(0.79))],vertical:true,spacing:3),spacer(),
+            Click(t("刷新","Refresh","重新整理"),symbol:"arrow.clockwise") { [weak self] in self?.refresh() },
+            Click(manageTitle,symbol:"gearshape") { [weak self] in self?.manage() }])
+        header.appearance = NSAppearance(named:.darkAqua)
+        let footer = stack([label(t("关闭窗口后，仍可从菜单栏打开。","Close the window and reopen it from the menu bar.","關閉視窗後，仍可從選單列打開。"),12,.regular,secondary),
+                            spacer(),label("v"+appVersion,12,.regular,secondary)])
+        let y = scroll?.contentView.bounds.origin.y ?? 0
+        let list = NSScrollView()
+        scroll = list
+        list.drawsBackground = false
+        list.hasVerticalScroller = true
+        list.autohidesScrollers = true
+        list.scrollerStyle = .overlay
+        let rows = stack(projects.map(card),vertical:true,spacing:12)
+        if projects.isEmpty {
+            let heading = issue ? t("未能读取项目状态","Cannot read local status","無法讀取專案狀態") :
+                t("从一个项目开始","Start with one project","從一個專案開始")
+            let text = issue ? t("请检查本机安装。原有留档未更改。","Check your installation. Existing archives are unchanged.","請檢查本機安裝。原有留檔未變更。") :
+                t("选择要记录的源码范围。默认保存在本机。","Choose the source files to record. Storage is local by default.","選擇要記錄的原始碼範圍。預設保留在本機。")
+            let start = stack([label(heading,20,.semibold),label(text,14,.regular,.secondaryLabelColor)],vertical:true,spacing:14)
+            if store != nil {
+                start.addArrangedSubview(Click(t("设置或恢复项目…","Set up or restore…","設定或還原專案…"),symbol:"folder.badge.plus",primary:true) { [weak self] in self?.manage() })
+            }
+            start.edgeInsets = NSEdgeInsets(top:50,left:8,bottom:8,right:8)
+            rows.addArrangedSubview(start)
+        }
+        let document = FlippedView()
+        list.documentView = document
+        for child in [header,list,footer] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(child)
+            child.leadingAnchor.constraint(equalTo:content.leadingAnchor,constant:24).isActive = true
+            child.trailingAnchor.constraint(equalTo:content.trailingAnchor,constant:-24).isActive = true
+        }
+        document.translatesAutoresizingMaskIntoConstraints = false
+        rows.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(rows)
+        rows.arrangedSubviews.forEach { $0.widthAnchor.constraint(equalTo:rows.widthAnchor).isActive = true }
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo:content.topAnchor,constant:38),
+            list.topAnchor.constraint(equalTo:band.bottomAnchor,constant:18),
+            list.bottomAnchor.constraint(equalTo:footer.topAnchor,constant:-12),
+            footer.bottomAnchor.constraint(equalTo:content.bottomAnchor,constant:-17),
+            document.topAnchor.constraint(equalTo:list.contentView.topAnchor),
+            document.leadingAnchor.constraint(equalTo:list.contentView.leadingAnchor),
+            document.widthAnchor.constraint(equalTo:list.contentView.widthAnchor),
+            rows.topAnchor.constraint(equalTo:document.topAnchor,constant:1),
+            rows.bottomAnchor.constraint(equalTo:document.bottomAnchor,constant:-1),
+            rows.leadingAnchor.constraint(equalTo:document.leadingAnchor,constant:1),
+            rows.trailingAnchor.constraint(equalTo:document.trailingAnchor,constant:-1)])
+        window.contentView = content
+        content.layoutSubtreeIfNeeded()
+        list.contentView.scroll(to:NSPoint(x:0,y:max(0,min(y,document.bounds.height-list.contentView.bounds.height))))
+        status.button?.toolTip = "TrailHistory  ·  "+info
+        if checking {
+            populate(status.menu!)
+            let actions = status.menu!.items.filter { $0.submenu != nil }
+            let sizesOK = rows.arrangedSubviews.allSatisfy { $0.bounds.width > 440 && $0.bounds.height >= 80 }
+            let enabled = status.button?.image != nil && status.menu?.delegate != nil && !issue && sizesOK
+                && actions.count == projects.filter({ $0.state != "archived" }).count
+                && actions.allSatisfy({ $0.submenu?.items.count == 2 })
+            print("Native window",Int(content.bounds.width),"x",Int(content.bounds.height),
+                  "projects", projects.count, "submenus", actions.count, "layout",sizesOK, "ok", enabled)
+            if let filename = ProcessInfo.processInfo.environment["TRAIL_UI_PREVIEW"],
+               let rep = content.bitmapImageRepForCachingDisplay(in:content.bounds) {
+                content.cacheDisplay(in:content.bounds,to:rep)
+                try? rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:filename),options:.withoutOverwriting)
+            }
+            exit(enabled ? 0 : 1)
+        }
+    }
+}
+final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+let app = NSApplication.shared
+let manager = Trail()
+app.setActivationPolicy(checking ? .accessory : .regular)
+app.delegate = manager
+app.run()

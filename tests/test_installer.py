@@ -28,6 +28,25 @@ class Installer(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'fault'):a.main()
         self.assertEqual(self.old,self.hook.read_bytes())
         self.assertFalse(a.binary.is_symlink() or a.plist.exists() or a.base.exists())
+    def test_linux_menu_rollback_and_foreign_entry(self):
+        from contextlib import ExitStack
+        from types import SimpleNamespace
+        startup=recorder.extension('startup')
+        base=self.root/'.local/share/trail-history'
+        base.mkdir(parents=True)
+        python=base.with_name('trail-history-tools')/'python/bin/python3'
+        r=SimpleNamespace(BASE=base,CFG={'python':str(python)},host=recorder.host,read=recorder.read,extension=recorder.extension)
+        with patch.object(sys,'platform','linux'),patch.dict(os.environ,XDG_DATA_HOME=str(self.root/'xdg')):
+            entry,_=startup.entry(self.root,python,base,desktop=True)
+            with ExitStack() as tx:
+                startup.shortcut(r,self.root,tx)
+                self.assertIn('launcher.py',entry.read_text())
+                self.assertTrue((base/'TrailHistory.png').exists())
+            self.assertFalse(entry.exists() or (base/'TrailHistory.png').exists() or (base/'desktop-entry.json').exists())
+            entry.write_text('unrelated')
+            with ExitStack() as tx:
+                for remove in (False,True):startup.shortcut(r,self.root,tx,remove=remove)
+            self.assertEqual(entry.read_text(),'unrelated')
     def test_upgrade_failure_and_space(self):
         a=self.app
         exe=self.root/'path with space'

@@ -36,6 +36,16 @@ def test(src,root):
             yield child
             yield from walk(child)
     def drive(window):
+        def accessible(parent):
+            for control in walk(parent):
+                if isinstance(control,(ttk.Button,ttk.Checkbutton,tk.Listbox)):
+                    assert control.winfo_ismapped(),str(control)
+                    if isinstance(control,tk.Listbox):
+                        assert control.winfo_height()>=36,control.winfo_height()
+                    else:
+                        assert control.winfo_height()>=control.winfo_reqheight()-2,control.cget('text')
+                        assert control.winfo_width()>=control.winfo_reqwidth()-4,control.cget('text')
+        window.geometry('756x560')
         window.update_idletasks()
         switch=next(child for child in walk(window) if isinstance(child,ttk.Combobox))
         for lang,title in [('English','Install and open timeline'),('繁體中文','安裝並開啟時間軸'),('简体中文','安装并打开时间线')]:
@@ -43,12 +53,27 @@ def test(src,root):
             switch.event_generate('<<ComboboxSelected>>')
             window.update()
             assert any(isinstance(w,ttk.Button) and w.cget('text')==title for w in walk(window))
+            accessible(window)
         for item in walk(window):
             if isinstance(item,ttk.Button) and item.cget('text')=='安装并打开时间线':
                 start=item
             if isinstance(item,ttk.Button) and '选择项目文件夹' in item.cget('text'):item.invoke()
         start.invoke()
         assert menu==[(app.STORE/'latest.html').as_uri()],menu
+        if not app.MAC:
+            startup=load('startup',src)
+            shortcut,menu_data=startup.entry(app.HOME,app.config()['python'],app.STORE,desktop=True)
+            if app.WIN:
+                shortcut=shortcut.with_suffix('.lnk')
+                menu_data=shortcut.read_bytes()
+                assert menu_data.startswith(b'L\0\0\0') and 'launcher.py'.encode('utf-16-le') in menu_data
+                assert (app.STORE/'TrailHistory.ico').read_bytes().startswith(b'\0\0\1\0')
+            else:
+                assert shortcut.read_bytes()==menu_data and b'launcher.py' in menu_data
+                assert ('Icon='+str(app.STORE/'TrailHistory.png')).encode() in menu_data
+                assert (app.STORE/'TrailHistory.png').read_bytes().startswith(b'\x89PNG')
+            assert b'login.py' not in menu_data and (app.STORE/'launcher.py').is_file()
+            assert window.trail_icons[0].width()==32
         # A new login does not inherit the installer's temporary MinGit PATH.
         if os.name=='nt':os.environ['PATH']=os.environ['SYSTEMROOT']+'\\System32'
         (project/'src/demo.py').write_bytes(b'n=2\r\n')
@@ -57,6 +82,15 @@ def test(src,root):
         dest.mkdir()
         filedialog.askdirectory=lambda **kwargs:str(dest)
         messagebox.showinfo=lambda *args:None
+        def section(index):
+            notebook=next(w for w in walk(window) if isinstance(w,ttk.Notebook))
+            notebook.select(index)
+            window.update()
+            assert notebook.index('current')==index
+            accessible(notebook.nametowidget(notebook.select()))
+        for index in (0,1,2):section(index)
+        window.geometry('878x650')
+        section(1)
         for item in walk(window):
             if isinstance(item,ttk.Button) and item.cget('text')=='导出独立报告':item.invoke()
         report=next(dest.glob('*-source'))
@@ -82,6 +116,7 @@ def test(src,root):
         assert (root/'TrailHistory-step-0/src/demo.py').read_bytes()==b'n=1\n'
         assert (root/'TrailHistory-restored/src/demo.py').read_bytes()==b'n=2\r\n'
         messagebox.showinfo=lambda *args:None
+        section(2)
         press('管理本地记录…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
         before=json.loads((app.STORE/'last.json').read_bytes())['head']
@@ -134,6 +169,10 @@ def test(src,root):
         table=next(w for w in walk(window) if isinstance(w,ttk.Treeview))
         assert set(table.get_children())=={'second','default'}
         assert table.selection()==('second',)
+        press('Cross-folder links…')
+        panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        assert not (other_home/'association.json').exists()
+        panel.destroy()
         press('Session sources…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
         probe=next(w for w in walk(panel) if isinstance(w,ttk.Button) and w.cget('text')=='Check this round')
@@ -159,6 +198,7 @@ def test(src,root):
         press('Match workflow runs')
         assert not (other_home/'actions.json').exists()
         panel.destroy()
+        section(2)
         press('Archive project')
         assert not (other_home/'paused').exists()
         messagebox.askyesno=lambda *a,**kw:True
@@ -173,6 +213,7 @@ def test(src,root):
         press('Open timeline')
         assert menu[-1]==(app.STORE/'projects/second/latest.html').as_uri()+'#lang=en'
         assert app.languages.read(app.HOME/'.local/share/trail-history-language')=='en'
+        section(2)
         press('Manage local history…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
         assert next(w for w in walk(panel) if isinstance(w,ttk.Combobox)).get()=='second'
@@ -222,9 +263,12 @@ def test(src,root):
         saved={p:p.read_bytes() for p in [hook,app.STORE/'settings.json',app.STORE/'projects.json',
                                           app.STORE/'last.json',other_home/'last.json']}
         assert (app.STORE/'paused').is_file()
+        section(2)
         press('卸载并保留历史')
+        if not app.MAC:assert not shortcut.exists()
         assert (app.STORE/'uninstalled').is_file() and not hook.exists()
         press('恢复原有安装')
+        if not app.MAC:assert shortcut.is_file() and (app.WIN or shortcut.read_bytes()==menu_data)
         assert not (app.STORE/'uninstalled').exists() and (app.STORE/'paused').is_file()
         assert not (other_home/'paused').exists()
         for path,data in saved.items():assert path.read_bytes()==data,path.name
@@ -235,7 +279,7 @@ def test(src,root):
     tk.Tk.mainloop=drive
     app.webbrowser.open=lambda url:menu.append(url)
     filedialog.askdirectory=lambda **kwargs:str(project)
-    messagebox.askyesno=lambda *args:True
+    messagebox.askyesno=lambda *args,**kw:True
     def failure(*args,**kwargs):raise AssertionError(ascii(args))
     messagebox.showerror=failure
     if os.name=='nt':
@@ -280,7 +324,7 @@ if __name__=='__main__':
             home.mkdir()
             src=Path(sys.argv[1]).resolve()
             env=dict(os.environ,HOME=str(home),USERPROFILE=str(home),APPDATA=str(home/'AppData/Roaming'),
-                     XDG_CONFIG_HOME=str(home/'.config'),TEMP=str(root),TMP=str(root),TMPDIR=str(root),
-                     TEST_UPDATE=str(src.parents[1]/'TrailHistory-update.zip'))
+                     XDG_CONFIG_HOME=str(home/'.config'),XDG_DATA_HOME=str(home/'.local/share'),TEMP=str(root),TMP=str(root),TMPDIR=str(root),
+                     TEST_UPDATE=str(next(p/'TrailHistory-update.zip' for p in src.parents if (p/'TrailHistory-update.zip').is_file())))
             exe=src/('python/python.exe' if os.name=='nt' else 'python/bin/python3.13')
             subprocess.run([exe,'-IB',Path(__file__).resolve(),src,root],env=env,timeout=160,check=True)

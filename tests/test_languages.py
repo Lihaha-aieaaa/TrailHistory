@@ -50,3 +50,9 @@ class Languages(unittest.TestCase):
         self.assertIn('<b data-value>补录需求·验证记录</b>',text)
         self.assertNotIn('innerHTML',text)
         self.assertNotIn('localStorage',text)
+        for target in ('tasks','versions','activity','quality','evidence','steps'):
+            self.assertIn(f'href="#{target}"',text)
+            self.assertEqual(text.count(f'id="{target}"'),1)
+        self.assertIn('prefers-color-scheme:dark',text)
+        self.assertIn('class="icon"',text)
+        self.assertNotIn('src="http',text)

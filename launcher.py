@@ -119,7 +119,7 @@ def scope_panel(window,row,tr):
         listing.insert('end',tr({'directory':'目录','file':'文件'}.get(kind,'类型未确认'))+'    '+name)
     if row['include_top']:label(tr('合规顶层文件也会自动纳入'))
     if row['updated']:
-        label(tr('上次心跳')+'  '+time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(row['updated']))+
+        label(tr('上次后台响应')+'  '+time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(row['updated']))+
               '  ·  '+(row['mode'] or '—')+'  ·  '+(row['build'] or '—'))
     if row['counts']:
         for name,key in [('后台检查次数','inventories'),('源码读取次数','source_reads'),('读取字节数','source_bytes'),
@@ -175,26 +175,59 @@ def cleanup_panel(window,run,tr,selected='default'):
 def main():
     import tkinter as tk
     from tkinter import filedialog,messagebox,simpledialog,ttk
+    global STORE
+    panel=MAC and sys.argv[1:2]==['--mac-panel']
+    if panel:
+        name=sys.argv[2]
+        if not name or name.startswith('.') or Path(name).name!=name:raise ValueError('Unexpected local store')
+        STORE=HOME/'.local/share'/name
+        if STORE.resolve()!=STORE:raise ValueError('Linked local store')
+    elif SRC.parent==HOME/'.local/share' and (SRC/'settings.json').is_file():STORE=SRC
+    custom=STORE!=HOME/'.local/share/trail-history'
+    if custom and not (STORE/'settings.json').is_file():raise ValueError('No existing archive')
     window=tk.Tk()
+    dashboard.theme(window,local_module('artwork'))
+    if not MAC:window.iconphoto(True,*window.trail_icons)
+    if panel:
+        # The native main window owns the Dock icon. This child only hosts the manager.
+        import ctypes
+        objc=ctypes.CDLL('/usr/lib/libobjc.A.dylib')
+        ptr=ctypes.c_void_p
+        for entry in (objc.objc_getClass,objc.sel_registerName):
+            entry.argtypes=[ctypes.c_char_p];entry.restype=ptr
+        send=ctypes.CFUNCTYPE(ptr,ptr,ptr)(('objc_msgSend',objc))
+        app=send(objc.objc_getClass(b'NSApplication'),objc.sel_registerName(b'sharedApplication'))
+        set_policy=ctypes.CFUNCTYPE(ctypes.c_bool,ptr,ptr,ctypes.c_long)(('objc_msgSend',objc))
+        set_policy(app,objc.sel_registerName(b'setActivationPolicy:'),1)
+        activate=ctypes.CFUNCTYPE(None,ptr,ptr,ctypes.c_bool)(('objc_msgSend',objc))
+        window.after_idle(lambda:activate(app,objc.sel_registerName(b'activateIgnoringOtherApps:'),True))
     window.title('TrailHistory  ·  '+VERSION)
-    window.geometry('725x760')
+    window.geometry(f'{min(878,window.winfo_screenwidth()-40)}x{min(650,window.winfo_screenheight()-90)}')
     pref=languages.preference()
     language=tk.StringVar(value=languages.NAMES[languages.read(pref)])
     def code():return next(k for k,v in languages.NAMES.items() if v==language.get())
-    switch=ttk.Combobox(window,textvariable=language,values=list(languages.NAMES.values()),width=12,state='readonly')
-    switch.pack(anchor='e',padx=20,pady=(8,0))
+    top=ttk.Frame(window,style='Paper.TFrame',padding=(18,10))
+    top.pack(fill='x')
+    ttk.Label(top,image=window.trail_icons[1],style='Paper.TLabel').pack(side='left')
+    ttk.Label(top,text='TrailHistory',style='Trail.TLabel').pack(side='left',padx=(8,12))
+    ttk.Label(top,text='v'+VERSION,style='Meta.TLabel').pack(side='left')
+    switch=ttk.Combobox(top,textvariable=language,values=list(languages.NAMES.values()),width=12,state='readonly')
+    switch.pack(side='right',padx=6)
     def tr(text):
         return languages.translate(code(),text)
     def switch_language(event):
         languages.save(pref,code())
         if (STORE/'settings.json').exists():manage()
         else:
-            for widget in frame.winfo_children():
-                if hasattr(widget,'original'):widget.configure(text=tr(widget.original))
+            def translate(parent):
+                for widget in parent.winfo_children():
+                    if hasattr(widget,'original'):widget.configure(text=tr(widget.original))
+                    if isinstance(widget,ttk.Frame):translate(widget)
+            translate(frame)
             if selected:update_count()
     switch.bind('<<ComboboxSelected>>',switch_language)
-    window.minsize(625,650)
-    frame=ttk.Frame(window,padding=(20,10))
+    window.minsize(756,560)
+    frame=ttk.Frame(window,padding=(24,12))
     frame.pack(fill='both',expand=True)
     def show(text,size=11):
         label=ttk.Label(frame,text=tr(text),wraplength=575,font=('TkDefaultFont',size),justify='left')
@@ -202,16 +235,12 @@ def main():
         label.pack(anchor='w',pady=5)
         return label
     def button(text,fn,parent=None):
-        b=ttk.Button(parent or frame,text=tr(text),command=fn)
+        b=ttk.Button(parent or frame,text=tr(text),command=fn,style='Primary.TButton' if text=='安装并打开时间线' else 'TButton')
         b.original=text
         if parent is not None:b.pack(side='left',fill='x',expand=True,pady=3,padx=2)
         else:b.pack(fill='x',pady=3)
         return b
-    current=tk.StringVar(value='default')
-    def row_box():
-        line=ttk.Frame(frame)
-        line.pack(fill='x')
-        return line
+    current=tk.StringVar(value=sys.argv[3] if panel and len(sys.argv)>3 else 'default')
     def open_page():
         name=current.get()
         home=STORE if name=='default' else STORE/'projects'/name
@@ -249,76 +278,96 @@ def main():
         messagebox.showinfo(tr('源码校验通过' if mode=='verify' else '已逐步校验并还原源码'),text)
     updater=local_module('update')
     scheduled=False
+    active_tab=[0]
     def manage(event=None):
         nonlocal scheduled
         for c in frame.winfo_children():c.destroy()
+        frame.configure(padding=0)
         cfg=config()
-        show(tr('项目留档')+'  ·  v'+cfg['version'],17)
         def run(*args):
             return call(cfg['python'],*args)
-        if (STORE/'uninstalled').exists():
+        def line(parent,pady=3):
+            box=ttk.Frame(parent,style='Paper.TFrame')
+            box.pack(fill='x',pady=pady)
+            return box
+        def note(parent,text):
+            label=ttk.Label(parent,text=text,style='Meta.TLabel',justify='left',wraplength=470)
+            label.pack(fill='x',pady=(6,8))
+            label.bind('<Configure>',lambda e:label.configure(wraplength=max(230,e.width-4)) if e.width>1 and
+                       abs(int(float(label.cget('wraplength')))-e.width)>6 else None)
+        def action(parent,text,fn,style='TButton'):
+            ctl=ttk.Button(parent,text=tr(text),command=fn,style=style)
+            ctl.pack(side='left',fill='x',expand=True,padx=3,pady=2)
+            return ctl
+        if not custom and (STORE/'uninstalled').exists():
             show('已卸载，原来的历史和配置仍保留在本机。')
             button('恢复原有安装',lambda:(run(SRC/'setup.py','restore'),manage()))
             return
         cli=STORE/'recorder.py'
-        modern=updater.version(cfg['version'])>=updater.version('0.7.0-beta.5')
-        def projects():
-            return {row['name']:row for row in json.loads(run(cli,'projects','list','--json'))}
-        managed=updater.version(cfg['version'])>=updater.version('0.8.0')
+        installed=updater.version(cfg['version'])
+        newer=updater.version(VERSION)>installed
+        def upgrade():
+            if newer:
+                title=tr('从当前安装包升级')
+                text='v'+cfg['version']+'  →  v'+VERSION+'\n\n'+tr('保留本地历史、项目选择和配置。安装测试版后，自动更新将跟随测试版渠道。' if '-' in VERSION else '保留本地历史、项目选择和配置。')
+                if not messagebox.askyesno(title,text,parent=window,default='no'):return
+                run(SRC/'update.py','--from-package')
+                messagebox.showinfo(tr('升级完成'),'TrailHistory v'+config()['version'])
+            else:messagebox.showinfo('TrailHistory',run(STORE/'update.py')[-350:])
+            manage()
+        if newer and not custom:
+            banner=ttk.Frame(frame,padding=(16,6))
+            banner.pack(fill='x')
+            ttk.Label(banner,text='v'+cfg['version']+'   →   v'+VERSION).pack(side='left',padx=10)
+            ttk.Button(banner,text=tr('从当前安装包升级'),command=upgrade,style='Primary.TButton').pack(side='right')
+        modern=installed>=updater.version('0.7.0-beta.5')
+        managed=installed>=updater.version('0.8.0')
         if modern:
-            rows=projects()
-            if current.get() not in rows:current.set('default')
-            row=rows[current.get()]
-            state={'attention':'需要检查','archived':'已归档','running':'后台运行中','offline':'暂无近期心跳','paused':'已暂停'}
-            if managed:
-                def select(name):
-                    current.set(name)
-                    manage()
-                def add():
-                    folder=filedialog.askdirectory(parent=window,mustexist=True)
-                    if not folder:return
-                    root=Path(folder).resolve()
-                    if any(root.is_relative_to(v['root']) or Path(v['root']).is_relative_to(root) for v in rows.values()):
-                        raise ValueError(tr('项目目录不能重叠。'))
-                    dashboard.add_panel(window,root,rows,choices,recommended,selection,run,cli,tr,select)
-                dashboard.overview(frame,rows,current.get(),state,tr,select)
-                line=row_box()
-                button('添加项目…',add,line)
-                button('刷新',manage,line)
-                if row['name']!='default':
-                    restore=row['state']=='archived'
-                    def archive():
-                        title=tr('恢复项目' if restore else '归档项目')
-                        message=tr('恢复原有范围和项目钩子。原本暂停的项目仍会暂停。' if restore else '停止记录此项目并移除其项目钩子。保留历史和配置。')
-                        if messagebox.askyesno(title,row['root']+'\\n\\n'+message,parent=window,default='no'):
-                            run(cli,'projects','restore' if restore else 'archive',row['name'])
-                            manage()
-                    button('恢复项目' if restore else '归档项目',archive,line)
-            else:
-                line=row_box()
-                picker=ttk.Combobox(line,state='readonly',values=list(rows),textvariable=current)
-                picker.pack(side='left',fill='x',expand=True)
-                picker.bind('<<ComboboxSelected>>',manage)
-                button('刷新',manage,line)
-                show(tr(state[row['state']])+'  ·  '+tr('文件数')+' '+str(row['files'])+'  ·  '+tr('私有同步' if row['sync'] else '仅本地'))
-            show(row['root'],10)
-            line=row_box()
-            button('范围与活动…',lambda:scope_panel(window,row,tr),line)
-            if managed and row['state']!='archived':
-                button('GitHub Actions…',lambda:dashboard.actions_panel(window,row,run,cli,tr),line)
-            if row['state']!='archived':
-                paused=row['state']=='paused'
-                def toggle():
-                    run(cli,'--project',current.get(),'resume' if paused else 'pause')
-                    manage()
-                ttk.Button(line,text=tr('继续此项目' if paused else '暂停此项目'),command=toggle).pack(side='left',fill='x',expand=True,padx=(6,0))
+            rows={row['name']:row for row in json.loads(run(cli,'projects','list','--json'))}
         else:
-            current.set('default')
-            show(cfg['root'])
-        pages=row_box()
-        button('打开时间线',open_page,pages)
-        if updater.version(cfg['version'])>=updater.version('0.9.0') and row['state']!='archived':
-            button('原始会话…',lambda:dashboard.originals_panel(window,row,run,cli,tr),pages)
+            rows={'default':dict(name='default',root=cfg['root'],state='legacy',files='—',sync=bool(cfg.get('repo')))}
+        if current.get() not in rows:current.set('default')
+        row=rows[current.get()]
+        state={'legacy':'需要更新','attention':'需要检查','archived':'已归档','running':'后台运行中','offline':'后台未响应','paused':'已暂停'}
+        def select(name):
+            current.set(name)
+            active_tab[0]=0
+            manage()
+        def add():
+            folder=filedialog.askdirectory(parent=window,mustexist=True)
+            if not folder:return
+            root=Path(folder).resolve()
+            if any(root.is_relative_to(v['root']) or Path(v['root']).is_relative_to(root) for v in rows.values()):
+                raise ValueError(tr('项目目录不能重叠。'))
+            dashboard.add_panel(window,root,rows,choices,recommended,selection,run,cli,tr,select)
+        controls,body=dashboard.overview(frame,rows,current.get(),state,tr,select)
+        for title,command in ([('添加项目…',add)] if managed else [])+[('刷新',manage)]:
+            ttk.Button(controls,text=tr(title),command=command,style='Quiet.TButton' if title=='刷新' else 'TButton').pack(fill='x',pady=3)
+        main=line(body,(15,18))
+        action(main,'打开时间线',open_page,'Primary.TButton')
+        archived=row['state']=='archived'
+        if modern and not archived:
+            paused=row['state']=='paused'
+            def toggle():
+                run(cli,'--project',current.get(),'resume' if paused else 'pause')
+                manage()
+            action(main,'继续此项目' if paused else '暂停此项目',toggle)
+        details,exports,settings=dashboard.sections(body,tr,active_tab)
+        path=Path(row['root'])
+        display='~/'+path.relative_to(HOME).as_posix() if path.is_relative_to(HOME) else str(path)
+        note(details,display if len(display)<85 else display[:27]+'…'+display[-55:])
+        if modern:
+            scope_row=line(details)
+            action(scope_row,'范围与活动…',lambda:scope_panel(window,row,tr))
+            if managed and not archived:action(scope_row,'GitHub Actions…',lambda:dashboard.actions_panel(window,row,run,cli,tr))
+        if modern and not archived:
+            note(details,tr('项目客户端')+'    '+('  ·  '.join(v.title() for v in row.get('hooks',[])) or '—')+
+                 ('    /    '+tr('已关联一个对话') if row.get('associated') else ''))
+            session=line(details)
+            if installed>=updater.version('0.9.0'):
+                action(session,'原始会话…',lambda:dashboard.originals_panel(window,row,run,cli,tr))
+            if (STORE/'associations.py').is_file():
+                action(session,'跨目录关联…',lambda:dashboard.association_panel(window,row,run,cli,tr))
         def connect():
             if not (STORE/'connections.py').exists():
                 messagebox.showinfo(tr('需要更新'),tr('请先点击「检查并安装更新」。'))
@@ -334,43 +383,47 @@ def main():
                 finally:
                     if restart:run(STORE/'recorder.py','start')
             r.extension('connections').open_panel(window,r,change,manage)
-        if current.get()=='default':button('客户端、GitHub 与 CommonTraces…',connect,pages)
+        if not custom and current.get()=='default':action(line(details),'客户端、GitHub 与 CommonTraces…',connect)
         def export():
             if not messagebox.askyesno(tr('导出独立报告'),tr('包含已留档的基线源码、补丁和事件。请先检查隐私与分享权限。')):return
             target=filedialog.askdirectory(parent=window,title=tr('选择本地导出目录'))
             if target:
                 path=run(cli,'--project',current.get(),'report','--standalone','--out',target).strip().splitlines()[-1]
                 messagebox.showinfo(tr('已导出'),str(Path(path).parent))
-        exports=row_box()
-        button('导出独立报告',export,exports)
-        button('仅校验',lambda:replay('verify'),exports)
-        button('按步骤还原…',lambda:replay('step'),exports)
-        button('从独立报告还原源码',replay,exports)
-        if (STORE/'cleanup.py').is_file() and (not modern or row['state']!='archived'):
-            button('管理本地记录…',lambda:cleanup_panel(window,run,tr,current.get()))
-        ttk.Separator(frame).pack(fill='x',pady=6)
-        show('所有项目',10)
+        note(exports,tr('报告含所选源码与补丁，请在分享前检查。还原会新建目录，不会覆盖项目。'))
+        export_row=line(exports)
+        action(export_row,'导出独立报告',export,'Primary.TButton')
+        action(export_row,'仅校验',lambda:replay('verify'))
+        replay_row=line(exports)
+        action(replay_row,'按步骤还原…',lambda:replay('step'))
+        action(replay_row,'从独立报告还原源码',replay)
+        note(settings,tr('项目')+'  ·  '+row['name'])
+        project_actions=line(settings)
+        if (STORE/'cleanup.py').is_file() and not archived:
+            action(project_actions,'管理本地记录…',lambda:cleanup_panel(window,run,tr,current.get()))
+        if managed and row['name']!='default':
+            def archive():
+                title=tr('恢复项目' if archived else '归档项目')
+                message=tr('恢复原有范围和项目钩子。原本暂停的项目仍会暂停。' if archived else '停止记录此项目并移除其项目钩子。保留历史和配置。')
+                if messagebox.askyesno(title,row['root']+'\n\n'+message,parent=window,default='no'):
+                    run(cli,'projects','restore' if archived else 'archive',row['name'])
+                    manage()
+            action(project_actions,'恢复项目' if archived else '归档项目',archive)
+        note(settings,tr('所有项目')+'  ·  TrailHistory '+cfg['version'])
+        if custom:
+            action(line(settings),'GitHub Releases',lambda:webbrowser.open('https://github.com/'+updater.REPO+'/releases'))
+            return
         if cfg['manual']:
-            service=row_box()
-            for action,label in [('start','启动后台留档'),('stop','停止后台留档')]:
-                button(label,lambda op=action:(run(STORE/'recorder.py',op),manage()),service)
-        newer=updater.version(VERSION)>updater.version(cfg['version'])
-        def upgrade():
-            if newer:
-                title=tr('从当前安装包升级')
-                text='v'+cfg['version']+'  →  v'+VERSION+'\\n\\n'+tr('保留本地历史、项目选择和配置。安装测试版后，自动更新将跟随测试版渠道。' if '-' in VERSION else '保留本地历史、项目选择和配置。')
-                if not messagebox.askyesno(title,text,parent=window,default='no'):return
-                run(SRC/'update.py','--from-package')
-                messagebox.showinfo(tr('升级完成'),'TrailHistory v'+config()['version'])
-            else:messagebox.showinfo('TrailHistory',run(STORE/'update.py')[-350:])
-            manage()
-        controls=row_box()
-        button('从当前安装包升级' if newer else '检查并安装更新',upgrade,controls)
+            service=line(settings)
+            for op,title in [('start','启动后台留档'),('stop','停止后台留档')]:
+                action(service,title,lambda op=op:(run(cli,op),manage()))
         def uninstall():
-            if messagebox.askyesno(tr('卸载'),tr('停止留档并移除程序入口和本工具的钩子？历史与配置将保留。')):
+            if messagebox.askyesno(tr('卸载'),tr('停止留档并移除程序入口和本工具的钩子？历史与配置将保留。'),parent=window,default='no'):
                 run(SRC/'setup.py','uninstall')
                 manage()
-        button('卸载并保留历史',uninstall,controls)
+        app_controls=line(settings)
+        if not newer:action(app_controls,'检查并安装更新',upgrade)
+        action(app_controls,'卸载并保留历史',uninstall,'Risk.TButton')
         if not newer and not scheduled and cfg.get('updates') and (STORE/'update.py').exists():
             scheduled=True
             subprocess.Popen([cfg['python'],'-IB',STORE/'update.py','--scheduled'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -383,7 +436,7 @@ def main():
     if (STORE/'settings.json').exists():
         manage()
     else:
-        show('选择一个项目开始留档',18)
+        show('选择一个项目开始留档',17)
         show('默认只在本机记录所选源码。按住或点击列表中的条目可调整范围。')
         selected=[]
         info=show('尚未选择文件夹')
@@ -418,15 +471,30 @@ def main():
         scroll.pack(side='right',fill='y')
         listing.pack(side='left',fill='both',expand=True)
         flags={}
-        for flag,text in [('autostart','登录桌面时启动留档'),('updates','允许自动更新（每天最多检查一次）'),('codex','接入 Codex，记录筛查后的提示词和工具事件'),('claude','接入 Claude Code，记录筛查后的提示词和工具事件'),
-                          ('gemini','接入 Gemini CLI，记录筛查后的提示词和工具事件'),
-                          ('antigravity','接入 Antigravity，记录筛查后的提示词和工具事件')]:
-            if MAC and flag=='autostart':continue
+        # Reserve room for confirmation and opt-ins before the scrollable list expands.
+        options=ttk.Frame(frame)
+        options.pack(fill='x',side='bottom',before=box,pady=(2,4))
+        def option(parent,flag,text,**layout):
             flags[flag]=tk.BooleanVar(value=flag=='autostart')
-            control=ttk.Checkbutton(frame,text=tr(text),variable=flags[flag])
+            control=ttk.Checkbutton(parent,text=tr(text),variable=flags[flag])
             control.original=text
-            control.pack(anchor='w',pady=2)
-        if MAC:show('安装后将随登录启动。')
+            control.pack(**layout)
+        login=ttk.Frame(options)
+        login.pack(fill='x')
+        if MAC:
+            info_login=ttk.Label(login,text=tr('安装后将随登录启动。'),style='Small.TLabel')
+            info_login.original='安装后将随登录启动。'
+            info_login.pack(side='left',padx=(5,12))
+        else:option(login,'autostart','登录桌面时启动留档',side='left',padx=(0,12))
+        option(login,'updates','允许自动更新（每天最多检查一次）',side='left')
+        consent='可选接入 · 记录所选客户端筛查后的提示词和工具事件'
+        intro=ttk.Label(options,text=tr(consent),style='Small.TLabel')
+        intro.original=consent
+        intro.pack(anchor='w',padx=5,pady=(8,2))
+        clients=ttk.Frame(options)
+        clients.pack(fill='x')
+        for flag,text in [('codex','Codex'),('claude','Claude Code'),('gemini','Gemini CLI'),('antigravity','Antigravity')]:
+            option(clients,flag,text,side='left',padx=(0,8))
         def begin():
             if not listing.curselection():raise ValueError(tr('请至少选择一个源码目录或文件'))
             root,rows,identity=selected
@@ -443,5 +511,10 @@ def main():
             manage()
             open_page()
         start=button('安装并打开时间线',begin)
+        start.pack_configure(side='bottom',before=options)
+    if panel and sys.argv[4:5]==['--check-panel']:
+        window.update_idletasks()
+        if not window.winfo_children():raise ValueError('Empty panel')
+        window.after(100,window.destroy)
     window.mainloop()
 if __name__=='__main__':main()

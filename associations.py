@@ -1,0 +1,186 @@
+"""Local, optional evidence for changes captured without a client round.
+
+A candidate never owns a commit. Only the local page and the association
+inspector consume this index. No candidate is a source for sharing or replay.
+"""
+import argparse,hashlib,json,re,time
+from pathlib import Path
+
+INDEX='candidates.json'
+BINDING='association.json'
+LIMIT=4096
+SHA=re.compile('[0-9a-f]{40}')
+ID=re.compile('[0-9a-f]{12}')
+TOOLS=('edit','write','str_replace_editor','write_file','apply_patch','fileedit','multiedit')
+EVIDENCE=('patch','file','directory')
+def active(r):
+    if r.CFG.get('archived') or any((p/k).exists() for p in {r.HOME,r.BASE} for k in ('maintenance','uninstalled','stop.request')):
+        return False
+    if (r.HOME/'paused').exists():return False
+    if 'identity' in r.CFG:
+        s=r.ROOT.stat()
+        if [s.st_dev,s.st_ino]!=r.CFG['identity']:return False
+    return True
+
+def local(r,name):
+    p=r.HOME/name
+    if r.host.linked(p) or p.resolve()!=p:raise ValueError('Linked association state')
+    if not p.exists():return {}
+    if r.host.regular_file(p).st_size>2*1024*1024:raise ValueError('Oversized association state')
+    obj=r.read(p)
+    if not isinstance(obj,dict):raise ValueError('Invalid association state')
+    return obj
+
+def token(r,agent,sid):
+    if not isinstance(sid,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',sid):return None
+    return hashlib.sha256(json.dumps([str(r.ROOT),agent,sid]).encode()).hexdigest()[:12]
+
+def record(r,changes):
+    """Caller holds capture.lock. Conflicting candidates do not overwrite one another."""
+    if not changes:return
+    links=local(r,INDEX)
+    before=links.copy()
+    for sha,agent,sid,why in changes:
+        if not sid or not SHA.fullmatch(sha):continue
+        candidate=dict(client=agent,session=sid,evidence=why)
+        if sha not in links:links[sha]=candidate
+        elif links[sha] and (links[sha]['session']!=sid or links[sha]['client']!=agent):links[sha]=None
+        elif links[sha] and EVIDENCE.index(why)<EVIDENCE.index(links[sha]['evidence']):links[sha]=candidate
+    if before!=links:
+        r.write(r.HOME/INDEX,dict(list(links.items())[-LIMIT:]))
+        r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
+
+def decorate(r,events):
+    if not (r.HOME/INDEX).exists():return
+    links=local(r,INDEX)
+    for e in events:
+        if e.get('round')!='local' or e.get('unconfirmed') or e['commit'] not in links:continue
+        ref=links[e['commit']]
+        if ref is None:e['candidate_conflict']=True
+        elif (isinstance(ref,dict) and ref.get('client') in r.extension('adapters').CLIENTS
+              and isinstance(ref.get('session'),str) and ID.fullmatch(ref['session'])
+              and ref.get('evidence') in EVIDENCE):
+            e['candidate_session']={k:ref[k] for k in ('client','session','evidence')}
+
+def status(r):
+    data=local(r,INDEX)
+    return dict(linked=(r.HOME/BINDING).is_file(),checked=local(r,BINDING).get('checked',0),candidates=sum(bool(x) for x in data.values()),
+                conflicts=sum(x is None for x in data.values()))
+
+def forget(r):
+    with r.lock('readers.lock'),r.lock('capture.lock'):
+        for k in (INDEX,BINDING):
+            if r.host.linked(r.HOME/k):raise ValueError('Linked association state')
+        redraw=(r.HOME/INDEX).exists() and (r.HOME/'latest.html').is_file()
+        for k in (INDEX,BINDING):(r.HOME/k).unlink(missing_ok=True)
+        r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
+        r.notice('association')
+    # Paused and offline recorders will not rebuild a stale page on their own.
+    if redraw:r.extension('report').build(r,None,r.HOME,auto=True)
+
+def target(event):
+    """One explicitly structured target. Never parse a shell command for paths."""
+    if event.get('hook_event_name')!='PostToolUse':return
+    args=event.get('tool_input')
+    cwd=event.get('cwd')
+    if not isinstance(args,dict) or not isinstance(cwd,str) or not Path(cwd).is_absolute():return
+    tool=str(event.get('tool_name','')).lower()
+    keys=[k for k in ('file_path','path','workdir') if k in args]
+    if not keys or any(not isinstance(args[k],str) or not args[k] for k in keys):return
+    if 'workdir' in keys:
+        if keys!=['workdir'] or tool not in ('bash','shell','exec_command','terminal'):return
+        why='directory'
+    else:
+        if tool not in TOOLS:return
+        why='file'
+    paths={Path(cwd)/args[k] for k in keys}
+    if len(paths)!=1:return
+    path=paths.pop()
+    if '..' in path.parts or '\x00' in str(path):return
+    return path,why
+
+def hook(r,agent,event,*,outer=False):
+    """Associate only a matching single-file delta, not the rest of a mixed batch."""
+    pair=target(event)
+    if not pair or not active(r) or not r.extension('adapters').enabled(agent,r.CFG):return
+    file,why=pair
+    if not file.is_relative_to(r.ROOT) or file.resolve()!=file:return
+    if why=='file':
+        name=file.relative_to(r.ROOT).as_posix()
+        if not r.allowed(name) or not file.is_file():return
+        r.host.regular_file(file)
+    elif not outer or not r.accepts_directory(file) or not file.is_dir():return
+    sid=token(r,agent,event.get('session_id'))
+    if outer and why=='file':
+        # Capture with no client payload. A parent conversation is never a project session.
+        r.snapshot(agent,'local','edit')
+    if not sid:return
+    with r.lock('capture.lock'):
+        last=r.read(r.HOME/'last.json',{})
+        source=last.get('tool')
+        if (not active(r) or last.get('count')!=1 or not -1<time.time()-last.get('time',0)<30
+                or (source!='filesystem' and source not in r.extension('adapters').CLIENTS)):return
+        sha=last['head']
+        if not SHA.fullmatch(sha):return
+        raw=r.git('show','--no-ext-diff','--no-textconv','--no-renames','--format=%s','--name-only','-z',sha)
+        subject,_,paths=raw.partition('\n')
+        if not (subject.startswith('[filesystem local] change ') or subject.startswith('['+source+' local] edit ')):return
+        names=paths.strip('\n\x00').split('\x00')
+        if len(names)!=1 or not r.allowed(names[0]):return
+        changed=r.ROOT/names[0]
+        if (why=='file' and changed!=file) or (why=='directory' and changed.parent!=file):return
+        record(r,[(sha,agent,sid,why)])
+
+def bind(r,path,history=False):
+    if not active(r) or not r.extension('adapters').enabled('codex',r.CFG):raise ValueError('Codex unavailable')
+    session=r.extension('patch_match')
+    with r.lock('capture.lock'):
+        if (r.HOME/BINDING).exists() or r.host.linked(r.HOME/BINDING):raise ValueError('Disconnect the previous session first')
+        if not active(r):raise ValueError('Project inactive')
+        info=session.describe(r,Path(path))
+        info.update(after=None if history else r.head(),offset=0 if history else info['size'],since=0 if history else time.time())
+        r.write(r.HOME/BINDING,info)
+    if history:
+        try:refresh(r)
+        except Exception:
+            with r.lock('capture.lock'):
+                if local(r,BINDING)==info:(r.HOME/BINDING).unlink(missing_ok=True)
+            raise
+    return status(r)
+
+def refresh(r):
+    if not (r.HOME/BINDING).is_file() or not active(r) or not r.extension('adapters').enabled('codex',r.CFG):return
+    with r.lock('capture.lock'):
+        cfg=local(r,BINDING)
+        last=r.read(r.HOME/'last.json',{})
+        if not cfg or not last or cfg.get('after')==last['head']:return
+        head=last['head']
+    # No write lock while consulting a selected, possibly large local file.
+    with r.lock('readers.lock'):
+        if not active(r) or local(r,BINDING)!=cfg:return
+        matches,offset,checked=r.extension('patch_match').match(r,cfg,head)
+        with r.lock('capture.lock'):
+            if not active(r) or local(r,BINDING)!=cfg:return
+            record(r,matches)
+            r.write(r.HOME/BINDING,dict(cfg,after=head,offset=offset,checked=cfg.get('checked',0)+checked))
+
+def main(r,argv):
+    parser=argparse.ArgumentParser(prog='associations',allow_abbrev=False)
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--link',type=Path)
+    mode.add_argument('--forget',action='store_true')
+    mode.add_argument('--refresh',action='store_true')
+    parser.add_argument('--history',action='store_true')
+    parser.add_argument('--list',action='store_true')
+    args=parser.parse_args(argv)
+    if args.history and not args.link:parser.error('--history requires --link')
+    if args.link:bind(r,args.link,args.history)
+    if args.forget:forget(r)
+    if args.refresh:refresh(r)
+    result=status(r)
+    if args.list:
+        events=r.extension('report').history(r)
+        decorate(r,events)
+        result['matches']=[dict(step=i,commit=e['commit'],**e['candidate_session'])
+                           for i,e in enumerate(events,1) if e.get('candidate_session')]
+    print(json.dumps(result))

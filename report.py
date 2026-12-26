@@ -141,12 +141,15 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
         assessment=quality.assess(events,data,task_data)
         info=dict(build=running_build if auto and running_build else r.build_id(),analysis=data['summary'])
         if auto:
+            # Local hints are intentionally absent from the evidence model and all exports.
+            try:r.extension('associations').decorate(r,events)
+            except (OSError,ValueError,TypeError) as exc:r.notice('association',exc)
             with tempfile.TemporaryDirectory(dir=r.HOME) as tmp:
                 path=Path(tmp)
                 obj=dict(trailhistory_version=r.VERSION,steps=events,base=events[0]['parent'] if events else None,head=r.head(),
                          complete_range=not (r.HOME/'history.git/shallow').exists())
                 obj.update(info)
-                r.extension('timeline').document(path,obj,None,True,data,r.extension('languages'),task_data,assessment)
+                r.extension('timeline').document(path,obj,None,True,data,r.extension('languages'),task_data,assessment,r.extension('artwork').mark())
                 r.scan(path)
                 os.replace(path/'index.html',r.HOME/'latest.html')
                 return obj['head']
@@ -180,7 +183,7 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
             quality.export(path,assessment)
             if standalone:baseline(r,path,obj)
             (path/'timeline.json').write_text(json.dumps(obj,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
-            r.extension('timeline').document(path,obj,group,False,data,r.extension('languages'),task_data,assessment)
+            r.extension('timeline').document(path,obj,group,False,data,r.extension('languages'),task_data,assessment,r.extension('artwork').mark())
             checks={f.name:replay.digest(f) for f in path.iterdir()}
             (path/'SHA256.json').write_text(json.dumps(checks,sort_keys=True,indent=2)+'\n')
             if standalone:replay.verify(path,executable=r.GIT)

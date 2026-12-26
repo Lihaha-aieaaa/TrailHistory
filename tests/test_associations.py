@@ -1,0 +1,197 @@
+"""Offline, project-local candidate links must never claim authorship."""
+import datetime,json,os,sys,time,unittest
+from pathlib import Path
+from unittest.mock import patch
+import recorder as r,test_recorder
+
+class AssociationTests(unittest.TestCase):
+    def setUp(self):
+        case=test_recorder.Pilot()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        self.root=r.ROOT.parent
+        self.file=r.ROOT/'model.js'
+        self.logs=self.root/'client'
+        self.logs.mkdir()
+        self.sid='example-thread'
+        self.path=self.logs/('rollout-2026-'+self.sid+'.jsonl')
+        change=patch.object(r,'SESSIONS',self.logs)
+        change.start();self.addCleanup(change.stop)
+        self.lineage=r.extension('associations')
+        self.a='const initialValue = buildExampleFromInput(firstChoice);'
+        self.b='const otherValue = preserveAllRecordedExamples(secondChoice);'
+        self.call='*** Update File: game/model.js\n+'+self.a+'\n+'+self.b
+        self.logs_init()
+    def logs_init(self,root=None):
+        self.path.unlink(missing_ok=True)
+        self.append('session_meta',dict(id=self.sid,cwd=str(root or self.root)))
+    def append(self,kind,content,age=0):
+        stamp=datetime.datetime.fromtimestamp(time.time()-age,datetime.timezone.utc).isoformat().replace('+00:00','Z')
+        with self.path.open('ab') as f:
+            f.write(json.dumps(dict(timestamp=stamp,type=kind,payload=content)).encode()+b'\n')
+    def tool(self,cmd=None,age=1):
+        self.append('response_item',dict(type='custom_tool_call',name='exec',input=cmd or self.call,call_id='sample-001'),age)
+    def change(self):
+        self.file.write_text(self.a+'\n'+self.b+'\n')
+        return r.snapshot('filesystem','local','change')
+    def test_only_explicit_tool_evidence_and_private_by_default(self):
+        self.tool()
+        sha=self.change()
+        before=r.head()
+        old=(r.HOME/'last.json').read_bytes()
+        self.assertEqual(self.lineage.status(r)['candidates'],0)
+        self.lineage.bind(r,self.path,history=True)
+        status=self.lineage.status(r)
+        self.assertEqual(status['candidates'],1)
+        self.assertEqual(r.head(),before)
+        self.assertEqual(old,(r.HOME/'last.json').read_bytes())
+        self.assertEqual(r.git('log','-1','--format=%s').split(']')[0],'[filesystem local')
+        rows=r.extension('report').history(r)
+        self.assertFalse(rows[-1].get('session'))
+        self.assertEqual(rows[-1]['attribution'],'unknown')
+        self.assertNotIn('candidate_session',rows[-1])
+        self.lineage.decorate(r,rows)
+        self.assertEqual(rows[-1]['commit'],sha)
+        self.assertEqual(rows[-1]['candidate_session']['evidence'],'patch')
+        for key in (self.sid,self.a,self.b,'sample-001',str(self.root)):
+            self.assertNotIn(key,(r.HOME/'candidates.json').read_text())
+        self.lineage.forget(r)
+        self.assertEqual(self.lineage.status(r)['candidates'],0)
+    def test_reject_unrelated_or_mixed_content(self):
+        self.append('response_item',dict(type='message',role='user',content=[dict(type='input_text',text=self.call)]))
+        self.append('response_item',dict(type='function_call_output',output=self.call))
+        self.tool(self.call.replace('game/model.js','game/not-model.js'))
+        self.tool('game/model.js\n'+self.a)
+        self.tool(age=180)
+        self.change()
+        self.lineage.bind(r,self.path,history=True)
+        self.assertEqual(self.lineage.status(r)['candidates'],0)
+    def test_opt_in_cutoff_and_incremental_match(self):
+        self.tool()
+        self.lineage.bind(r,self.path)
+        self.change()
+        self.lineage.refresh(r)
+        self.assertEqual(self.lineage.status(r)['candidates'],0)
+        self.a='const nextRevision = computeDifferentValue(initialValue);'
+        self.b='const stillAnother = convertSetToList(anotherCollection);'
+        self.tool('game/model.js\n'+self.a+'\n'+self.b,0)
+        sha=self.change()
+        self.lineage.refresh(r)
+        self.assertEqual(self.lineage.status(r)['candidates'],1)
+        self.assertIn(sha,(r.HOME/'candidates.json').read_text())
+        with patch.object(r,'git',side_effect=AssertionError),patch.object(r,'inventory',side_effect=AssertionError),patch.object(r.extension('patch_match'),'calls',side_effect=AssertionError):
+            self.lineage.refresh(r)
+    def test_replaced_scope_or_rollout_is_not_accepted(self):
+        self.logs_init(self.root/'unrelated')
+        with self.assertRaises(ValueError):self.lineage.bind(r,self.path)
+        self.logs_init()
+        with self.assertRaises(ValueError):self.lineage.bind(r,self.root/'outside.jsonl')
+        self.lineage.bind(r,self.path)
+        self.path.rename(self.logs/'moved.jsonl')
+        self.logs_init()
+        self.tool()
+        self.change()
+        with self.assertRaises(ValueError):self.lineage.refresh(r)
+        self.assertEqual(self.lineage.status(r)['candidates'],0)
+    def test_paused_zero_access_and_conflicts_remain_unknown(self):
+        self.lineage.bind(r,self.path)
+        self.change()
+        (r.HOME/'paused').touch()
+        with patch.object(r.extension('patch_match'),'calls',side_effect=AssertionError):
+            self.lineage.refresh(r)
+        (r.HOME/'paused').unlink()
+        self.assertEqual(self.lineage.status(r)['candidates'],0)
+    def test_late_exact_file_hook_never_rewrites_git(self):
+        sha=self.change()
+        row=dict(cwd=str(r.ROOT),session_id='sample-session',turn_id='one',tool_name='edit',
+                 hook_event_name='PostToolUse',tool_input=dict(file_path=str(self.file)))
+        r.record('codex',row)
+        self.assertEqual(r.head(),sha)
+        self.assertEqual(self.lineage.status(r)['candidates'],1)
+        r.record('codex',dict(row,session_id='other-session'))
+        self.assertEqual(self.lineage.status(r)['candidates'],0)
+        self.assertEqual(self.lineage.status(r)['conflicts'],1)
+    def test_shared_basename_in_another_project_is_not_a_match(self):
+        self.tool(self.call.replace('game/model.js','different/model.js'))
+        self.tool(self.call.replace('game/model.js','/foreign/game/model.js'))
+        self.change()
+        self.lineage.bind(r,self.path,history=True)
+        self.assertEqual(self.lineage.status(r)['candidates'],0)
+    def test_windows_paths_match_but_the_code_is_case_sensitive(self):
+        from pathlib import PureWindowsPath
+        target=PureWindowsPath('D:/work/sample')
+        overlap=r.extension('patch_match').overlap
+        command=r'D:\\work\\SAMPLE\\src\\App.js'+'\n'+self.a+'\n'+self.b
+        files={'src/app.js':{self.a,self.b}}
+        self.assertTrue(overlap(command,files,target))
+        self.assertFalse(overlap(command.lower(),files,target))
+        self.assertFalse(overlap(command.replace('D:', 'E:'),files,target))
+    def test_outer_edit_keeps_only_local_hint_and_conflicts_across_clients(self):
+        self.file.write_text(self.a)
+        event=dict(cwd=str(self.root),tool_name='edit',hook_event_name='PostToolUse',session_id=self.sid,
+                   prompt='discarded example',tool_input=dict(file_path=str(self.file)))
+        self.lineage.hook(r,'codex',event,outer=True)
+        self.assertEqual(self.lineage.status(r)['candidates'],1)
+        before=r.head()
+        self.lineage.hook(r,'deepseek',dict(event,session_id='other-example'),outer=True)
+        self.assertEqual(self.lineage.status(r)['conflicts'],1)
+        self.assertEqual(r.head(),before)
+        self.assertNotIn('discarded example',r.git('log','--format=%B'))
+        self.assertFalse(list((r.HOME/'links').glob('*')))
+    def test_reject_unrecognized_filename_before_reading(self):
+        with patch.object(r,'open_rollout',side_effect=AssertionError):
+            with self.assertRaises(ValueError):self.lineage.bind(r,self.logs/'other.jsonl')
+    def test_render_and_export_are_separate(self):
+        import tempfile
+        self.lineage.bind(r,self.path)
+        self.tool(age=0)
+        self.change()
+        report=r.extension('report')
+        with patch.object(r,'inventory',side_effect=AssertionError):
+            result=r.extension('monitor').render(r,report,r.build_id())
+        self.assertEqual(result[0],r.head())
+        alias=self.lineage.token(r,'codex',self.sid)
+        page=(r.HOME/'latest.html').read_text()
+        self.assertIn(alias,page)
+        self.assertNotIn(self.sid,page)
+        self.assertIn('data-kind="hint"',page)
+        with tempfile.TemporaryDirectory() as tmp:
+            exported=report.build(r,None,Path(tmp).resolve(),standalone=True)
+            for path in exported.rglob('*'):
+                if path.is_file():self.assertNotIn(alias.encode(),path.read_bytes())
+        (r.HOME/'paused').touch()
+        with patch.object(r,'open_rollout',side_effect=AssertionError):
+            self.lineage.forget(r)
+        self.assertNotIn(alias,(r.HOME/'latest.html').read_text())
+    def test_resume_skips_a_call_from_the_pause(self):
+        self.lineage.bind(r,self.path)
+        r.command(['pause'])
+        self.tool(age=0)
+        time.sleep(.01)
+        r.command(['resume'])
+        self.change()
+        self.lineage.refresh(r)
+        self.assertEqual(self.lineage.status(r)['candidates'],0)
+    def test_multi_file_hook_and_unscoped_edits_do_not_claim_changes(self):
+        self.file.write_text('new value')
+        (r.ROOT/'pair-lab/model.js').write_text('alternate')
+        r.snapshot('filesystem','local','change')
+        data=dict(cwd=str(self.root),tool_input=dict(path=str(self.file)),tool_name='write',session_id=self.sid,hook_event_name='PostToolUse')
+        self.lineage.hook(r,'codex',data,outer=True)
+        self.assertEqual(self.lineage.status(r)['candidates'],0)
+        for path in (self.file.parent/'note.md',self.root/'other',self.file.parent/'..'/'game/model.js'):
+            with patch.object(r,'inventory',side_effect=AssertionError):
+                self.lineage.hook(r,'codex',dict(data,tool_input=dict(path=str(path))),outer=True)
+    def test_malformed_or_incomplete_records_are_not_inputs(self):
+        import io
+        matcher=r.extension('patch_match')
+        now=time.time()
+        row=json.dumps(dict(timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+             type='response_item',payload=dict(type='function_call',name='exec_command',
+             arguments=json.dumps(dict(cmd=self.call))))).encode()
+        f=io.BytesIO(row+b'\n'+row)
+        items=list(matcher.calls(f,0,len(f.getvalue()),[(now-2,now+2)]))
+        self.assertEqual([item[1] for item in items],[self.call])
+        self.assertEqual(f.tell(),len(row)+1)
+        for kind in ('function_call_output','message','reasoning'):
+            self.assertIsNone(matcher.command(row.replace(b'"function_call"',json.dumps(kind).encode())))

@@ -94,7 +94,8 @@ def overview(r,records):
                          include_top=bool(cfg.get('include_top')),sync=bool(cfg.get('repo')),state=health,
                          files=len(r.read(home/'files.json',{})),mode=beat.get('mode'),
                          counts=beat.get('counts'),updated=beat.get('time'),build=beat.get('build'),
-                         sources=(home/'sources.enabled').is_file()))
+                         sources=(home/'sources.enabled').is_file(),lastChange=r.read(home/'last.json',{}).get('time'),
+                         associated=(home/'association.json').is_file()))
     return rows
 
 def main(r,argv):
@@ -189,26 +190,17 @@ class Workers:
                 child.terminate()
                 child.wait(timeout=5)
 
-def parent_edit(r,kind,event,adapters):
-    """An explicit file edit may trigger a snapshot, never import the parent's conversation."""
-    if event.get('hook_event_name')!='PostToolUse' or str(event.get('tool_name','')).lower() not in (
-            'edit','write','str_replace_editor','write_file','apply_patch'):return
-    cwd=Path(event.get('cwd') or '')
-    if not cwd.is_absolute() or cwd.resolve()!=cwd:return
-    args=event.get('tool_input')
-    if not isinstance(args,dict):return
-    paths=[cwd/args[key] for key in ('file_path','path') if isinstance(args.get(key),str) and args[key]]
-    if len(set(paths))!=1:return
-    path=paths[0]
-    if '..' in path.parts:return
-    roots=registered(r)
-    hits=[key for key,root in roots.items() if root.is_relative_to(cwd) and path.is_relative_to(root)]
+def parent_edit(r,kind,event):
+    """Use only an explicit scoped target. Never register the outer conversation."""
+    pair=r.extension('associations').target(event)
+    if not pair:return
+    cwd=Path(event['cwd'])
+    if '..' in cwd.parts or cwd.resolve()!=cwd:return
+    hits=[key for key,root in registered(r).items() if root.is_relative_to(cwd) and pair[0].is_relative_to(root)]
     if len(hits)!=1:return
     target=bind(r,hits[0])
-    if not target.allowed(path.relative_to(target.ROOT).as_posix()):return
-    if path.resolve()!=path or not path.is_file():return
-    if target.CFG.get('archived') or not adapters.enabled(kind,target.CFG):return
-    target.record(kind,dict(cwd=str(target.ROOT),hook_event_name='PostToolUse',tool_name='edit'))
+    try:target.extension('associations').hook(target,kind,event,outer=True)
+    except Exception as exc:target.notice('association',exc)
 
 def dispatch(r,args):
     adapters=r.extension('adapters')
@@ -218,7 +210,7 @@ def dispatch(r,args):
         try:
             event=adapters.hook(args[0],json.load(sys.stdin.buffer),os.environ)
             name=select(r,event.get('cwd'))
-            if not name:return parent_edit(r,args[0],event,adapters)
+            if not name:return parent_edit(r,args[0],event)
             target=bind(r,name)
             if args[0] in ('gemini','antigravity'):
                 event=adapters.google_round(target,args[0],event)

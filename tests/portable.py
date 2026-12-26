@@ -115,15 +115,49 @@ def run(root):
     sample=other/'second.py'
     sample.write_bytes(b'baseline')
     cmd(*cli,'projects','add','second',other,'--scope','second.py')
+    # Explicitly bind one parent session to a third, isolated project. The other two remain untouched.
+    import datetime
+    nested=root/'nested sample'
+    nested.mkdir()
+    test_file=nested/'module.py'
+    test_file.write_bytes(b'baseline\n')
+    cmd(*cli,'projects','add','nested',nested,'--scope','module.py','--codex')
+    link_cli=cli+['--project','nested','associations']
+    session=home/'.codex/sessions/rollout-2026-example.jsonl'
+    session.parent.mkdir(parents=True,exist_ok=True)
+    def append(kind,**data):
+        event=dict(timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(),type=kind,payload=data)
+        with session.open('ab') as f:f.write(json.dumps(event).encode()+b'\n')
+    append('session_meta',id='example',cwd=str(root))
+    assert json.loads(cmd(*link_cli,'--link',session))['linked']
     cmd(tool,'start')
     try:
         assert b'already running' in cmd(tool,'start')
+        content='current_value = build_value_from_previous_revision()\noutput = format_sample_for_expected_check(current_value)\n'
+        append('response_item',type='message',role='user',content=marker.decode())
+        append('response_item',type='custom_tool_call',name='exec',input=str(test_file)+'\n'+content)
+        test_file.write_bytes(content.encode())
         sample.write_bytes(b'new')
         until=time.monotonic()+40
         page=store/'projects/second/latest.html'
         while 'second.py' not in page.read_text(encoding='utf-8'):
             if time.monotonic()>until:raise TimeoutError('secondary project watcher')
             time.sleep(.3)
+        local=store/'projects/nested'
+        page=local/'latest.html'
+        while not page.is_file() or b'badge candidate' not in page.read_bytes():
+            if time.monotonic()>until:raise TimeoutError('cross-directory session match')
+            time.sleep(.3)
+        matches=json.loads(cmd(*link_cli,'--list'))
+        assert matches['checked']==matches['candidates']==len(matches['matches'])==1,matches
+        entry=matches['matches'][0]
+        assert entry['evidence']=='patch' and entry['session'].encode() in page.read_bytes()
+        assert all(marker not in (local/p).read_bytes() for p in ('candidates.json','association.json','latest.html'))
+        assert not (local/'links').exists() and head()==before
+        assert not json.loads(cmd(*link_cli,'--forget'))['linked']
+        assert entry['session'].encode() not in page.read_bytes()
+        assert entry['commit']==json.loads((local/'last.json').read_bytes())['head']
+        print('Scoped parent-session match, prompt exclusion and unlink OK')
     finally:
         cmd(tool,'stop')
     # Check project isolation and accidental selection of a parent conversation.

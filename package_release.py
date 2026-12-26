@@ -1,5 +1,5 @@
 """Build only allowlisted public code and verified portable dependencies."""
-import argparse,copy,hashlib,json,posixpath,shutil,tarfile,tempfile,urllib.request,zipfile
+import argparse,copy,hashlib,importlib.util,json,posixpath,shutil,tarfile,tempfile,urllib.request,zipfile
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent
@@ -33,7 +33,7 @@ def package(platform,cache,out):
     with tempfile.TemporaryDirectory() as tmp:
         folder=Path(tmp)/'TrailHistory'
         folder.mkdir()
-        for f in FILES+['selftest.py','README.md','launcher.py']:shutil.copyfile(ROOT/f,folder/f)
+        for f in FILES+['selftest.py','README.md']:shutil.copyfile(ROOT/f,folder/f)
         # Ship the scanner binary and its license only, never credential examples from docs.
         if platform=='windows':
             with tarfile.open(py) as archive:archive.extractall(folder,filter='data')
@@ -43,14 +43,28 @@ def package(platform,cache,out):
         else:
             with tarfile.open(leak) as archive:archive.extractall(folder/'scanner',members=[archive.getmember(n) for n in ('LICENSE','gitleaks')],filter='data')
             (folder/'scanner/gitleaks').chmod(0o755)
-            launch=folder/('TrailHistory.command' if platform=='mac' else 'TrailHistory.sh')
-            launch.write_text('#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\nexec ./python/bin/python3.13 -IB launcher.py\n')
-            launch.chmod(0o755)
             def metadata(info):
                 info.uid=info.gid=info.mtime=0
                 info.uname=info.gname=''
                 info.pax_headers={}
                 return info
+            if platform=='mac':
+                spec=importlib.util.spec_from_file_location('mac_bundle',ROOT/'mac_bundle.py')
+                module=importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                bundle=module.build(folder,py,json.loads((ROOT/'manifest.json').read_bytes())['version'])
+                def portable(info):
+                    info=metadata(info)
+                    if info.issym():info.mode=0o775
+                    elif info.isdir() or info.mode&0o111:info.mode=0o755
+                    else:info.mode=0o644
+                    return info
+                with tarfile.open(out/('TrailHistory-'+name+'.tar.gz'),'w:gz') as archive:
+                    archive.add(bundle,arcname=bundle.name,filter=portable)
+                return
+            launch=folder/'TrailHistory.sh'
+            launch.write_text('#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\nexec ./python/bin/python3.13 -IB launcher.py\n')
+            launch.chmod(0o755)
             with tarfile.open(out/('TrailHistory-'+name+'.tar.gz'),'w:gz') as archive:
                 archive.add(folder,arcname='TrailHistory',filter=metadata)
                 # Keep Linux terminfo names distinct even on case-insensitive hosts.

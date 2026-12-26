@@ -1,6 +1,16 @@
 """File monitoring and batching, independent of CLI parsing."""
 import os,contextlib,time
 
+def render(r,report,build):
+    # Piggyback on a pending local page. No extra timer, watcher, or idle Git work.
+    if (r.HOME/'association.json').is_file():
+        try:
+            r.extension('associations').refresh(r)
+            r.notice('association')
+        except Exception as exc:r.notice('association',exc)
+    revision=r.read(r.HOME/'graph.json',{}).get('revision')
+    return report.build(r,None,r.HOME,True,running_build=build),revision
+
 def run(r,tick=None):
     import concurrent.futures
     build=r.build_id()
@@ -26,7 +36,7 @@ def run(r,tick=None):
             if page and page.done():
                 r.notice('report',page.exception())
                 if page.exception():retry_page=now+60
-                else:rendered=page.result()
+                else:rendered,revision=page.result()
                 page=None
             if not (r.HOME/'paused').exists():
                 try:
@@ -73,8 +83,7 @@ def run(r,tick=None):
                     age=max(0,time.time()-last['time'])
                     current=r.read(r.HOME/'graph.json',{}).get('revision')
                     if not page and now>=retry_page and (last['head']!=rendered or current!=revision) and age>=5:
-                        revision=current
-                        page=jobs.submit(report.build,r,None,r.HOME,True,running_build=build)
+                        page=jobs.submit(render,r,report,build)
                     if r.REPO:
                         if last['head']==r.synced():unsynced_at=None
                         elif unsynced_at is None:unsynced_at=now

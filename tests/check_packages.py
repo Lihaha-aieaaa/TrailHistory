@@ -1,5 +1,5 @@
 """Compare a desktop package to its sources and pinned runtime without extracting."""
-import hashlib,json,sys,tarfile,zipfile
+import hashlib,json,plistlib,sys,tarfile,zipfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -9,7 +9,18 @@ def check(package,runtime):
         expected={m.name:m for m in source}
         names=built.namelist() if windows else built.getnames()
         assert len(names)==len(set(names))
-        prefix='TrailHistory/'
+        mac='macOS' in package.name
+        contents='TrailHistory.app/Contents/'
+        prefix=contents+'Resources/TrailHistory/' if mac else 'TrailHistory/'
+        if mac:
+            other={n for n in names if not n.startswith(prefix) and not built.getmember(n).isdir()}
+            assert other=={contents+n for n in ('Info.plist','MacOS/TrailHistory','Resources/TrailHistory.icns','Resources/Route.png','_CodeSignature/CodeResources')},other
+            info=plistlib.loads(built.extractfile(contents+'Info.plist').read())
+            assert info['CFBundleExecutable']=='TrailHistory' and info['CFBundlePackageType']=='APPL'
+            assert info['TrailHistoryVersion']==json.loads((ROOT/'manifest.json').read_bytes())['version']
+            assert built.getmember(contents+'MacOS/TrailHistory').mode&0o100
+            assert built.extractfile(contents+'Resources/TrailHistory.icns').read(4)==b'icns'
+        else:assert all(n=='TrailHistory' or n.startswith(prefix) for n in names)
         got={n[len(prefix):] for n in names if n.startswith(prefix+'python/') and not n.endswith('/') and
              (windows or not built.getmember(n).isdir())}
         assert expected.keys()==got,'Missing or additional Python files'
@@ -26,12 +37,12 @@ def check(package,runtime):
         manifest=json.loads((ROOT/'manifest.json').read_bytes())
         allowed=set(manifest['runtime'])|{'LICENSE','setup.py','manifest.json','README.md','launcher.py','selftest.py'}
         for name in allowed:assert read(name)==(ROOT/name).read_bytes(),name
-        entry='TrailHistory.cmd' if windows else 'TrailHistory.sh' if 'Linux' in package.name else 'TrailHistory.command'
+        entries=set() if mac else {'TrailHistory.cmd' if windows else 'TrailHistory.sh'}
         files={n[len(prefix):] for n in names if n.startswith(prefix) and not n.endswith('/') and
                (windows or not built.getmember(n).isdir())}
-        assert files==allowed|got|{entry,'scanner/LICENSE','scanner/gitleaks'+('.exe' if windows else '')}
+        assert files==allowed|got|entries|{'scanner/LICENSE','scanner/gitleaks'+('.exe' if windows else '')}
         if not windows:
-            for f in (entry,'scanner/gitleaks','python/bin/python3.13'):
+            for f in (*entries,'scanner/gitleaks','python/bin/python3.13'):
                 assert built.getmember(prefix+f).mode&0o100
         print(package.name,'matches',len(got),'runtime entries and',len(allowed),'project files')
 if __name__=='__main__':check(*map(Path,sys.argv[1:]))

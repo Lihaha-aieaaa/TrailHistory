@@ -104,7 +104,7 @@ def restore_readers(r,tx):
     for name,cfg in registry.entries(r).items():
         if cfg.get('archived'):continue
         store=registry.directory(r,name)
-        if (store/'sources.enabled').is_file() and not (store/'paused').exists():
+        if any((store/f).is_file() for f in ('sources.enabled','association.json')) and not (store/'paused').exists():
             replace(tx,store/'resumed.json',since)
 
 def register(r,*,restoring=False):
@@ -121,6 +121,7 @@ def register(r,*,restoring=False):
         else:
             binary.symlink_to(command)
             tx.callback(binary.unlink)
+        if hasattr(r.extension('startup'),'shortcut'):r.extension('startup').shortcut(r,home,tx)
         if restoring:
             # Watchers reject 'uninstalled'. Allow only their heartbeat while
             # paused + maintenance still gate hooks, sources and other workers.
@@ -194,11 +195,12 @@ def uninstall(cfg):
     with contextlib.ExitStack() as tx:
         r.extension('hooks').update(cfg,runtime,tx,True)
         r.extension('projects').hooks(r,tx,True)
+        if hasattr(r.extension('startup'),'shortcut'):r.extension('startup').shortcut(r,home,tx,remove=True)
         tx.pop_all()
     print('Archive preserved and paused:',base,'\nRemove any manually registered DeepSeek plugin separately.')
 def upgrade(claude=False,github=None,expected=None,enable=()):
     cfg=json.loads((base/'settings.json').read_text())
-    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3','0.7.0-beta.4','0.7.0-beta.5','0.7.0-beta.6','0.7.0','0.8.0','0.9.0','1.0.0-rc.1','1.0.0-rc.2','1.0.0-rc.3',manifest['version']),'Unsupported version')
+    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3','0.7.0-beta.4','0.7.0-beta.5','0.7.0-beta.6','0.7.0','0.8.0','0.9.0','1.0.0-rc.1','1.0.0-rc.2','1.0.0-rc.3','1.0.0-rc.4',manifest['version']),'Unsupported version')
     require(owned(),'Restore before upgrading')
     if not cfg['manual']:
         require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed')
@@ -240,6 +242,7 @@ def upgrade(claude=False,github=None,expected=None,enable=()):
                 added={key:True for key in requested if not cfg.get(key)}
                 cfg.update(added)
                 r=install_files(cfg,tx,True)
+                r.extension('startup').shortcut(r,home,tx)
                 if github:remote.empty(r)
                 r.inventory()
                 if added:r.extension('hooks').update(dict(root=cfg['root'],python=cfg['python'],**added),runtime,tx)

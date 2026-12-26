@@ -125,6 +125,10 @@ jobs:
           subprocess.run([sys.executable,'-IB','tests/check_packages.py',package,
                           pathlib.Path('packages')/(runtime+'.tgz')],check=True)
           shutil.unpack_archive(package,'packages/trial')
+          if runtime=='mac':
+              app=pathlib.Path('packages/trial/TrailHistory.app')
+              subprocess.run([sys.executable,'-IB','tests/mac_ui.py',app],check=True)
+              (app.parent/'TrailHistory').symlink_to('TrailHistory.app/Contents/Resources/TrailHistory',target_is_directory=True)
       - if: runner.os != 'Linux'
         run: python -IB tests/desktop.py packages/trial/TrailHistory
       - if: runner.os == 'Linux'
