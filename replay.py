@@ -160,7 +160,7 @@ def receipt(folder,output=None,*,executable=None,step=None,reuse=False):
     manifest,data=checked_files(folder,reuse=reuse)
     obj=load(data('timeline.json',64*1024**2))
     environment=load(data('environment.json',64*1024**2))
-    require(isinstance(obj,dict) and type(obj.get('format'))==int and obj['format'] in (1,2,3,4),'unsupported timeline')
+    require(isinstance(obj,dict) and type(obj.get('format'))==int and obj['format'] in (1,2,3,4,5),'unsupported timeline')
     require(obj.get('complete_range') is True and obj.get('source_replay') is True
             and obj.get('environment_verified',False) is False and isinstance(obj.get('steps'),list) and obj['steps'],'missing baseline')
     require(all(isinstance(obj.get(k),str) and ID.fullmatch(obj[k]) for k in ('base','base_tree','head')),'invalid baseline')
@@ -190,6 +190,12 @@ def receipt(folder,output=None,*,executable=None,step=None,reuse=False):
         apply('base.patch',obj['base_tree'])
         previous=obj['base']
         prior=selected=obj['base_tree']
+        if obj['format']==5:
+            first=obj['steps'][0]
+            require(obj.get('retained_start') is True and isinstance(first,dict) and first.get('parent') is None
+                    and first.get('commit')==previous and first.get('tree')==prior and not first.get('files')
+                    and 'patch' not in first,'invalid retained start')
+            previous=None
         for index,item in enumerate(obj['steps'],1):
             require(isinstance(item,dict) and item.get('parent')==previous and not item.get('unconfirmed')
                     and not item.get('patch_omitted') and isinstance(item.get('commit'),str)
@@ -203,7 +209,7 @@ def receipt(folder,output=None,*,executable=None,step=None,reuse=False):
         if selected not in targets.values():targets['requested']=selected
         label=next(k for k,v in targets.items() if v==selected)
         sections,contents=trees(git,targets)
-        if obj['format']==4:
+        if obj['format']>=4:
             require(isinstance(environment,dict) and environment.get('format')==INVENTORY
                     and environment.get('runtime_verified') is False and
                     environment.get('source')=={k:sections[k] for k in ('baseline','final')},'source inventory mismatch')

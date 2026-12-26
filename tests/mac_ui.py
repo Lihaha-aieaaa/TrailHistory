@@ -22,6 +22,13 @@ def main(bundle):
         primary.mkdir()
         (primary/'main.js').write_text('const value = 12;')
         run(exe,'-IB',src/'setup.py','install',primary,'--scope','main.js','--scanner',src/'scanner/gitleaks','--no-start')
+        # Resolve the system verifier through the actual embedded Python.
+        # Invalid input must be rejected before any OS authentication dialog.
+        probe="import runpy,sys; m=runpy.run_path(sys.argv[1]);print(m['backend']());print(m['_mac_helper']())"
+        assert run(exe,'-IB','-c',probe,store/'owner_check.py').splitlines()==['LocalAuthentication',str(entry)]
+        subprocess.run(['/usr/bin/codesign','--verify','--strict','--ignore-resources',
+                        '-R=identifier "org.trailhistory.desktop"',entry],check=True)
+        run(entry,'--verify-owner','not-an-operation','zh',ok=False)
         second=root/('TrailHistory · '+('length check '*8).strip())
         second.mkdir()
         (second/'demo.py').write_text('n=1')

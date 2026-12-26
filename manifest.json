@@ -1,6 +1,6 @@
 {
   "version": "1.0.0-rc.5",
-  "build": 3,
+  "build": 4,
   "runtime": [
     "recorder.py",
     "adapters.py",
@@ -30,6 +30,9 @@
     "connections.py",
     "versions.py",
     "cleanup.py",
+    "segments.py",
+    "owner_check.py",
+    "removal_panel.py",
     "scope.py",
     "actions.py",
     "timeline.py",

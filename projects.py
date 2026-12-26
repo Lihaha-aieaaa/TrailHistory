@@ -228,12 +228,13 @@ def dispatch(r,args):
             name=select(r,event.get('cwd'))
             if not name:return parent_edit(r,args[0],event)
             target=bind(r,name)
-            if args[0] in ('gemini','antigravity'):
-                event=adapters.google_round(target,args[0],event)
-                if not event:return
-            if not target.CFG.get('archived'):
-                with target.extension('client_access').permission(target,args[0]) as allowed:
-                    if allowed:target.record(args[0],event)
+            if target.CFG.get('archived'):return
+            with target.extension('client_access').permission(target,args[0]) as allowed:
+                if not allowed:return
+                if args[0] in ('gemini','antigravity'):
+                    event=adapters.google_round(target,args[0],event)
+                    if not event:return
+                target.record(args[0],event)
         except (OSError,ValueError,KeyError,TypeError,AttributeError):return
         finally:
             if args[0] in ('gemini','antigravity'):print('{}')

@@ -205,34 +205,38 @@ def run(root):
     current=json.loads(cmd(*other_cli,'cleanup'))
     assert current['steps']==2 and current['local']
     cmd(*other_cli,'cleanup','clear','--confirm','incorrect',fail=True)
-    # A killed process cannot run Python exception handlers. The next ordinary command
-    # must restore the old state before reading it, on both POSIX and Windows.
-    interruption="""import sys,os
+    cmd(*other_cli,'cleanup','clear','--confirm',current['head'],fail=True)
+    # Inject platform consent only in this disposable process. A kill immediately
+    # after a rename must leave the journal recoverable by an ordinary read.
+    interaction="""import sys,os,json
 from pathlib import Path
-path=Path(sys.argv[1])
-sys.path.insert(0,str(path))
+sys.path.insert(0,sys.argv[1])
 import recorder as r
 target=r.extension('projects').bind(r,'second')
+target.extension('owner_check').verify=lambda *args,**kwargs:True
+cleanup=target.extension('cleanup')
+state=cleanup.preview(target)
+assert state['head']==sys.argv[2]
 rename=Path.rename
 def interrupt(source,dest):
     result=rename(source,dest)
     if source==target.HOME/'reset-stage/history.git':os._exit(77)
     return result
-Path.rename=interrupt
-target.extension('cleanup').run(target,'clear',sys.argv[2])"""
-    killed=subprocess.run([sys.executable,'-IB','-c',interruption,store,current['head']],
-                          cwd=project,env=env,timeout=45)
+if sys.argv[3]=='kill':Path.rename=interrupt
+op='clear' if sys.argv[3]=='clear' else 'trim'
+print(json.dumps(cleanup.apply(target,state,op,1,1,object(),'zh')))"""
+    fixture=[sys.executable,'-IB','-c',interaction,store]
+    killed=subprocess.run([*fixture,current['head'],'kill'],cwd=project,env=env,timeout=45)
     assert killed.returncode==77 and (secondary/'reset.json').exists()
     assert current['head'][:12].encode() in cmd(*other_cli,'status')
     assert not any((secondary/name).exists() for name in ('reset.json','reset-stage','undo-clear'))
-    reset=json.loads(cmd(*other_cli,'cleanup','clear','--confirm',current['head']))
-    assert reset['steps']==0 and reset['can_undo'] and head()==before
-    cmd(*other_cli,'cleanup','undo','--confirm',reset['backup'])
-    assert json.loads(cmd(*other_cli,'cleanup'))['head']==current['head'] and sample.read_bytes()==b'changed'
-    assert not (secondary/'undo-clear').exists() and report.exists()
-    reset=json.loads(cmd(*other_cli,'cleanup','clear','--confirm',current['head']))
-    result=json.loads(cmd(*other_cli,'cleanup','purge','--confirm',reset['backup']))
+    remaining=json.loads(cmd(*fixture,current['head'],'trim'))
+    assert remaining['steps']==1 and not remaining['backup'] and head()==before
+    assert sample.read_bytes()==b'changed' and report.exists()
+    result=json.loads(cmd(*fixture,remaining['head'],'clear'))
     assert result['backup'] is None and result['steps']==0 and head()==before
+    assert not any((secondary/name).exists() for name in ('reset.json','reset-stage','undo-clear'))
+    print('Read-only CLI, interrupted trim, project isolation and removal OK')
     # A declared tool cannot impersonate a built-in client or reach a different project.
     cmd(*other_cli,'adapters','--enable','editor')
     row=dict(format='trailhistory.event/1',adapter='editor',event='check',cwd=str(other),
@@ -259,7 +263,7 @@ target.extension('cleanup').run(target,'clear',sys.argv[2])"""
     cmd(*setup,'restore')
     assert b'Enabled' in cmd(tool,'status') and head()==before
     cmd(*setup,'uninstall')
-    print('402 files, change batch, lock, upgrade, offline replay, background multi-project capture, crash recovery, undo, purge and restore OK')
+    print('402 files, change batch, lock, upgrade, offline replay, background multi-project capture, crash recovery, segmented removal and restore OK')
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:run(Path(tmp).resolve())

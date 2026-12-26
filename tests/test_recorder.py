@@ -212,15 +212,23 @@ class Pilot(unittest.TestCase):
         r.execute(['/usr/bin/git','init','--bare','-b','main',str(self.remote)])
         with patch.object(r,'private',side_effect=RuntimeError('offline')),self.assertRaises(RuntimeError):r.sync()
         self.assertIsNone(r.synced())
-        for i in range(21):r.snapshot('codex','task','test',f'example {i}')
+        # Crossing the historical 80-commit retention threshold must never
+        # authorize dropping old steps in a background or manually forced sync.
+        tree=r.git('rev-parse','main^{tree}')
+        commit='commit refs/heads/many\ncommitter Pilot <test@localhost> 1700000000 +0000\ndata 20\n[note local] sample\n'
+        stream=commit+f'from {self.base}\nM 040000 {tree} ""\n\n'+(commit+'\n')*80
+        r.git('fast-import','--quiet','--done',stdin=(stream+'done\n').encode())
+        r.git('update-ref','refs/heads/main',r.git('rev-parse','refs/heads/many'))
+        r.git('update-ref','-d','refs/heads/many')
         with patch.object(r,'private'):
             r.sync()
-            r.compact(r.head(),True)
-            self.assertEqual(r.git('rev-list','--count','main'),'20')
+            r.sync(force=True)
+            self.assertEqual(r.git('rev-list','--count','main'),'82')
+            self.assertFalse((r.HOME/'history.git/shallow').exists())
             self.f.write_text('works')
-            r.snapshot('deepseek','task','edit')
+            r.snapshot('deepseek','local','edit')
             r.sync()
-            self.assertEqual(r.git('rev-list','--count','main',repo=self.remote),'23')
+            self.assertEqual(r.git('rev-list','--count','main',repo=self.remote),'83')
             self.assertEqual(r.git('rev-parse','main',repo=self.remote),r.head())
             self.assertEqual(r.git('show','main:pair-lab/maker.gd',repo=self.remote),'works')
 if __name__=='__main__':unittest.main()

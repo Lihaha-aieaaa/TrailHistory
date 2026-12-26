@@ -2,6 +2,7 @@
 import json,unittest
 from unittest.mock import patch
 import recorder as r,report,test_recorder
+from test_segments import interactive,old_reset
 
 REPO='friend/demo'
 def run(tree,number=11,attempt=1,result='success',**replace):
@@ -105,10 +106,9 @@ class Actions(unittest.TestCase):
         cache=r.HOME/'actions.json'
         before=cache.read_bytes()
         with patch.object(r,'REPO',''):
-            cleanup=r.extension('cleanup')
-            cleanup.run(r,'clear',self.current)
+            old_reset(r)
             self.assertFalse(cache.exists())
-            cleanup.run(r,'undo',self.current)
+            interactive(r,'undo',self.current)
         self.assertEqual(cache.read_bytes(),before)
 
     def test_reverting_tree_does_not_count_the_same_run_twice(self):

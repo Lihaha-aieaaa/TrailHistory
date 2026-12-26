@@ -209,18 +209,30 @@ def test(src,root):
         assert (root/'TrailHistory-restored/src/demo.py').read_bytes()==b'n=2\r\n'
         messagebox.showinfo=lambda *args:None
         section(2)
-        press('管理本地记录…')
-        panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        from unittest.mock import patch
+        runtime=app.desktop_runtime()
+        auth=runtime.extension('owner_check')
         before=json.loads((app.STORE/'last.json').read_bytes())['head']
-        messagebox.askyesno=lambda *a,**kw:False
-        press('清空时间线')
-        assert json.loads((app.STORE/'last.json').read_bytes())['head']==before
-        messagebox.askyesno=lambda *a,**kw:True
-        press('清空时间线')
-        assert (app.STORE/'undo-clear/history.git').is_dir()
-        press('撤销清空')
-        assert json.loads((app.STORE/'last.json').read_bytes())['head']==before
-        panel.destroy()
+        # A simulated owner for this temporary home only. Never open a real OS prompt.
+        with patch.object(app,'desktop_runtime',return_value=runtime),patch.object(auth,'backend',return_value='fixture'), \
+             patch.object(auth,'verify',side_effect=[False,True]) as verify:
+            press('管理本地记录…')
+            panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+            def field(name):
+                return next(w for w in walk(panel) if w.winfo_name()==name)
+            for accepted in (False,True):
+                field('all').invoke()
+                field('review').invoke()
+                assert field('confirm').instate(['disabled'])
+                field('ack').invoke()
+                for digit in field('challenge').cget('text'):field('typed').insert('end',digit)
+                field('confirm').invoke()
+                window.update()
+                if not accepted:assert json.loads((app.STORE/'last.json').read_bytes())['head']==before
+            assert verify.call_count==2 and not (app.STORE/'undo-clear').exists()
+            assert runtime.extension('cleanup').preview(runtime)['steps']==0
+            assert (project/'src/demo.py').read_bytes()==b'n=2\r\n'
+            panel.destroy()
         other=root/'other project'
         other.mkdir()
         (other/'second.js').write_bytes(b'let y=42')

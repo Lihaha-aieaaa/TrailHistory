@@ -1,5 +1,6 @@
 // Native home and menu bar. The same CLI owns project selection and all record changes.
 import AppKit
+import LocalAuthentication
 
 let files = FileManager.default
 let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory(), isDirectory: true)
@@ -642,9 +643,44 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
 final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
+// Launched as a separate process from the project manager. No project data,
+// passwords or reusable approvals enter this process.
+private func verifyOwner(_ app: NSApplication) -> Never {
+    let prompts = [
+        "clear":["永久清空本地时间线","Permanently clear the local timeline","永久清空本機時間軸"],
+        "trim":["永久删除所选步骤的本地记录","Permanently remove the selected local steps","永久刪除選定步驟的本機記錄"],
+        "undo":["恢复本地时间线","Restore the local timeline","還原本機時間軸"],
+        "purge":["永久删除本地撤销副本","Permanently delete the local recovery copy","永久刪除本機復原副本"]
+    ]
+    let args = CommandLine.arguments
+    guard args.count == 4, let labels = prompts[args[2]],
+          let index = ["zh","en","zh-Hant"].firstIndex(of:args[3]),
+          let nonce = readLine(), nonce.utf8.count == 32,
+          nonce.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { exit(1) }
+    let context = LAContext()
+    context.touchIDAuthenticationAllowableReuseDuration = 0
+    guard context.canEvaluatePolicy(.deviceOwnerAuthentication,error:nil) else { exit(1) }
+    app.setActivationPolicy(.accessory)
+    DispatchQueue.main.async {
+        app.activate(ignoringOtherApps:true)
+        context.evaluatePolicy(.deviceOwnerAuthentication,localizedReason:labels[index]) { ok, error in
+            DispatchQueue.main.async {
+                context.invalidate()
+                guard ok && error == nil else { exit(1) }
+                FileHandle.standardOutput.write(Data("confirmed \(nonce)\n".utf8))
+                exit(0)
+            }
+        }
+    }
+    DispatchQueue.main.asyncAfter(deadline:.now()+40) { context.invalidate(); exit(1) }
+    app.run()
+    exit(1)
+}
+
 @main enum TrailDesktop {
     static func main() {
         let app = NSApplication.shared
+        if CommandLine.arguments.dropFirst().first == "--verify-owner" { verifyOwner(app) }
         let manager = Trail()
         app.setActivationPolicy(checking ? .accessory : .regular)
         app.delegate = manager

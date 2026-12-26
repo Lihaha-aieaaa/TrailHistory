@@ -209,6 +209,8 @@ def upgrade(claude=False,github=None,expected=None,enable=()):
         require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed')
     if github:
         require(not cfg.get('repo'),'Already bound to a repository')
+        require(not any((base/p).exists() for p in ('undo-clear','reset-stage','reset.json')),
+                'Resolve the existing recovery state before enabling remote sync')
         require(not (base/'history.git/shallow').exists(),'Cannot bind partial history')
         remote.configure(cfg,github,expected)
     paused=base/'paused'

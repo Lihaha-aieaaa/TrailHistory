@@ -41,11 +41,11 @@ def project_settings(r):
 def permission(r,kind):
     """Finish in-flight reads before an opt-out returns, including a hook waiting on stdin."""
     catalog=r.extension('adapters')
-    if kind not in catalog.optional():
-        yield catalog.enabled(kind,r.CFG)
-        return
+    # Hold the reader barrier for a whole event, never while waiting on stdin.
+    # Cleanup uses the same lock so it cannot split a tool call across archives.
     with r.lock('readers.lock'):
-        if catalog.CLIENTS[kind].bridge:
+        if kind not in catalog.optional():yield catalog.enabled(kind,r.CFG)
+        elif catalog.CLIENTS[kind].bridge:
             yield catalog.enabled(kind,r.CFG) and catalog.enabled(kind,project_settings(r)[2])
         else:yield kind in readers(r)
 

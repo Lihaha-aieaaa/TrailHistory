@@ -1,15 +1,23 @@
 """Bound local growth without removing commits, exports or review files."""
-import argparse,os,re,time
+import argparse,os,re,stat,time
 from pathlib import Path
 
-def usage(home):
+def usage(home,only=None):
+    # A removal preview counts precisely the local state that can be swapped.
+    # Even quota checks exclude other projects and installer rollback copies.
     totals={}
     def fail(e):raise e
     for directory,dirs,files in os.walk(home,onerror=fail):
-        if Path(directory)==home and "projects" in dirs:dirs.remove("projects")
+        root=Path(directory)
+        if root==home:
+            dirs[:]=[d for d in dirs if d not in ('projects','rollback') and (only is None or d in only)]
+        # Windows directory junctions are not always reported as symlinks.
+        if os.name=='nt':
+            dirs[:]=[d for d in dirs if not (root/d).lstat().st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT]
         for name in files:
-            path=Path(directory)/name
-            label=path.relative_to(home).parts[0] if directory!=str(home) else 'runtime'
+            if root==home and only is not None and name not in only:continue
+            path=root/name
+            label=path.relative_to(home).parts[0] if root!=home or only is not None else 'runtime'
             try:info=path.lstat()
             except FileNotFoundError:continue
             totals[label]=totals.get(label,0)+(info.st_blocks*512 if hasattr(info,'st_blocks') else info.st_size)
@@ -32,6 +40,7 @@ def stale(r):
     cutoff=time.time()-90*86400
     keep=set(re.findall(r'\[\w+ ([0-9a-f]{10})\]',r.git('log','--format=%s','main')))
     links={}
+    if any(r.host.linked(r.HOME/d) for d in ('current','links')):raise ValueError('Linked cursor folder')
     for p in (r.HOME/'current').glob('*'):
         if not re.fullmatch('[a-f0-9]{10}',p.name) or p.is_symlink() or not p.is_file():continue
         row=r.read(p)

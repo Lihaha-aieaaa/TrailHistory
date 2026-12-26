@@ -3,6 +3,7 @@ import os,subprocess,sys,unittest
 from pathlib import Path
 from unittest.mock import patch
 import cleanup,recorder as r,test_recorder
+from test_segments import interactive,old_reset
 
 CRASH="""
 import os,sys
@@ -22,7 +23,8 @@ def commit(path,data):
     write(path,data)
     if path.name=='reset.json' and data['phase']==point:os._exit(77)
 r.write=commit
-cleanup.run(r,op,key)
+from test_segments import interactive
+interactive(r,op,key)
 """
 
 class Recovery(unittest.TestCase):
@@ -31,7 +33,7 @@ class Recovery(unittest.TestCase):
         c.setUp()
         self.addCleanup(c.doCleanups)
         (r.HOME/'links').mkdir()
-        (r.HOME/'links'/'keep').write_text('sentinel')
+        r.write(r.HOME/'links/aaaaaaaaaa.json',dict(test='sentinel'))
         c.f.write_text('version two')
         self.key=r.snapshot('filesystem','local','change')
         local=patch.object(r,'REPO','')
@@ -56,14 +58,16 @@ class Recovery(unittest.TestCase):
             with self.subTest(point=point):
                 state=self.crash('clear',point)
                 if point=='committed':
-                    self.assertTrue(state['can_undo'])
-                    state=cleanup.run(r,'undo',self.key)
+                    self.assertIsNone(state['backup'])
+                    self.assertEqual(state['steps'],0)
+                    self.assertFalse((r.HOME/'links').exists())
+                    continue
                 self.assertEqual(state['head'],self.key)
                 self.assertFalse(state['backup'])
-                self.assertEqual((r.HOME/'links/keep').read_text(),'sentinel')
+                self.assertEqual(r.read(r.HOME/'links/aaaaaaaaaa.json')['test'],'sentinel')
 
     def test_undo_crash(self):
-        baseline=cleanup.run(r,'clear',self.key)['head']
+        baseline=old_reset(r)['head']
         for point in ('history.git','undo-clear/history.git','undo-clear/links','committed'):
             with self.subTest(point=point):
                 state=self.crash('undo',point)
@@ -74,7 +78,7 @@ class Recovery(unittest.TestCase):
                 else:self.assertEqual(state['head'],self.key)
 
     def test_purge_crash(self):
-        cleanup.run(r,'clear',self.key)
+        old_reset(r)
         self.assertEqual(self.crash('purge','undo-clear')['backup'],self.key)
         self.assertIsNone(self.crash('purge','committed')['backup'])
 
@@ -84,10 +88,24 @@ class Recovery(unittest.TestCase):
         with self.assertRaises(ValueError):r.snapshot('filesystem','local','change')
         self.assertEqual(r.head(),self.key)
 
+    def test_preview_and_removal_skip_unrelated_storage(self):
+        unwanted=('rollback','projects','share','reports','unrelated')
+        for name in unwanted:
+            folder=r.HOME/name
+            folder.mkdir()
+            (folder/'leave').write_bytes(b'preserved')
+        scan=os.scandir
+        def scoped(path):
+            if not isinstance(path,int):
+                self.assertFalse(any(Path(path).is_relative_to(r.HOME/name) for name in unwanted))
+            return scan(path)
+        with patch.object(os,'scandir',side_effect=scoped):interactive(r,'clear',self.key)
+        for name in unwanted:self.assertEqual((r.HOME/name/'leave').read_bytes(),b'preserved')
+
     def test_usage_only_before_and_after(self):
         storage=r.extension('storage')
         with patch.object(storage,'usage',wraps=storage.usage) as usage:
-            cleanup.run(r,'clear',self.key)
+            interactive(r,'clear',self.key)
             self.assertEqual(usage.call_count,2)
 
     def test_reader_cursor_after_undo(self):
@@ -97,10 +115,10 @@ class Recovery(unittest.TestCase):
         before['kimi-cli']['since']=2
         r.write(reader.path,before)
         reader=r.extension('sources').Reader(r,r.HOME/'fixtures')
-        cleanup.run(r,'clear',self.key)
+        old_reset(r)
         reader.poll()
         self.assertGreater(r.read(reader.path)['kimi-cli']['since'],2)
-        cleanup.run(r,'undo',self.key)
+        interactive(r,'undo',self.key)
         reader.poll()
         self.assertEqual(reader.state['kimi-cli']['since'],2)
         self.assertEqual(r.read(reader.path),before)

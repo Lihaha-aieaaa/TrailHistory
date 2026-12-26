@@ -157,7 +157,8 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
         task_data=tasks.analyze(events,data['collaboration'])
         quality=r.extension('quality')
         assessment=quality.assess(events,data,task_data)
-        info=dict(build=running_build if auto and running_build else r.build_id(),analysis=data['summary'])
+        info=dict(build=running_build if auto and running_build else r.build_id(),analysis=data['summary'],
+                  history_trimmed=(r.HOME/'trimmed.json').is_file())
         if auto:
             # Local hints are intentionally absent from the evidence model and all exports.
             try:r.extension('associations').decorate(r,events)
@@ -196,6 +197,13 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
                      notice='Project step index only. Original agent traces and source baseline are not included.')
             obj.update(format=4,source_replay=False,environment_verified=False)
             obj.update(info)
+            if standalone and not obj['base'] and (r.HOME/'history.git/shallow').is_file():
+                # The first retained event has no local parent. Its own snapshot
+                # is the earliest replayable state, not an inferred patch.
+                start=events[0]['commit']
+                roots=(r.HOME/'history.git/shallow').read_text(encoding='ascii').splitlines()
+                if roots==[start] and not any(e.get('unconfirmed') for e in events):
+                    obj.update(format=5,base=start,retained_start=True,complete_range=True)
             versions.export(path,data)
             tasks.export(path,task_data)
             quality.export(path,assessment)

@@ -2,6 +2,7 @@ import csv,tempfile,unittest
 from unittest.mock import patch
 from pathlib import Path
 import cleanup,recorder as r,replay,report,share,test_recorder,versions
+from test_segments import interactive,old_reset
 
 class Analysis(unittest.TestCase):
     def test_adjacent_only(self):
@@ -69,32 +70,32 @@ class Archive(unittest.TestCase):
             with self.assertRaises(ValueError):cleanup.run(r,'clear',self.last)
         with self.assertRaises(ValueError):cleanup.run(r,'clear',self.first)
         self.assertEqual(cleanup.run(r)['steps'],3)
-        state=cleanup.run(r,'clear',self.last)
+        state=old_reset(r)
         self.assertEqual(state['steps'],0)
         self.assertTrue(state['can_undo'])
         self.assertEqual(r.git('show','main:pair-lab/maker.gd'),'two')
         self.assertFalse((r.HOME/'links').exists())
         with self.assertRaises(RuntimeError):r.git('cat-file','-e',self.first)
         for name in ['reports','share','projects']:self.assertTrue((r.HOME/name/'keep').exists())
-        self.assertEqual(cleanup.run(r,'undo',self.last)['head'],self.last)
+        self.assertEqual(interactive(r,'undo',self.last)['head'],self.last)
         self.assertEqual((r.HOME/'links/keep').read_text(),'ok')
         self.assertEqual(self.c.f.read_text(),'unrecorded')
     def test_purge(self):
-        cleanup.run(r,'clear',self.last)
+        old_reset(r)
         self.c.f.write_text('next')
         r.snapshot('filesystem','local','change')
-        with self.assertRaises(ValueError):cleanup.run(r,'undo',self.last)
-        with self.assertRaises(ValueError):cleanup.run(r,'purge',self.first)
-        self.assertFalse(cleanup.run(r,'purge',self.last)['backup'])
+        with self.assertRaises(ValueError):interactive(r,'undo',self.last)
+        with self.assertRaises(ValueError):interactive(r,'purge',self.first)
+        self.assertFalse(interactive(r,'purge',self.last)['backup'])
         self.assertEqual(r.git('show','main:pair-lab/maker.gd'),'next')
         r.git('fsck','--strict')
     def test_new_links_and_symlinks(self):
-        cleanup.run(r,'clear',self.last)
+        old_reset(r)
         (r.HOME/'links').mkdir()
         self.assertFalse(cleanup.run(r)['can_undo'])
-        with self.assertRaises(ValueError):cleanup.run(r,'undo',self.last)
+        with self.assertRaises(ValueError):interactive(r,'undo',self.last)
         (r.HOME/'undo-clear/current').symlink_to(r.ROOT,target_is_directory=True)
-        with self.assertRaises(ValueError):cleanup.run(r,'purge',self.last)
+        with self.assertRaises(ValueError):interactive(r,'purge',self.last)
         self.assertTrue(self.c.f.exists())
     def test_failure_rollback(self):
         rename=Path.rename
@@ -102,7 +103,7 @@ class Archive(unittest.TestCase):
             if p.parent.name=='reset-stage' and p.name=='last.json':raise OSError('fault')
             return rename(p,to)
         with patch.object(Path,'rename',fail):
-            with self.assertRaises(OSError):cleanup.run(r,'clear',self.last)
+            with self.assertRaises(OSError):interactive(r,'clear',self.last)
         self.assertEqual(cleanup.run(r)['head'],self.last)
         self.assertEqual(r.read(r.HOME/'last.json')['head'],self.last)
 

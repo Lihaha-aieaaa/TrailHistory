@@ -38,9 +38,11 @@ jobs:
           with open(os.environ['GITHUB_PATH'],'a') as out: print(dest,file=out)
       - run: node tests/bridge.mjs python
       - run: python -IB selftest.py
-      - name: Verify parent process lookup on this OS
+      - name: Verify parent process lookup and owner verification on this OS
         if: runner.os != 'macOS'
-        run: python -B -m unittest discover -s tests -p test_process_origin.py -v
+        run: |
+          python -B -m unittest discover -s tests -p test_process_origin.py -v
+          python -B -m unittest discover -s tests -p test_owner_check.py -v
       - if: runner.os == 'macOS'
         run: python -IB test_suite.py
       - run: python -IB tests/portable.py
@@ -141,6 +143,12 @@ jobs:
         run: python -IB tests/timeline_desktop.py packages/trial/TrailHistory
       - if: runner.os == 'Linux'
         run: xvfb-run -a python -IB tests/timeline_desktop.py packages/trial/TrailHistory
+      - name: Test owner interaction with simulated approval only
+        if: runner.os != 'Linux'
+        run: python -IB tests/removal_panel.py packages/trial/TrailHistory
+      - name: Test owner interaction with simulated approval only
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -IB tests/removal_panel.py packages/trial/TrailHistory
       - name: Upgrade retained previous versions on Windows and macOS
         if: runner.os != 'Linux'
         run: python -IB tests/upgrades.py packages/trial/TrailHistory
@@ -155,3 +163,19 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 2
+
+  nixos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          enable_kvm: true
+          nix_path: nixpkgs=https://github.com/NixOS/nixpkgs/archive/a70507a5bf7d2cf17e49402ec3da4471a4d2867d.tar.gz
+      - name: Build Nix package and test the window and installer
+        run: nix-build ./default.nix -A tests.smoke --no-out-link
+      - name: Test login and recording inside NixOS without nix-ld
+        run: nix-build ./default.nix -A tests.nixos --no-out-link

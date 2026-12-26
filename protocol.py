@@ -99,6 +99,10 @@ def parse(events,stream,builtins):
 def ingest(r,argv):
     if argv:raise ValueError('Pass a single v1 event on standard input')
     row=parse(r.extension('events'),sys.stdin.buffer,r.extension('adapters').CLIENTS)
+    with r.lock('readers.lock'):
+        return _record(r,row)
+
+def _record(r,row):
     require_active(r)
     if (r.HOME/'paused').exists():raise ValueError('Recording unavailable')
     if row['adapter'] not in configured(r):raise ValueError('Adapter not enabled here')

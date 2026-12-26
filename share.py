@@ -118,7 +118,23 @@ def validate(folder,source):
     require({'assistant','user'}<=roles,'缺少真实用户或模型消息')
     return hashes,len(data['unsure'])
 
+def generation(r):
+    path=r.HOME/'trimmed.json'
+    require(not r.host.linked(path) and not (r.HOME/'reset.json').exists(),'请等待本地清理完成')
+    if not path.exists():return 0
+    value=r.read(path,{}).get('generation')
+    require(type(value)==int and value>0,'无法核对留档状态')
+    return value
+
+def check_link(r,link,stamp):
+    require(stamp==generation(r),'本地留档已清理，请重新清洗复核整个原始会话')
+    if stamp:
+        row=r.relationship(link['round'])
+        require(row.get('session')==link['session'] and row.get('agent')=='codex'
+                and not row.get('retrospective'),'该轮次已不在本地留档中')
+
 def prepare(r,base,source,task):
+    stamp=generation(r)
     check(source,r)
     before=digest(source)
     base.mkdir(mode=0o700,exist_ok=True)
@@ -131,17 +147,23 @@ def prepare(r,base,source,task):
         and result['secret_lines']==[] and result['model']['ran'] and result['gitleaks']['ran'],'清洗未通过')
     hashes,unsure=validate(folder,source)
     require(before==hashes[0],'原始会话有更新，请待会话结束后重新清洗')
-    (folder/'checks.json').write_text(json.dumps(hashes))
+    require(stamp==generation(r),'留档已变化，请重新选择会话')
+    # Keep old check lists usable only on never-trimmed archives.
+    (folder/'checks.json').write_text(json.dumps(dict(hashes=hashes,generation=stamp)))
     if sys.stdout is not None:print('仅本机，整个会话。需逐行复核 trace.cleaned.jsonl 和 trace.review.json，疑点',unsure,folder)
     return folder
 
 def draft(r,link,folder,meta,confirm=None):
     require(confirm is not None or sys.stdin.isatty(),'仅支持交互复核')
     require(folder.parent==r.HOME/'share' and folder.resolve()==folder and folder.name.startswith(link['round']+'-'),'请指定同一轮清洗目录名称')
+    receipt=json.loads((folder/'checks.json').read_bytes())
+    if isinstance(receipt,list):receipt=dict(hashes=receipt,generation=0)
+    stamp=receipt.get('generation')
+    check_link(r,link,stamp)
     source=locate(r,link)
     check(source,r)
     hashes,unsure=validate(folder,source)
-    require(hashes==json.loads((folder/'checks.json').read_bytes()),'清洗文件或原件已变化，需重新清洗复核')
+    require(hashes==receipt.get('hashes'),'清洗文件或原件已变化，需重新清洗复核')
     require(all(v.strip() and not v.startswith('-') and not r.BLOCK.search(v) and v.isprintable() for v in meta.values())
             and len(meta['title'])<=120,'请检查标题、备注和结果')
     with tempfile.TemporaryDirectory(dir=r.HOME) as tmp:
@@ -150,11 +172,14 @@ def draft(r,link,folder,meta,confirm=None):
     code=hashlib.sha256(json.dumps([hashes,meta],sort_keys=True).encode()).hexdigest()[:12]
     require(meta.get('outcome') in ('worked','partly','failed','unsure'),'请检查结果')
     if confirm is None:print(folder,'疑点',unsure,meta)
-    answer=(confirm or input)('确认已逐行复核整份会话、疑点及备注，有权分享且无隐私，发送到 CommonTraces 私有草稿请输入 DRAFT '+code+' > ')
+    warning='本地已清理，原始会话仍可能包含已清理的步骤。' if stamp else ''
+    answer=(confirm or input)(warning+'确认已逐行复核整份会话、疑点及备注，有权分享且无隐私，发送到 CommonTraces 私有草稿请输入 DRAFT '+code+' > ')
     require(answer=='DRAFT '+code,'已取消')
     require(locate(r,link)==source and validate(folder,source)[0]==hashes,'复核后内容或权限已变化')
-    result=cli('upload',str(folder/'trace.cleaned.jsonl'),'--no-images','--yes',
-               '--title',meta['title'],'--notes',meta['notes'],'--outcome',meta['outcome'])
+    with r.lock('push.lock'):
+        check_link(r,link,stamp)
+        result=cli('upload',str(folder/'trace.cleaned.jsonl'),'--no-images','--yes',
+                   '--title',meta['title'],'--notes',meta['notes'],'--outcome',meta['outcome'])
     require(result.get('uploaded') is True and result['images']==0 and result.get('anonymous') is False
         and not result.get('published') and not result.get('url') and result.get('review_url','').startswith('https://commontraces.org/'),
         '草稿状态不明，请在网站核对，不要重复上传')

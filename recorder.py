@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 VERSION='1.0.0-rc.5'
-RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
+RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -244,6 +244,9 @@ def round_link(kind,task,data,start):
     path=directory/(task+'.json')
     existing=relationship(task)
     if existing and not start:return existing
+    if (start and data.get('turn_id') not in (None,'') and (HOME/'trimmed.json').exists()
+            and extension('segments').dismissed(context(),kind,task)):
+        return None
     adapters=extension('adapters')
     spec=adapters.CLIENTS[kind]
     mode,parent=adapters.identity(kind,data,lambda path:origin(path,sid))
@@ -426,23 +429,6 @@ def private():
     info=json.loads(execute([GH,'api','repos/'+REPO,'--hostname','github.com'],timeout=25))
     extension('remote').verify(info,REPO,REPO_ID)
 
-def compact(target,force=False):
-    # Build replacement first. No local changes are dropped when the remote is behind.
-    path=HOME/'history.git'
-    if not force and int(git('rev-list','--count','main'))<=80 and sum(x.stat().st_size for x in path.rglob('*') if x.is_file())<32*1024**2:return
-    with tempfile.TemporaryDirectory(dir=HOME,prefix='trim-') as td:
-        new=Path(td)/'next.git'
-        execute([GIT,'init','--bare','-b','main',str(new)])
-        git('fetch','--no-tags','--depth=20',path.as_uri(),'refs/heads/main:refs/heads/main',repo=new)
-        if git('rev-parse','main',repo=new)!=target or head()!=target or synced()!=target:return
-        git('fsck','--no-dangling',repo=new)
-        old=HOME/'previous.git'
-        path.rename(old)
-        try:new.rename(path)
-        except BaseException:
-            old.rename(path);raise
-        host.remove_tree(old)
-
 def sync(force=False):
     with lock('push.lock'):
         with lock('capture.lock'):
@@ -455,7 +441,6 @@ def sync(force=False):
         if not remote or remote[0]!=target:raise RuntimeError('remote head mismatch')
         with lock('capture.lock'):
             write(HOME/'sync.json',{'head':target,'time':int(time.time())})
-            if target==head():compact(target)
         print('synced',target[:12],flush=True)
 
 def notice(where,msg=None):

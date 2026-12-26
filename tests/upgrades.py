@@ -171,7 +171,8 @@ def trial(src,prior,version,mode):
 def main(src):
     exe=src/('python/python.exe' if os.name=='nt' else 'python/bin/python3.13')
     # Two different RC.5 bundles share their marketing version.
-    for version,commit in [*PREVIOUS.items(),('1.0.0-rc.5','ea0010922b2631fffd4e95e770e166eb191d82d1')]:
+    for version,commit in [*PREVIOUS.items(),('1.0.0-rc.5','ea0010922b2631fffd4e95e770e166eb191d82d1'),
+                           ('1.0.0-rc.5','b4487954c7dd6eba351084215cbe03a07f35c8a5')]:
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve()
             home=root/'demo account'

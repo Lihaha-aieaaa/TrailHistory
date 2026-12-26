@@ -144,49 +144,30 @@ def scope_panel(window,row,tr):
     else:label(tr('暂无后台计数'))
     label(tr('计数仅包括本次后台进程，约每 10 秒写入一次。钩子、手动命令和报告扫描另计。'))
 
-def cleanup_panel(window,run,tr,selected='default'):
-    import tkinter as tk
-    from tkinter import ttk,messagebox,simpledialog
-    panel=tk.Toplevel(window)
-    panel.title(tr('管理本地记录…'))
-    panel.transient(window)
-    panel.grab_set()
-    body=ttk.Frame(panel,padding=20)
-    body.pack(fill='both',expand=True)
-    registry=STORE/'projects.json'
-    projects=json.loads(registry.read_bytes()) if registry.exists() else {}
-    chooser=ttk.Combobox(body,state='readonly',values=['default',*[k for k,v in projects.items() if not v.get('archived')]])
-    chooser.pack(fill='x')
-    chooser.set(selected)
-    area=ttk.Frame(body)
-    area.pack(fill='both',expand=True)
-    def refresh(event=None,state=None):
-        for widget in area.winfo_children():widget.destroy()
-        args=(STORE/'recorder.py','--project',chooser.get(),'cleanup')
-        if state is None:state=json.loads(run(*args))
-        def label(text):
-            ttk.Label(area,text=text,wraplength=450).pack(anchor='w',pady=5)
-        label(state['project'])
-        label(f"{state['steps']} {tr('步骤')}   ·   {state['archive_bytes']/1048576:.2f} MiB   ·   {tr('撤销副本')} {state['backup_bytes']/1048576:.2f} MiB")
-        if not state['local']:
-            label(tr('已同步或已归档的项目不能重置。'))
-            return
-        label(tr('保留最新留档源码作为起点，旧记录移到撤销副本。原项目、导出和草稿不动。产生新步骤后将无法直接撤销。'))
-        def action(op,title,prompt):
-            def confirm():
-                text=state['project']+'\n\n'+tr(prompt)
-                if op=='purge':
-                    if simpledialog.askstring(tr(title),text,parent=panel)!='DELETE':return
-                elif not messagebox.askyesno(tr(title),text,parent=panel,default='no'):return
-                result=run(*args,op,'--confirm',state['head'] if op=='clear' else state['backup'])
-                refresh(state=json.loads(result))
-            ttk.Button(area,text=tr(title),command=confirm).pack(fill='x',pady=5)
-        if state['backup']:
-            if state['can_undo']:action('undo','撤销清空','恢复原时间线，不会改动项目文件。')
-            action('purge','永久删除撤销副本','删除后无法撤销。请键入 DELETE 确认。')
-        elif state['steps']:action('clear','清空时间线','保留最新留档源码作为起点，旧记录移到撤销副本。原项目、导出和草稿不动。产生新步骤后将无法直接撤销。')
-    chooser.bind('<<ComboboxSelected>>',refresh)
-    refresh()
+def desktop_runtime():
+    spec=importlib.util.spec_from_file_location('desktop_runtime',STORE/'recorder.py')
+    r=importlib.util.module_from_spec(spec)
+    sys.modules[spec.name]=r
+    spec.loader.exec_module(r)
+    return r
+
+def cleanup_panel(window,tr,selected='default',language='zh'):
+    from tkinter import messagebox
+    # An earlier installation only knows the old CLI reset. Never fall back to it.
+    if not all((STORE/name).is_file() for name in ('owner_check.py','segments.py')):
+        messagebox.showinfo(tr('需要更新'),tr('请先点击「检查并安装更新」。'),parent=window)
+        return
+    runtime=desktop_runtime()
+    registry=runtime.extension('projects')
+    projects=['default',*[k for k,v in registry.entries(runtime).items() if not v.get('archived')]]
+    def preview(name):
+        target=registry.bind(runtime,name)
+        return target.extension('cleanup').preview(target)
+    def apply(name,state,op,lo,hi,panel):
+        target=registry.bind(runtime,name)
+        return target.extension('cleanup').apply(target,state,op,lo,hi,panel,language)
+    return local_module('removal_panel').open_panel(window,projects,selected,preview,apply,tr,
+        runtime.extension('owner_check').backend(),labels=(catalog.names(),local_module('version_view').ACTIONS,language))
 
 def main():
     import tkinter as tk
@@ -420,10 +401,7 @@ def main():
             if not (STORE/'connections.py').exists():
                 messagebox.showinfo(tr('需要更新'),tr('请先点击「检查并安装更新」。'))
                 return
-            spec=importlib.util.spec_from_file_location('desktop_runtime',STORE/'recorder.py')
-            r=importlib.util.module_from_spec(spec)
-            sys.modules[spec.name]=r
-            spec.loader.exec_module(r)
+            r=desktop_runtime()
             def change(*args):
                 restart=cfg['manual'] and not cfg.get('autostart') and updater.platform_host().stop_watcher(STORE,for_upgrade=True)
                 try:
@@ -451,7 +429,7 @@ def main():
         note(settings,tr('项目')+'  ·  '+row['name'])
         project_actions=line(settings)
         if (STORE/'cleanup.py').is_file() and not archived:
-            action(project_actions,'管理本地记录…',lambda:cleanup_panel(window,run,tr,current.get()))
+            action(project_actions,'管理本地记录…',lambda:cleanup_panel(window,tr,current.get(),code()))
         if managed and row['name']!='default':
             def archive():
                 title=tr('恢复项目' if archived else '归档项目')

@@ -5,7 +5,7 @@ esc=html.escape
 NAMES={'external':'外部工具','codex':'Codex','deepseek':'DeepSeek','claude':'Claude','kimi':'Kimi','zcode':'ZCode','gemini':'Gemini',
        'antigravity':'Antigravity','filesystem':'文件监听','other':'其他任务','manual':'手动',
        'git':'Git 补录','note':'说明','request':'需求补录','backup':'历史备份'}
-ACTIONS={'delegation-pending':'上游未确认','prompt':'收到需求','subagent':'子代理事件','test':'验证',
+ACTIONS={'boundary':'清理衔接点','delegation-pending':'上游未确认','prompt':'收到需求','subagent':'子代理事件','test':'验证',
          'edit':'编辑','shell':'终端改动','change':'文件变化','checkpoint':'检查点','gap':'其他任务 · 已隐藏'}
 EDGES={'root':'主会话','unknown':'角色未确认','call':'跨模型调用','native':'原生子代理','declared':'指定接力',
        'candidate':'候选上游 · 未合并','unresolved':'上游未确认'}
@@ -522,6 +522,10 @@ def document(path,obj,group,auto,data,languages,task_data,assessment,mark):
     if obj.get('source_replay'):
         notice='含完整受监控基线源码和补丁，请勿直接公开。解压后运行 python3 -I replay.py 逐步核验。运行环境和素材未打包。'
     omissions='' if obj['complete_range'] else '<p>部分历史缺失或含其他任务，无法完整重放。</p>'
+    if obj.get('retained_start'):
+        omissions+='<p>从最早保留的快照开始重放。第 0 步与第 1 步源码相同，更早的差异不在本机。</p>'
+    if obj.get('history_trimmed'):
+        omissions+='<p>部分本地记录已清理。只重放保留的源码状态，原始会话未改动。</p>'
     options,strip=version_select(data)
     task_choice,task_cards=task_controls(task_data)
     sources=''.join(f'<option value="{esc(a)}"'+('' if a in NAMES else ' data-custom')+f'>{label(a)}</option>' for a in actors)

@@ -2,6 +2,7 @@ import importlib.util,json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 import recorder
+from test_segments import interactive,old_reset
 
 class Installer(unittest.TestCase):
     def setUp(self):
@@ -143,10 +144,9 @@ class Installer(unittest.TestCase):
         for project in (primary,secondary):
             (project.ROOT/'model.js').write_text('let a=2;')
             key=project.snapshot('filesystem','local','change')
-            cleanup=project.extension('cleanup')
-            cleanup.run(project,'clear',key)
+            old_reset(project)
             with patch.object(project.host,'remove_tree',side_effect=PermissionError('readonly')):
-                with self.assertRaises(PermissionError):cleanup.run(project,'undo',key)
+                with self.assertRaises(PermissionError):interactive(project,'undo',key)
             self.assertEqual(project.read(project.HOME/'reset.json')['phase'],'committed')
             saved.append((project,key))
         # An interrupted undo should not require the broken installed helper to work first.

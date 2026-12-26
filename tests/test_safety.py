@@ -78,6 +78,30 @@ class Share(unittest.TestCase):
         self.assertEqual(args[0],str(self.folder/'trace.cleaned.jsonl'))
         self.assertIn('--no-images',args)
         self.assertFalse({'--force','--anonymous','--publish'}.intersection(args))
+    def test_removal_requires_new_local_review_before_draft(self):
+        original=self.source.read_bytes()
+        def approve(prompt):return 'DRAFT '+prompt.split()[-2]
+        r.write(r.HOME/'trimmed.json',dict(generation=71))
+        with self.assertRaises(ValueError):self.attempt(lambda prompt:self.fail('outdated review'))
+        self.assertTrue((self.folder/'trace.cleaned.jsonl').is_file())
+        key=self.link['round']
+        (r.HOME/'links').mkdir()
+        r.write(r.HOME/'links'/(key+'.json'),self.link)
+        self.folder=share.prepare(r,r.HOME/'share',self.source,key)
+        def change(prompt):
+            self.assertIn('已清理',prompt)
+            r.write(r.HOME/'trimmed.json',dict(generation=72))
+            return approve(prompt)
+        with self.assertRaises(ValueError):self.attempt(change)
+        self.assertFalse(self.sent)
+        self.folder=share.prepare(r,r.HOME/'share',self.source,key)
+        self.attempt(approve)
+        self.assertEqual(1,len(self.sent))
+        self.assertEqual(original,self.source.read_bytes())
+        (r.HOME/'links'/(key+'.json')).unlink()
+        with self.assertRaises(ValueError):self.attempt(approve)
+        self.assertEqual(1,len(self.sent))
+
     def test_revoked(self):
         def revoke(prompt):
             self.allowed=False

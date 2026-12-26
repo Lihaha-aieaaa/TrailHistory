@@ -171,6 +171,8 @@ def open_panel(parent,r,change,refresh):
         page.grab_set()
         page.protocol('WM_DELETE_WINDOW',lambda:(page.destroy(),win.grab_set()))
         ttk.Label(page,text=tr('逐行检查完整会话、疑点和备注，尤其是姓名、路径和未公开信息。')).pack(pady=5)
+        if share.generation(r):
+            ttk.Label(page,text=tr('本地清理不会裁剪原始会话。分享整份会话可能再次包含已清理的步骤。'),wraplength=550).pack(pady=4)
         tabs=ttk.Notebook(page)
         tabs.pack(fill='both',expand=True)
         for filename in ('trace.cleaned.jsonl','trace.review.json'):

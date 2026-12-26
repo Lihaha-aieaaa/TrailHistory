@@ -13,7 +13,8 @@ STATES={
     'merged':('已合入','Merged','已合併'),
     'side':('未合入','Not merged','未合併'),
     'unknown':('关系未定','Uncertain','關係未定')}
-ACTIONS={'prompt':('任务开始','Request','任務開始'),'subagent':('子代理启动','Subagent started','子代理啟動'),
+ACTIONS={'boundary':('清理衔接点','Retained source boundary','清理銜接點'),
+         'prompt':('任务开始','Request','任務開始'),'subagent':('子代理启动','Subagent started','子代理啟動'),
          'test':('验证','Check','驗證'),'edit':('编辑','Edit','編輯'),'shell':('命令','Shell','指令'),
          'checkpoint':('保存进度','Checkpoint','儲存進度'),'change':('源码变化','Source change','原始碼變更'),
          'request':('需求记录','Request','需求記錄')}
@@ -157,6 +158,13 @@ def archive(r,t):
             detail=t('选择为比较基准，可查看从起点到任一版本的净变化。',
                      'Set this as the base to compare later versions with the initial tree.',
                      '設為比較基準，可查看從起點到任一版本的淨變更。')
+        if not first and baseline['action']=='retained':
+            caption=t('清理后保留的起点','Retained baseline','清理後保留的起點')
+        if any(e['source']=='note' and e['action']=='boundary' for e in batch):
+            caption=t(*ACTIONS['boundary'])
+            detail=t('展示保留源码之间的净变化。已移除区间的步骤和单步差异不可用，不计作模型修改。',
+                     'Net changes between retained snapshots. The intervening steps and individual diffs are unavailable. No author is implied.',
+                     '顯示保留原始碼之間的淨變化。已移除區間的步驟和單步差異無法取得，不計為模型修改。')
         if pos==0 and not baseline:
             link['boundary']=True
             detail=t('较早的历史未保存在本机。','Earlier history is not retained locally.','較早的歷史未保存在本機。')
