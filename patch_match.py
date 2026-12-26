@@ -24,7 +24,8 @@ def describe(r,path):
             not (r.ROOT.is_relative_to(cwd) or r.accepts_directory(cwd))):
         raise ValueError('Unrelated session')
     src=meta.get('source')
-    role='cli' if src in ('cli','exec') else 'subagent' if isinstance(src,dict) and 'subagent' in src else ''
+    role=('subagent' if meta.get('thread_source')=='subagent' or (isinstance(src,dict) and 'subagent' in src)
+          else 'cli' if src in ('cli','exec') else 'desktop/IDE' if src=='vscode' else '')
     return dict(file=path.relative_to(r.SESSIONS).as_posix(),alias=alias,identity=[st.st_dev,st.st_ino],size=st.st_size,role=role)
 
 def timestamp(prefix):

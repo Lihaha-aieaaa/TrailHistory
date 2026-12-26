@@ -8,6 +8,10 @@ WORDS={
     '全部分支':('All branches','所有分支'),
     '刷新':('Refresh','重新整理'),
     '离线报告':('Offline report','離線報告'),
+    '复制协作提示词':('Copy collaboration prompt','複製協作提示詞'),
+    '已复制协作提示词':('Collaboration prompt copied','已複製協作提示詞'),
+    '复制失败，请重试。':('Copy failed. Try again.','複製失敗，請重試。'),
+    '仅显示部分内容':('Showing partial text','僅顯示部分內容'),
     '搜索':('Find','搜尋'),
     '设为基准':('Set base','設為基準'),
     '清除基准':('Clear base','清除基準'),
@@ -78,7 +82,8 @@ class TimelineView:
         self.mode='archive'
         self.busy=False
         self.timer=None
-        self.show_patch=False
+        self.preview=None
+        self.context_buttons=[]
         self.title(f'{self.tr("时间线")}  ·  {title}  —  TrailHistory')
         w=min(1190,max(770,self.winfo_screenwidth()-70))
         h=min(760,max(530,self.winfo_screenheight()-105))
@@ -101,7 +106,6 @@ class TimelineView:
         self.body=font.Font(self,family=family,size=unit)
         self.bold=font.Font(self,family=family,size=unit,weight='bold')
         self.small=font.Font(self,family=family,size=unit-1)
-        self.height=max(60,2*self.body.metrics('linespace')+24)
         self.query=tk.StringVar(self)
         self.count=tk.StringVar(self)
         self.status=tk.StringVar(self)
@@ -119,7 +123,7 @@ class TimelineView:
         self.detail_panel(right)
         self.bind('<Control-f>',self.focus_search)
         if self.tk.call('tk','windowingsystem')=='aqua':self.bind('<Command-f>',self.focus_search)
-        self.bind('<Escape>',lambda e:self.close_diff() if self.show_patch else self.destroy())
+        self.bind('<Escape>',lambda e:self.close_preview() if self.preview else self.destroy())
         self.fetch('archive')
 
     def tr(self,key):
@@ -129,10 +133,14 @@ class TimelineView:
         from tkinter import ttk
         bar=ttk.Frame(self,style='Paper.TFrame',padding=(14,12))
         bar.pack(fill='x')
-        self.report=ttk.Button(bar,text=self.tr('离线报告')+' ↗',command=report)
+        actions=ttk.Frame(bar,style='Paper.TFrame')
+        actions.pack(side='right')
+        self.report=ttk.Button(actions,text=self.tr('离线报告')+' ↗',width=0,command=report)
         self.report.pack(side='right')
-        self.refresh=ttk.Button(bar,text='↻ '+self.tr('刷新'),command=self.reload)
+        self.refresh=ttk.Button(actions,text='↻ '+self.tr('刷新'),width=0,command=self.reload)
         self.refresh.pack(side='right',padx=(6,8))
+        self.guide_button=ttk.Button(actions,text=self.tr('复制协作提示词'),width=0,command=self.copy_guide)
+        self.guide_button.pack(side='right')
         self.archive_button=ttk.Button(bar,text=self.tr('留档版本'),width=0,command=lambda:self.fetch('archive'))
         self.git_button=ttk.Button(bar,text=self.tr('Git 分支'),width=0,command=lambda:self.fetch('git'))
         self.archive_button.pack(side='left')
@@ -141,6 +149,26 @@ class TimelineView:
         self.branch.bind('<<ComboboxSelected>>',lambda _:self.reload())
         self.project=ttk.Label(bar,text=title,style='Paper.TLabel',font=self.bold,anchor='w')
         self.project.pack(side='left',fill='x',expand=True)
+        def arrange(event):
+            needed=actions.winfo_reqwidth()+self.archive_button.winfo_reqwidth()+self.git_button.winfo_reqwidth()+158
+            side='right' if event.width>=needed else 'bottom'
+            if actions.pack_info()['side']!=side:actions.pack_configure(side=side,anchor='e',pady=0 if side=='right' else (5,0))
+        bar.bind('<Configure>',arrange)
+
+    def copy_guide(self):
+        """Only the static collaboration guide may be copied by the app."""
+        import tkinter as tk
+        def copy(data):
+            self.status.set(self.tr('复制失败，请重试。'))
+            if not isinstance(data,dict) or data.get('notice')!='' or data.get('truncated') is not False:return
+            text=data.get('text')
+            if not isinstance(text,str) or not text.strip():return
+            try:
+                self.clipboard_clear()
+                self.clipboard_append(text)
+            except tk.TclError:return
+            self.status.set(self.tr('已复制协作提示词'))
+        if not self.busy:self.request(('guide',),copy)
 
     def graph_panel(self,parent):
         import tkinter as tk
@@ -160,8 +188,7 @@ class TimelineView:
         foot.pack(fill='x',side='bottom')
         ttk.Label(foot,textvariable=self.count,style='Small.TLabel').pack(side='right')
         ttk.Label(foot,textvariable=self.status,style='Small.TLabel').pack(side='left',fill='x',expand=True)
-        self.graph=tk.Canvas(parent,bg=self.paper,highlightthickness=0,bd=0,takefocus=1,
-                             width=300,height=220,yscrollincrement=self.height)
+        self.graph=tk.Canvas(parent,bg=self.paper,highlightthickness=0,bd=0,takefocus=1,width=300,height=220)
         self.vbar=ttk.Scrollbar(parent,orient='vertical',command=self.scroll)
         self.hbar=ttk.Scrollbar(parent,orient='horizontal',command=self.graph.xview)
         self.vbar.pack(side='right',fill='y')
@@ -180,7 +207,7 @@ class TimelineView:
         from tkinter import ttk
         top=ttk.Frame(parent,style='Paper.TFrame')
         top.pack(fill='x')
-        self.back=ttk.Button(top,text='‹ '+self.tr('返回详情'),command=self.close_diff,width=0)
+        self.back=ttk.Button(top,text='‹ '+self.tr('返回详情'),command=self.close_preview,width=0)
         self.heading_label=ttk.Label(top,textvariable=self.heading,style='Status.TLabel',width=1)
         self.heading_label.pack(side='left',fill='x',expand=True)
         ttk.Label(parent,textvariable=self.item_title,style='Paper.TLabel',font=self.bold,width=1).pack(fill='x',pady=(6,9))
@@ -205,6 +232,8 @@ class TimelineView:
             return text
         self.info=text_area(False)
         self.diff=text_area(True)
+        self.context=text_area(False)
+        self.context.tag_configure('quiet',foreground=self.quiet,spacing3=6)
         self.info.master.tkraise()
         for name,color in [('ok',self.ok),('warn',self.colors[3]),('bad',self.bad),('quiet',self.quiet)]:
             self.info.tag_configure(name,foreground=color)
@@ -213,18 +242,20 @@ class TimelineView:
         self.diff.tag_configure('minus',background=self.tint[1],foreground=self.bad)
         self.diff.tag_configure('hunk',foreground=self.colors[0],background=self.active)
         self.diff.tag_configure('quiet',foreground=self.quiet)
-        controls=ttk.Frame(parent,style='Paper.TFrame')
+        self.changes=ttk.Frame(parent,style='Paper.TFrame')
+        self.changes.pack(fill='x')
+        controls=ttk.Frame(self.changes,style='Paper.TFrame')
         controls.pack(fill='x',pady=(8,0))
         self.pin=ttk.Button(controls,text=self.tr('设为基准'),width=0,command=self.toggle_base)
         self.pin.pack(side='left')
         self.compare_button=ttk.Button(controls,text=self.tr('比较'),width=0,command=self.compare)
         self.compare_button.pack(side='left',padx=6)
-        line=ttk.Frame(parent,style='Paper.TFrame')
+        line=ttk.Frame(self.changes,style='Paper.TFrame')
         line.pack(fill='x',pady=(12,6))
         self.patch_button=ttk.Button(line,text=self.tr('查看差异'),command=self.patch,state='disabled')
         self.patch_button.pack(side='right')
         ttk.Label(line,textvariable=self.files_title,style='Meta.TLabel').pack(side='left')
-        files=ttk.Frame(parent,style='Paper.TFrame')
+        files=ttk.Frame(self.changes,style='Paper.TFrame')
         files.pack(fill='x')
         self.files=tk.Listbox(files,height=5,bd=0,highlightthickness=0,activestyle='none',exportselection=False,
                               selectbackground=self.active,selectforeground=self.ink,bg=self.paper,fg=self.ink)
@@ -252,16 +283,16 @@ class TimelineView:
                 self.timer=self.after(35,poll)
                 return
             self.busy=False
-            self.status.set('')
-            for widget in (self.refresh,self.archive_button,self.git_button):
+            self.status.set('' if data else self.tr('加载失败，请刷新重试。'))
+            for widget in (self.refresh,self.archive_button,self.git_button,self.guide_button,*self.context_buttons):
                 widget.state(['!disabled'])
             self.branch.configure(state='readonly')
             done(data)
-            if not data:self.status.set(self.tr('加载失败，请刷新重试。'))
             self.enable_patch()
         self.busy=True
         self.status.set(self.tr('加载中…'))
-        for widget in (self.refresh,self.archive_button,self.git_button,self.patch_button,self.pin,self.compare_button):
+        for widget in (self.refresh,self.archive_button,self.git_button,self.guide_button,
+                       self.patch_button,self.pin,self.compare_button,*self.context_buttons):
             widget.state(['disabled'])
         self.branch.configure(state='disabled')
         threading.Thread(target=run,daemon=True).start()
@@ -278,10 +309,15 @@ class TimelineView:
         self.fetch(self.mode,branch)
 
     def fetch(self,mode,branch=''):
-        if self.busy:return
+        if self.busy:
+            self.close_preview()
+            return
         current=self.rows[self.selected]['id'] if mode==self.mode and self.selected not in (0,None) else None
         if self.mode!=mode:self.query.set('')
         self.mode=mode
+        self.height=max(60,2*self.body.metrics('linespace')+24)
+        if mode=='archive':self.height+=self.small.metrics('linespace')+3
+        self.graph.configure(yscrollincrement=self.height)
         self.ref=branch
         self.rows=[]
         self.max_lane=0
@@ -308,7 +344,7 @@ class TimelineView:
                 self.branch.configure(values=[self.tr('全部分支')]+refs)
                 self.branch.current(refs.index(branch)+1 if branch in refs else 0)
                 self.note='  ·  '.join(filter(None,[data['current'],self.note]))
-            self.status.set(self.note)
+            if data:self.status.set(self.note)
             self.index=[searchable(row) for row in self.rows]
             self.max_lane=max((row['lane'] for row in self.rows),default=0)
             self.resize()
@@ -439,7 +475,8 @@ class TimelineView:
             self.graph.create_text(x,y+offset,text=value,anchor='w',fill=ink,font=face)
             return x+face.measure(value)+10
         right=width-14
-        dy=max(10,self.body.metrics('linespace')*.65)
+        summary=row['summary'] if self.mode=='archive' else ''
+        dy=self.height*.28 if summary else max(10,self.body.metrics('linespace')*.65)
         stamp=row['time'][-11:]
         when=right-self.small.measure(stamp)
         if when-left>175:
@@ -449,38 +486,73 @@ class TimelineView:
         title=write(left,-dy,row['label'],self.bold,color,95)
         write(title,-dy,row['title'],self.bold,self.ink,limit-title)
         tag='  ·  '.join(filter(None,[self.tr('基准') if row is self.base else '',row['group'],*row['refs'][:3]]))
+        offset=0 if summary else dy
         start=left
         if tag:
             tag=fit(self.small,tag,(right-left)*.48)
             size=self.small.measure(tag)
-            self.graph.create_rectangle(left,y+dy-self.small.metrics('linespace')/2-1,
-                                        left+size+12,y+dy+self.small.metrics('linespace')/2+1,
+            self.graph.create_rectangle(left,y+offset-self.small.metrics('linespace')/2-1,
+                                        left+size+12,y+offset+self.small.metrics('linespace')/2+1,
                                         fill=color,outline='')
-            self.graph.create_text(left+6,y+dy,text=tag,font=self.small,anchor='w',
+            self.graph.create_text(left+6,y+offset,text=tag,font=self.small,anchor='w',
                                    fill=self.paper)
             start+=size+21
         state=row['state_text']
         if row['boundary']:state+=' · '+self.tr('边界')
         ink=self.colors[3] if row['state'] in ('reverted','restored','repeat') else self.quiet
-        summary=row['summary'] if self.mode=='archive' else ''
-        write(start,dy,'  ·  '.join(filter(None,[state,summary])),self.small,ink,right-start)
+        write(start,offset,state,self.small,ink,right-start)
+        if summary:write(left,dy,summary,self.small,self.quiet,right-left)
 
-    def close_diff(self):
-        if not self.show_patch:return
-        self.show_patch=False
+    def open_preview(self,text,title):
+        self.close_preview()
+        self.preview=text
+        self.back.pack(side='right',before=self.heading_label)
+        self.item_title.set(title)
+        text.master.tkraise()
+        if text is self.context:self.changes.pack_forget()
+
+    def close_preview(self):
+        text=self.preview
+        if text is None:return
+        self.preview=None
         self.back.pack_forget()
         self.info.master.tkraise()
-        self.diff.configure(state='normal')
-        self.diff.delete('1.0','end')
-        self.diff.configure(state='disabled')
+        if text is self.context:self.changes.pack(fill='x')
+        text.configure(state='normal')
+        text.delete('1.0','end')
+        text.configure(state='disabled')
         if self.selected is not None:self.item_title.set(self.rows[self.selected]['title'])
 
-    def details(self):
-        self.close_diff()
-        self.comparison=None
-        self.file_rows=[]
+    def show_context(self,step):
+        if self.busy or self.mode!='archive':return
+        text=self.context
+        self.open_preview(text,f"#{step['n']}   ·   {step['context']}")
+        text.focus_set()
+        def show(data):
+            # A selection change or Back while loading invalidates this single in-flight request.
+            if data or self.preview is not text:self.status.set(self.note)
+            if self.preview is not text:return
+            text.configure(state='normal')
+            if data and data.get('notice'):text.insert('end',data['notice']+'\n','quiet')
+            if data and data.get('truncated'):text.insert('end',self.tr('仅显示部分内容')+'\n','quiet')
+            if data and data.get('text'):text.insert('end',data['text'],())
+            elif not data or not data.get('notice'):text.insert('end',self.tr('加载失败，请刷新重试。'))
+            text.configure(state='disabled')
+            text.yview_moveto(0)
+        self.request(('context','--id',step['id']),show)
+
+    def reset_info(self):
+        for button in self.context_buttons:button.destroy()
+        self.context_buttons.clear()
         self.info.configure(state='normal')
         self.info.delete('1.0','end')
+
+    def details(self):
+        from tkinter import ttk
+        self.close_preview()
+        self.comparison=None
+        self.file_rows=[]
+        self.reset_info()
         self.files.delete(0,'end')
         self.heading.set('')
         self.item_title.set('')
@@ -498,7 +570,14 @@ class TimelineView:
                 add(label+'  '+'  '.join(s[:9] for s in row['parents']),'quiet')
             if row['steps']:add(self.tr('步骤与验证'),'strong')
             for step in row['steps']:
-                add(f"#{step['n']}   {step['source']}  ·  {step['action']}")
+                add(f"#{step['n']}   {step['source']}  ·  {step['action']}",'strong')
+                if self.mode=='archive' and (step.get('context') or '').strip():
+                    button=ttk.Button(self.info,text=step['context']+'  ›',width=0,padding=(7,3),
+                                      state='disabled' if self.busy else 'normal',
+                                      command=lambda s=step:self.show_context(s))
+                    self.info.window_create('end',window=button,pady=3)
+                    self.context_buttons.append(button)
+                    add('')
                 if step['info']:add(step['info'],'quiet')
                 if step['result']:add(step['result'],step['tone'])
             if row.get('hints'):
@@ -510,6 +589,7 @@ class TimelineView:
 
     def populate(self,data):
         self.file_rows=data['files']
+        self.files.configure(height=max(1,min(5,len(self.file_rows))))
         self.files_title.set(self.tr('变更文件')+f"   {len(self.file_rows)}"+(' +' if data['files_truncated'] else ''))
         self.files.delete(0,'end')
         if data['files_truncated']:self.info.insert('end',self.tr('部分文件已省略')+'\n','warn')
@@ -532,14 +612,13 @@ class TimelineView:
         row=self.rows[self.selected]
         base=self.base
         def show(data):
-            self.status.set(self.note)
             if not data or self.selected is None or self.rows[self.selected] is not row:return
-            self.details()
+            self.status.set(self.note)
+            self.close_preview()
             self.comparison=base['id']
             label=base['label']+'  →  '+row['label']
             self.heading.set(label)
-            self.info.configure(state='normal')
-            self.info.delete('1.0','end')
+            self.reset_info()
             self.info.insert('end',label+'\n','strong')
             if data.get('notice'):self.info.insert('end',data['notice']+'\n')
             elif not data['files']:self.info.insert('end',self.tr('所选版本没有文件差异。'))
@@ -556,7 +635,7 @@ class TimelineView:
 
     def file_selected(self,event):
         self.enable_patch()
-        self.close_diff()
+        self.close_preview()
 
     def patch(self,event=None):
         if self.busy or self.selected is None or not self.files.curselection():return
@@ -565,13 +644,10 @@ class TimelineView:
         path=self.file_rows[index].partition('\t')[2]
         comparison=self.comparison
         def show(data):
-            self.status.set(self.note)
             if (not data or self.selected is None or self.rows[self.selected] is not row or comparison!=self.comparison or
                     self.files.curselection()!=(index,)):return
-            self.show_patch=True
-            self.back.pack(side='right',before=self.heading_label)
-            self.item_title.set(path)
-            self.diff.master.tkraise()
+            self.status.set(self.note)
+            self.open_preview(self.diff,path)
             self.diff.configure(state='normal')
             self.diff.delete('1.0','end')
             if data.get('notice'):self.diff.insert('end',data['notice']+'\n','quiet')

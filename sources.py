@@ -51,6 +51,7 @@ def kimi(base,r,state,emit,mode,cache,classify):
             def send(turn,kind,**kwargs):
                 emit('kimi',session,turn,kind,mode if aid=='main' else 'subagent',sid if aid!='main' else '',
                      original=dict(kind=mode,relative=path.relative_to(base).as_posix(),identity=[st.st_dev,st.st_ino]),**kwargs)
+            models={}
             with r.host.open_source(path,expected=st) as f:
                 f.seek(cursor['offset'])
                 for _ in range(10000):
@@ -72,6 +73,16 @@ def kimi(base,r,state,emit,mode,cache,classify):
                         send(turn,'start',prompt=text if user else '',event_ms=o.get('time'))
                     if o.get('type')!='context.append_loop_event':continue
                     e=o.get('event') or {}
+                    if e.get('type')=='step.end':
+                        # Kimi sends the turn as both an integer and a string.
+                        # Ignore request bodies, aliases and events for other agents.
+                        turn=e.get('turnId')
+                        selected=r.extension('adapters').model(e.get('model'))
+                        if (selected and o.get('agentId')==aid and turn not in (None,'')
+                                and str(turn)==str(cursor.get('turn')) and 'turn' in cursor):
+                            prior=models.get(str(turn))
+                            models[str(turn)]='multiple' if prior and selected!=prior else selected
+                        continue
                     call=e.get('toolCallId')
                     if not call:continue
                     pending=cursor.setdefault('pending',{})
@@ -95,6 +106,8 @@ def kimi(base,r,state,emit,mode,cache,classify):
                         code=r.extension('adapters').exit_value(res)
                         send(turn,'test' if command else 'activity',command=command,code=code,
                              output=res.get('output',''),file=file,tool_error=res.get('isError'),event_ms=o.get('time'))
+            for turn,model in models.items():
+                r.record_model('kimi',session,r.turn_key('kimi',session,turn),model)
             if len(cursor.get('pending',{}))>64:cursor['pending']={}
 
     for k in state.get('files',{}).keys()-live:del state['files'][k]
@@ -144,25 +157,29 @@ def zcode(path,r,state,emit,classify):
             turn_cut=max(state['since'],turns['time']-60000)
             tool_cut=max(state['since'],seen.get('time',0)-60000)
             batch=[]
-            for turn,ts,text in db.execute("""select u.turn_id,u.started_at,json_extract(i.payload,'$.text')
-                    from turn_usage u join session_input i on i.session_id=u.session_id and i.promoted_message_id=u.user_message_id
-                    where u.session_id=? and u.started_at>=? and i.kind='sendText' and i.status='promoted'""",(sid,turn_cut)):
-                batch.append((ts,'p'+str(turn),turn,'start',dict(prompt=text if not parent else '',event_ms=ts)))
-            # ZCode 0.18.4 CLI skips session_input. Select only an explicit user
-            # intent bound to this exact session, message, turn and working directory.
+            # Join the same user message once for both direct CLI and promoted
+            # inputs. An optional selection never replaces the promoted text.
             if direct and not parent and mode!='subagent':
-                for turn,ts,text,cwd_at_turn in db.execute("""select u.turn_id,u.started_at,
-                        json_extract(m.data,'$.metadata.conversationInputIntent.text'),
-                        json_extract(m.data,'$.contextSnapshot.envInfo.cwd')
-                    from turn_usage u join message m on m.id=u.user_message_id and m.session_id=u.session_id
-                    where u.session_id=? and u.started_at>=? and json_valid(m.data)
+                rows_to_read=db.execute("""select u.turn_id,u.started_at,i.kind,i.status,
+                        case when i.kind='sendText' and i.status='promoted' then json_extract(i.payload,'$.text')
+                             when i.session_id is null then json_extract(m.data,'$.metadata.conversationInputIntent.text') end,
+                        json_extract(m.data,'$.contextSnapshot.envInfo.cwd'),json_extract(m.data,'$.modelSelection.modelId')
+                    from turn_usage u
+                    left join session_input i on i.session_id=u.session_id and i.promoted_message_id=u.user_message_id
+                    left join message m on m.id=u.user_message_id and m.session_id=u.session_id and json_valid(m.data)
                       and json_extract(m.data,'$.role')='user' and json_extract(m.data,'$.anchor.origin')='realUser'
                       and json_extract(m.data,'$.anchor.turnId')=u.turn_id
                       and json_extract(m.data,'$.metadata.conversationInputIntent.kind')='sendText'
-                      and not exists (select 1 from session_input i where i.session_id=u.session_id
-                          and i.promoted_message_id=u.user_message_id)""",(sid,turn_cut)):
-                    if isinstance(text,str) and r.accepts_directory(cwd_at_turn):
-                        batch.append((ts,'p'+str(turn),turn,'start',dict(prompt=text,event_ms=ts)))
+                    where u.session_id=? and u.started_at>=?""",(sid,turn_cut))
+                for turn,ts,kind,status,text,folder,selected in rows_to_read:
+                    scoped=r.accepts_directory(folder)
+                    if isinstance(text,str) and (scoped or (kind=='sendText' and status=='promoted')):
+                        batch.append((ts,'p'+str(turn),turn,'start',dict(prompt=text,event_ms=ts,selected=selected if scoped else None)))
+            else:
+                for turn,ts,text in db.execute("""select u.turn_id,u.started_at,json_extract(i.payload,'$.text')
+                        from turn_usage u join session_input i on i.session_id=u.session_id and i.promoted_message_id=u.user_message_id
+                        where u.session_id=? and u.started_at>=? and i.kind='sendText' and i.status='promoted'""",(sid,turn_cut)):
+                    batch.append((ts,'p'+str(turn),turn,'start',dict(prompt=text if not parent else '',event_ms=ts)))
             for turn,call,ts,code,name,cmd,file in db.execute("""select u.turn_id,u.tool_call_id,u.completed_at,u.exit_code,u.tool_name,
                 json_extract(p.data,'$.state.input.command'),coalesce(json_extract(p.data,'$.state.input.file_path'),json_extract(p.data,'$.state.input.path'))
                 from tool_usage u left join part p on p.session_id=u.session_id and json_extract(p.data,'$.callID')=u.tool_call_id
@@ -276,11 +293,12 @@ class Reader:
         for label,path in self.paths.items():
             if label not in self.access:continue
             latest=None
-            def emit(agent,sid,turn,kind,mode,parent,prompt='',command='',code=None,output='',file='',event_ms=None,tool_error=None,original=None):
+            def emit(agent,sid,turn,kind,mode,parent,prompt='',command='',code=None,output='',file='',event_ms=None,tool_error=None,original=None,selected=None):
                 nonlocal dirty,latest
                 if not re.fullmatch('[A-Za-z0-9_-]{1,100}',str(sid)):return
                 data=r.extension('adapters').pulled(r.ROOT,sid,turn,kind,mode,parent,prompt,
                     command if isinstance(command,list) else classify(command),code,output,event_ms,tool_error)
+                if model:=r.extension('adapters').model(selected):data['_model']=model
                 if original:data['_original']=original
                 if kind=='activity' and file and r.allowed(file):
                     hint=r.record(agent,data,metadata_only=True)

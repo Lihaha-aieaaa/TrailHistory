@@ -18,8 +18,8 @@ def run(root):
     setup=[sys.executable,'-IB',SRC/'setup.py']
     cli=[sys.executable,'-IB',store/'recorder.py']
     git=[shutil.which('git'),'--git-dir='+str(store/'history.git')]
-    def cmd(*args,fail=False):
-        proc=subprocess.run(args,env=env,cwd=project,capture_output=True,timeout=90)
+    def cmd(*args,fail=False,stdin=None):
+        proc=subprocess.run(args,env=env,cwd=project,capture_output=True,timeout=90,input=stdin)
         if (proc.returncode!=0)!=fail:
             raise RuntimeError(str(args[-1])+' '+repr(proc.stdout+proc.stderr))
         return proc.stdout
@@ -84,6 +84,19 @@ def run(root):
     raw=cmd(*cli,'timeline','archive')
     nodes=json.loads(raw)['rows']
     assert marker not in raw and [node['label'] for node in nodes]==['V01','V00']
+    # No Git step for a self-reported note. Only an explicit reveal reads its text.
+    guide=json.loads(cmd(tool,'--project','default','timeline','guide'))['text']
+    assert '--project default milestone' in guide and str(home) not in guide and str(project) not in guide
+    assert ('trail-history.cmd' in guide)==host.WINDOWS
+    body=json.dumps(dict(file='src/地图 [1].py',client='codex',role='main',model='gpt-5.4',
+                          why='渲染使用稳定的光线',check='not checked'),ensure_ascii=False).encode()
+    receipt=json.loads(cmd(tool,'--project','default','milestone',stdin=body))
+    assert receipt['stored'] and receipt['id']==nodes[0]['id'] and head()==before
+    assert json.loads(cmd(tool,'milestone',stdin=body))['duplicate']
+    assert '稳定的光线' in json.loads(cmd(tool,'timeline','context','--id',nodes[0]['id']))['text']
+    assert '稳定的光线' not in str(json.loads(cmd(tool,'timeline','archive')))
+    assert '稳定的光线'.encode() not in cmd(*git,'log','--format=%B')
+    print('Scoped milestone writer and on-demand reveal OK')
     args=['--source','archive','--base',nodes[1]['id'],'--id',nodes[0]['id']]
     assert len(json.loads(cmd(*cli,'timeline','compare',*args))['files'])==3
     diff=json.loads(cmd(*cli,'timeline','patch',*args,'--file','src/地图 [1].py'))['text']

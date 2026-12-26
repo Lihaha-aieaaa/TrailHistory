@@ -71,3 +71,9 @@ class Calls(unittest.TestCase):
                 self.assertFalse(register({}))
                 self.assertFalse(files)
                 self.assertIsNone(wait(0))
+    def test_expired_and_unrelated_receipts_do_not_read_a_rollout(self):
+        link=dict(session='owner',rollout='rollout-owner.jsonl')
+        receipt=dict(child='a'*10,launcher=r.fingerprint('owner'),time=1000)
+        r.write(r.HOME/'calls.json',{'expired':receipt,'spawn:example':dict(receipt,time=100000)})
+        with patch('time.time',return_value=100001),patch.object(r,'open_rollout',side_effect=AssertionError):
+            r.extension('calls').complete(r,link,dict(turn_id='turn'))

@@ -116,6 +116,7 @@ trust_level="trusted"
     assert 'Verify Gemini fixture' in history(),history()
     print('Gemini CLI prompt recorded')
     checked=set()
+    reported={}
     for file in (store/'links').glob('*.json'):
         link=json.loads(file.read_bytes())
         kind=link['agent']
@@ -123,9 +124,13 @@ trust_level="trusted"
         query=cmd(sys.executable,'-IB',store/'recorder.py','originals',file.stem,'--verify','--json')
         info=json.loads(query)
         assert info==dict(round=file.stem,client=kind,status='matched'),(kind,info.get('status'),list(link))
+        if link.get('reported_model'):reported[kind]=link['reported_model']
         if link.get('reply_observed'):checked.add(kind)
     assert checked=={'codex','claude','gemini'},checked
-    print('Three clients matched session and project, response presence only')
+    assert reported.get('codex')=='gpt-5',reported
+    assert reported.get('claude','').startswith('claude-sonnet-'),reported
+    assert 'gemini' not in reported
+    print('Three clients matched session and project, response presence only. Model IDs:',reported)
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp,http.server.ThreadingHTTPServer(('127.0.0.1',0),Local) as server:

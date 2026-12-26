@@ -2,7 +2,7 @@
 import argparse,contextlib,hashlib,json,re,time
 
 STATE=('history.git','last.json','links','current','calls.json','launches.json','graph.json','actions.json',
-       'prompt.json','verified-results.json','latest.html','sources.json','resumed.json','association.json','candidates.json','trimmed.json')
+       'prompt.json','verified-results.json','latest.html','sources.json','resumed.json','association.json','candidates.json','trimmed.json','milestones')
 MARK='clear.json'
 MEASURE=(*STATE,'undo-clear')
 VISIBLE_ACTIONS={'boundary','prompt','subagent','delegation-pending','test','edit','shell','tool','checkpoint','change','request'}
@@ -16,6 +16,8 @@ def _store_id(r):
     # archive at the same path with an identical set of Git commits.
     paths=(r.ROOT,r.HOME,r.HOME/'history.git',r.HOME/'undo-clear',r.HOME/'undo-clear/history.git')
     parts=[_identity(p) if p.exists() else None for p in paths]
+    notes=r.HOME/'milestones'
+    if notes.exists():parts.append((_identity(notes),notes.stat().st_mtime_ns))
     return hashlib.sha256(repr(parts).encode()).hexdigest()
 
 def _check_repo(r,repo):
@@ -55,7 +57,7 @@ def _inspect(r,totals=None):
                archive_bytes=sum(totals.get(name,0) for name in STATE),
                backup_bytes=totals.get('undo-clear',0),backup=info.get('previous'),
                can_undo=info.get('baseline')==head and not any((home/k).exists() for k in
-                    ('links','current','prompt.json','calls.json','launches.json','actions.json','association.json','candidates.json')))
+                    ('links','current','prompt.json','calls.json','launches.json','actions.json','association.json','candidates.json','milestones')))
     return state,base,rows
 
 def preview(r):

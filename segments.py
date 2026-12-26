@@ -8,7 +8,6 @@ from typing import NamedTuple
 
 SHA=re.compile('[0-9a-f]{40}')
 ROUND=re.compile('[0-9a-f]{10}')
-TITLE=re.compile(r'^\[([a-z][a-z0-9_-]{0,31}) ([a-f0-9]{10}|local)\] (\S+)')
 LIMIT=10000
 
 class Step(NamedTuple):
@@ -23,13 +22,14 @@ def history(r,repo=None):
     """One metadata pass, with the same numbering as report.history()."""
     raw=r.git('log','--no-show-signature','--reverse','--max-count='+str(LIMIT+2),'-z',
               '--format=%H%x00%T%x00%at%x00%P%x00%s','main',repo=repo)
+    title=r.extension('events').TITLE
     fields=raw.removesuffix('\0').split('\0')
     if len(fields)%5:raise ValueError('Invalid history')
     rows=[]
     previous=''
     for i in range(0,len(fields),5):
         sha,tree,ts,parent,subject=fields[i:i+5]
-        match=TITLE.match(subject)
+        match=title.match(subject)
         if (not match or not SHA.fullmatch(sha) or not SHA.fullmatch(tree)
                 or parent!=previous or (rows and match[1]=='baseline')):
             raise ValueError('Unsupported or incomplete history')
@@ -70,6 +70,7 @@ def _local(r,repo,base,rows,lo,hi):
     # required for incremental capture; it carries no old event or prompt.
     boundary=rows[hi] if hi<len(rows) else rows[-1]
     first=boundary if lo==1 else base
+    title=r.extension('events').TITLE
     retained=rows[:lo-1]+rows[hi:]
     messages=_messages(r,retained)
     # Recreate labels from retained local links, never from stale commit
@@ -83,12 +84,12 @@ def _local(r,repo,base,rows,lo,hi):
         if at_gap and step.action in ('edit','shell','tool','change','checkpoint'):
             # File examples in the old title may name a file that only
             # existed in the removed interval, e.g. the deletion of that file.
-            body=TITLE.match(body)[0]+'\n'
+            body=title.match(body)[0]+'\n'
         if step.turn!='local':
             header,sep,detail=body.partition('\n')
             header=header.partition(' | ')[0]
             if step.action in ('prompt','subagent','delegation-pending'):
-                header=TITLE.match(header)[0]
+                header=title.match(header)[0]
             body=header+sep+detail
         records.append((step,body))
     if hi==len(rows) and records[-1][0].tree!=boundary.tree:
@@ -210,6 +211,7 @@ def _metadata(r,stage,rows,mapping,head,stamp):
             sha,sep,suffix=key.partition(':')
             if sha in mapping:mapped[mapping[sha]+sep+suffix]=value
         if mapped:r.write(stage/name,mapped)
+    r.extension('milestones').retain(r,stage,mapping)
     info=r.extension('associations').local(r,'association.json')
     if info:r.write(stage/'association.json',dict(info,after=head))
     actions=r.extension('actions').load(r)

@@ -1,6 +1,6 @@
 {
   "version": "1.0.0-rc.5",
-  "build": 4,
+  "build": 5,
   "runtime": [
     "recorder.py",
     "adapters.py",
@@ -47,6 +47,7 @@
     "process_origin.py",
     "launcher.py",
     "artwork.py",
+    "milestones.py",
     "version_view.py",
     "version_graph.py",
     "branch_graph.py",

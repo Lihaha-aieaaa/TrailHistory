@@ -2,6 +2,16 @@
 import json,os,subprocess,sys,tempfile
 from pathlib import Path
 
+def collaboration_fixture(lang):
+    """Include a legacy step, a blank label, and a single selectable context after many files."""
+    caption={'zh':'提示词与改动说明','en':'Prompt and change notes','zh-Hant':'提示詞與變更說明'}[lang]
+    step=dict(source='Antigravity → Codex CLI',action='Edit',info='Candidate · child session',tone='',result='')
+    return json.dumps(dict(id='abc',short='abc',label='V03',group='T02',title='Edit 36 files',
+        summary='#2–4 · Antigravity → Codex CLI',state='current',state_text='Current',time='2026-07-12 14:36',
+        detail='Check source and role',refs=[],parents=[],files=[f'M\tmodule-{i}.py' for i in range(36)],
+        steps=[dict(step,n=2,id='a'),dict(step,n=3,id='b',context=''),dict(step,n=4,id='c',context=caption)],
+        hints={},lane=0,lines=[],boundary=False,files_truncated=False))
+
 def main(bundle):
     subprocess.run(['/usr/bin/codesign','--verify','--strict',bundle],check=True)
     entry=bundle/'Contents/MacOS/TrailHistory'
@@ -66,6 +76,10 @@ def main(bundle):
             assert '630 x 378' in compact and 'layout true' in compact,compact
             graph=run(entry,'--check-ui','--timeline','--compact')
             assert 'Graph archive nodes 5 lanes 2' in graph and 'ok true' in graph,graph
+            env['TRAIL_UI_FIXTURE']=collaboration_fixture(lang)
+            controls=run(entry,'--check-ui','--timeline','--compact','--collaboration')
+            assert 'Collaboration controls OK' in controls,controls
+            env.pop('TRAIL_UI_FIXTURE')
         env.pop('TRAIL_UI_PREVIEW',None)
         run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'second','--check-panel')
         cli('projects','archive','second')

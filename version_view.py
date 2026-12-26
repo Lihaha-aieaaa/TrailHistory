@@ -1,5 +1,5 @@
 """Read-only data for desktop version graphs. No source scans or client log lookups."""
-import argparse,json,re,subprocess,time
+import argparse,collections,json,re,subprocess,time
 from pathlib import PurePosixPath
 
 STATES={
@@ -14,6 +14,7 @@ STATES={
     'side':('未合入','Not merged','未合併'),
     'unknown':('关系未定','Uncertain','關係未定')}
 ACTIONS={'boundary':('清理衔接点','Retained source boundary','清理銜接點'),
+         'delegation-pending':('子代理事件','Subagent event','子代理事件'),
          'prompt':('任务开始','Request','任務開始'),'subagent':('子代理启动','Subagent started','子代理啟動'),
          'test':('验证','Check','驗證'),'edit':('编辑','Edit','編輯'),'shell':('命令','Shell','指令'),
          'checkpoint':('保存进度','Checkpoint','儲存進度'),'change':('源码变化','Source change','原始碼變更'),
@@ -44,6 +45,10 @@ def title(files,t):
     return f'{verb} {paths[0].name} '+t(f'等 {len(files)} 项',f'and {len(files)-1} more',f'等 {len(files)} 項')
 
 def client(name,role,launcher,t,names):
+    labels={'filesystem':('文件监听','File watcher','檔案監看'),'manual':('手动保存','Manual capture','手動儲存'),
+            'backup':('备份补录','From backup','備份補錄'),'request':('需求补录','Imported request','需求補錄'),
+            'note':('留档衔接','History boundary','留存銜接'),'external':('外部工具','External tool','外部工具')}
+    if name in labels:return t(*labels[name])
     label=names.get(name) or t('本地','Local','本機')
     if name=='kimi' and role=='kimi-cli':label+=' CLI'
     if name=='kimi' and role=='kimi-app':label+=t(' 桌面',' Desktop',' 桌面')
@@ -51,26 +56,112 @@ def client(name,role,launcher,t,names):
     if name=='codex' and role=='cli':
         label+=' CLI'
         if launcher=='antigravity':label='Antigravity → '+label
-    if role=='subagent':label+=t(' 子代理',' subagent',' 子代理')
+    if role in ('subagent','terminal-child','declared-child'):label+=t(' 子代理',' subagent',' 子代理')
     return label
 
-def step(n,e,tests,group,t,names):
-    info=[]
+def candidate_list(e):
+    if e.get('candidate_session'):return [e['candidate_session']]
+    return [v for v in e.get('candidate_files',{}).values() if v]
+
+def note_label(note,t,names):
+    parts=[t('模型自述','Self-report','模型自述')]
+    if note['client'] in names:parts.append(names[note['client']])
+    role=note['role']
+    if role=='main':parts.append(t('主代理','Main agent','主代理'))
+    if role=='subagent':parts.append(t('子代理','Subagent','子代理'))
+    if note['model']!='unknown':parts.append(note['model'])
+    return ' · '.join(parts)
+
+def model_label(value,t):
+    if value=='multiple':return t('本轮出现多个模型','Multiple models in this turn','本輪有多個模型')
+    return value
+
+def candidate_label(c,t,names):
+    label=client(c['client'],c.get('role'),c.get('launcher'),t,names)
+    if c.get('model'):label+=' · '+model_label(c['model'],t)
+    return label
+
+def attribution(e,t,names):
+    source=client(e['source'],e.get('mode'),e.get('local_launcher'),t,names)
+    hints=candidate_list(e)
+    evidence=[]
+    if e.get('candidate_conflict') or None in e.get('candidate_files',{}).values():
+        evidence.append(t('候选会话冲突','Conflicting candidates','候選對話衝突'))
+    if hints:
+        by_file=collections.Counter(candidate_label(c,t,names) for c in hints)
+        patch=sum(c['evidence']=='patch' for c in hints)
+        if patch:
+            matched=[c for c in hints if c['evidence']=='patch']
+            labels=list(dict.fromkeys(candidate_label(c,t,names) for c in matched))
+            how=t('补丁匹配','Patch match','補丁相符') if patch==len(e['files']) else t('部分匹配','Partial match','部分相符')
+            title=' + '.join(labels[:2])+(' …' if len(labels)>2 else '')+' · '+how+f" {patch}/{len(e['files'])}"
+            evidence.append(t('按文件路径和新增内容核对，不能证明整份文件的作者。','Based on paths and added lines. Not proof of whole-file authorship.','依檔案路徑與新增內容核對，無法證明整份檔案的作者。'))
+        else:
+            title=' + '.join(list(by_file)[:2])+' · '+t('路径候选','Path candidate','路徑候選')
+        if len(by_file)>1:evidence.append('  /  '.join(f'{name} × {count}' for name,count in by_file.items()))
+        if any(c.get('bound') for c in hints):
+            evidence.append(t('已关联会话','Linked session','已關聯對話'))
+        evidence.append(t('触发来源 ','Trigger ','觸發來源 ')+source)
+        return title,evidence
+    if e['source']=='filesystem':
+        if evidence:return evidence[0],[source]
+        return source,[t('没有匹配到会话','No matching session','沒有相符的對話')]
+    if e['source'] in names and e['source']!='git':
+        if e.get('mode') in ('cli','desktop/IDE','kimi-cli','kimi-app','harness','app-cli') and e.get('edge')=='root' and e.get('confidence')=='independent':
+            source+=' · '+t('主会话','Main session','主對話')
+        if e['files']:evidence.append(t('工具触发保存，可能同时包含其他改动。','Tool-triggered capture may include concurrent edits.','工具觸發儲存，可能同時包含其他改動。'))
+    return source,evidence
+
+def prompt_source(e,names):
+    return e['source']=='request' or (e['action']=='prompt' and e['source'] in names and e['source']!='git')
+
+def prompt_links(events,names):
+    # A request belongs to its exact turn, not the nearest change or even the
+    # next turn of the same client. Keep imported requests on their own steps.
+    turns={}
+    for e in events:
+        if e['round']=='local' or e['source'] not in names or e.get('unconfirmed'):continue
+        if e['action']=='prompt':turns.setdefault((e['source'],e['round']),[]).append(e['commit'])
+    out={}
+    for e in events:
+        if e.get('unconfirmed'):continue
+        if prompt_source(e,names):out[e['commit']]=e['commit']
+        elif (refs:=turns.get((e['source'],e['round']))) and len(refs)==1:out[e['commit']]=refs[0]
+    return out
+
+def step(n,e,tests,group,t,names,notes,prompt):
+    source,info=attribution(e,t,names)
+    action='request' if e['source']=='request' else e['action']
+    if model:=e.get('reported_model'):
+        source+=' · '+model_label(model,t)
+        info.append(t('客户端报告的模型选择，未核实服务端实际使用的型号。','Client-reported model selection. Backend unverified.','用戶端回報的模型選擇，未核實伺服器實際使用的型號。'))
     if group:info.append(group)
     if e.get('session'):info.append(e['session'])
     if e.get('parent_round'):
         parent=names.get(e.get('parent_agent'))
-        if parent:info.append(t('上级 ','Parent ','上層 ')+parent)
+        if parent:info.append(t('上级 ','Parent ','上層 ')+parent+' · '+e['parent_round'])
+    elif e.get('edge')=='unresolved':
+        info.append(t('上级轮次不确定','Parent turn uncertain','上層輪次未確定'))
     elif e.get('candidate_parent_round') or e.get('candidate_parent_session'):
         info.append(t('上级仅为候选','Possible parent only','上層僅為候選'))
-    if e['files']:info.append(t('作者未确认','Author unconfirmed','作者未確認'))
     test=tests.get(n,{})
     tone={'passed':'ok','failed':'bad'}.get(test.get('result'),'warn' if test else '')
     if test and test['evidence']!='observed':
         info.append(t('仅为命令结果','Command result only','僅為指令結果'))
-    return dict(n=n,id=e['commit'],source=client(e['source'],e.get('mode'),e.get('local_launcher'),t,names),
-                action=t(*ACTIONS[e['action']]) if e['action'] in ACTIONS else t('留档','Recorded','留檔'),
-                info=' · '.join(info),result=e.get('result','').split(' · ')[0] or ('exit=?' if test else ''),tone=tone)
+    context=''
+    if notes:
+        reported=list(dict.fromkeys(note_label(note,t,names) for note in notes))
+        if e['source']=='filesystem' and not candidate_list(e) and not e.get('candidate_conflict') and not e.get('candidate_files'):
+            source=' / '.join(reported)
+            info=[t('文件监听，说明由模型主动写入。','Watcher capture with an agent-supplied note.','檔案監看，說明由模型自行填寫。'),*info[1:]]
+        else:info.extend(reported)
+        context=(t('提示词与改动说明','Prompt & note','提示詞與改動說明') if prompt else
+                 t('查看改动说明','View change note','查看修改說明'))
+    elif prompt:context=t('查看提示词','View prompt','查看提示詞')
+    return dict(n=n,id=e['commit'],source=source,
+                action=t(*ACTIONS[action]) if action in ACTIONS else t('留档','Recorded','留檔'),
+                info=' · '.join(info),result=e.get('result','').split(' · ')[0] or ('exit=?' if test else ''),tone=tone,
+                context=context)
 
 def annotations(batch,latest,t,names):
     hints={}
@@ -86,8 +177,12 @@ def annotations(batch,latest,t,names):
                 else:facts.append(t('后来有修改','Changed later','後來有修改'))
             candidate=e.get('candidate_files',{}).get(name) or e.get('candidate_session')
             if candidate:
-                facts.append(t('本地候选','Local candidate','本機候選')+' · '+
-                             client(candidate['client'],candidate.get('role'),candidate.get('launcher'),t,names)+' · '+candidate['session'])
+                why={'patch':('补丁匹配','Patch match','補丁相符'),'file':('文件候选','File candidate','檔案候選'),
+                     'directory':('目录候选','Folder candidate','目錄候選')}[candidate['evidence']]
+                facts.insert(0,candidate_label(candidate,t,names)
+                             +' · '+t(*why)+' · '+candidate['session'])
+            elif e.get('candidate_conflict') or name in e.get('candidate_files',{}):
+                facts.insert(0,t('候选会话冲突','Conflicting candidates','候選對話衝突'))
             if facts:hints[name]='  /  '.join(facts)
     return hints
 
@@ -113,9 +208,15 @@ def retained(r):
 
 def archive(r,t):
     baseline,events=retained(r)
-    r.extension('associations').decorate(r,events)
+    r.extension('associations').decorate(r,events,desktop=True)
     catalog=r.extension('adapters')
     names=catalog.names()|{'git':'Git'}
+    prompts=prompt_links(events,names)
+    note_error=False
+    try:notes=r.extension('milestones').index(r)
+    except (OSError,ValueError):
+        note_error=True
+        notes={}
     analysis=r.extension('versions').analyze(events,catalog.CLIENTS)
     tasks=r.extension('tasks').analyze(events,analysis['collaboration'])['tasks']
     groups={n:f'T{i:02}' for i,task in enumerate(tasks,1) for n in task['steps']}
@@ -132,7 +233,7 @@ def archive(r,t):
         batch=events[first-1:last] if first else []
         first_event=batch[0] if first else baseline
         tests={test['step']:test for test in node['tests']}
-        steps=[step(n,e,tests,groups.get(n),t,names) for n,e in enumerate(batch,first)]
+        steps=[step(n,e,tests,groups.get(n),t,names,notes.get(e['commit']),e['commit'] in prompts) for n,e in enumerate(batch,first)]
         assigned=list(dict.fromkeys(groups[s['n']] for s in steps if s['n'] in groups))
         group=' · '.join(assigned[:2])+(' …' if len(assigned)>2 else '')
         files=[change for e in batch for change in e['files']]
@@ -140,7 +241,11 @@ def archive(r,t):
         summary=[]
         if first:summary.append(f'#{first}'+(f'–{last}' if last>first else ''))
         if tests:summary.append(t(f'{len(tests)} 次验证',f'Checks: {len(tests)}',f'{len(tests)} 次驗證'))
-        summary.extend(list(dict.fromkeys(s['source'] for s in steps))[:3])
+        provenance=list(dict.fromkeys(s['source'] for s in steps))[:3]
+        if any(e['files'] for e in batch) and provenance:summary.insert(0,provenance.pop(0))
+        if any(e['commit'] in notes for e in batch):summary.append(t('有说明','Note','有說明'))
+        if any(e['commit'] in prompts for e in batch):summary.append(t('有提示词','Prompt','有提示詞'))
+        summary.extend(provenance)
         caption=title(files,t) if files else (steps[0]['action'] if steps else t('项目起点','Initial snapshot','專案起點'))
         # Only show a narrowly formatted imported version, never raw commit subjects.
         releases=[match[1] for e in batch if e['source']=='git' and
@@ -154,6 +259,12 @@ def archive(r,t):
             # V01 may only contain the first request or check, still on the baseline.
             link.update(origin=None,state='continued' if pos+1<len(versions) else 'current')
         detail=describe(link,t)
+        if files and steps:
+            lines=[steps[0]['source']]
+            labels=list(dict.fromkeys(note_label(note,t,names) for e in batch for note in notes.get(e['commit'],[])))
+            if labels and not all(item in lines[0] for item in labels):lines.append('  /  '.join(labels))
+            if detail:lines.append(detail)
+            detail='\n'.join(lines)
         if not first:
             detail=t('选择为比较基准，可查看从起点到任一版本的净变化。',
                      'Set this as the base to compare later versions with the initial tree.',
@@ -169,6 +280,8 @@ def archive(r,t):
             link['boundary']=True
             detail=t('较早的历史未保存在本机。','Earlier history is not retained locally.','較早的歷史未保存在本機。')
         if link['origin'] is not None:caption=t('恢复至','Restore','還原至')+' '+version(link['origin'])+' · '+caption
+        if note_error and pos==len(versions)-1:
+            detail=(detail+'\n'+note_warning(t)).strip()
         rows.append(dict(link,id=sha,short=sha[:8],label=version(link['number']),title=caption,group=group,
                          summary=' · '.join(summary),state_text=t(*STATES[link['state']]),time=stamp(first_event['timestamp']),
                          refs=[],parents=[parent] if parent else [],files=files,files_truncated=False,steps=steps,
@@ -256,9 +369,63 @@ def delta(r,args,t):
         if compare:return dict(files=[],files_truncated=False,notice=notice)
         return dict(text='',truncated=False,notice=notice)
 
+def note_warning(t):
+    return t('部分本地说明不可用，已跳过。','Some local notes could not be read and were skipped.','部分本機說明無法讀取，已略過。')
+
+def selected_request(r,git,sha):
+    """Match only retained subjects. Git --grep also matches unrelated message bodies."""
+    title=r.extension('events').TITLE
+    rows=[]
+    selected=None
+    for raw in git('log','--no-show-signature','-z','--format=%H%x09%s','refs/heads/main').decode().split('\0'):
+        commit,_,subject=raw.partition('\t')
+        if not (match:=title.match(subject)):continue
+        source,turn,action=match.groups()
+        row=dict(source=source,round=turn,action=action,commit=commit)
+        if sha==commit:selected=row
+        if action=='prompt' or sha==commit:rows.append(row)
+    if not selected:raise ValueError('Not retained')
+    target=prompt_links(rows,r.extension('adapters').names()).get(sha)
+    if not target:return
+    body=git('log','--no-show-signature','-1','--format=%b',target).decode().strip()
+    if body and len(body)<=9000:return selected['source'],body
+
+def local_text(r,args,t):
+    """User-initiated reveal of one retained event. No fallback to client logs."""
+    try:
+        notes=r.extension('milestones')
+        if args.view=='guide':return dict(text=notes.guide(r,t),truncated=False,notice='')
+        if args.source!='archive' or not re.fullmatch('[a-f0-9]{40}',args.id):raise ValueError('Invalid selection')
+        names=r.extension('adapters').names()
+        lines=[]
+        warning=''
+        with r.lock('capture.lock'):
+            git=r.extension('replay').command(r.GIT,r.HOME/'history.git')
+            item=selected_request(r,git,args.id)
+            if item:
+                source,body=item
+                lines.extend([t('补录需求','Imported request','補錄需求') if source=='request' else
+                              t('本轮提示词','Prompt for this turn','本輪提示詞'),body])
+            try:items=notes.index(r,args.id).get(args.id,())
+            except (OSError,ValueError):items=[];warning=note_warning(t)
+            for note in sorted(items,key=lambda row:row['entry']):
+                try:text=notes.read(r,note['entry'])
+                except (OSError,ValueError):warning=note_warning(t);continue
+                if lines:lines.append('')
+                lines.append(note_label(note,t,names))
+                if text.get('goal'):lines.append(t('任务　','Goal  ','任務　')+text['goal'])
+                lines.extend([t('理由　','Reason  ','理由　')+text['why'],t('验证　','Checks  ','驗證　')+text['check']])
+                lines.append(t('由模型自行填写，验证结果以实际测试记录为准。','Self-reported. Refer to recorded checks for verified outcomes.',
+                               '由模型自行填寫，驗證結果以實際測試紀錄為準。'))
+        if not lines and not warning:raise ValueError('Unavailable')
+        return dict(text='\n'.join(lines),truncated=False,notice=warning)
+    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+        return dict(text='',truncated=False,notice=t('未找到这一步的本机正文，请刷新时间线。',
+             'Local text unavailable for this step. Refresh the timeline.','找不到此步的本機內容，請重新整理時間軸。'))
+
 def main(r,argv):
     parser=argparse.ArgumentParser(prog='timeline',allow_abbrev=False)
-    parser.add_argument('view',choices=('archive','git','compare','patch'))
+    parser.add_argument('view',choices=('archive','git','compare','patch','guide','context'))
     parser.add_argument('--lang',choices=('zh','en','zh-Hant'),default='zh')
     parser.add_argument('--ref',default='')
     parser.add_argument('--source',choices=('archive','git'),default='archive')
@@ -269,5 +436,6 @@ def main(r,argv):
     t=tr(args.lang)
     if args.view=='archive':data=archive(r,t)
     elif args.view=='git':data=branches(r,t,args.ref)
+    elif args.view in ('guide','context'):data=local_text(r,args,t)
     else:data=delta(r,args,t)
     print(json.dumps(data,separators=(',',':')))

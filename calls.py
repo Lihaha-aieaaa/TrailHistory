@@ -11,9 +11,15 @@ def identifier(agent,sid,call):
 def connect(r,parent,child,cid):
     owner=r.relationship(parent)
     item=r.relationship(child)
-    if not owner or not item or item.get('edge')!='root' or owner.get('edge')=='unresolved':return False
-    if owner.get('agent')==item.get('agent') or owner.get('depth',0)>=64:return False
-    if item.get('pending_call')!=cid or owner.get('trace')==child:return False
+    if not owner or not item or owner.get('edge')=='unresolved':return False
+    if owner.get('depth',0)>=64 or owner.get('trace')==child:return False
+    native=cid.startswith('spawn:')
+    if native:
+        if (item.get('mode')!='subagent' or item.get('edge')!='unresolved'
+            or item.get('agent')!='codex' or owner.get('agent')!='codex'
+            or cid!='spawn:'+item['session']):return False
+    elif (item.get('edge')!='root' or owner.get('agent')==item.get('agent')
+          or item.get('pending_call')!=cid):return False
     # Do not join a cycle, even if an old environment survived several shells.
     node=owner
     for _ in range(65):
@@ -22,7 +28,9 @@ def connect(r,parent,child,cid):
         node=r.relationship(node['parent_round'])
     else:return False
     for field in ('pending_call','candidate_parent_session','candidate_parent_round'):item.pop(field,None)
-    item.update(edge='call',confidence='confirmed',mode='terminal-child',call_id=cid[:16],
+    if native:item.update(edge='native')
+    else:item.update(edge='call',mode='terminal-child',call_id=cid[:16])
+    item.update(confidence='confirmed',
         parent_agent=owner['agent'],parent=owner['session'],parent_round=parent,
         depth=owner.get('depth',0)+1,trace=owner.get('trace') or parent,group=owner.get('group',''))
     r.write(r.HOME/'links'/(child+'.json'),item)
@@ -30,18 +38,49 @@ def connect(r,parent,child,cid):
     r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
     return True
 
+def recent(r):
+    now=time.time()
+    return {k:v for k,v in r.read(r.HOME/'calls.json',{}).items()
+            if isinstance(v,dict) and type(v.get('time')) in (int,float) and 0<=now-v['time']<86400}
+
 def observe(r,cid,side,task,launcher=None):
     if not cid:return
     path=r.HOME/'calls.json'
     now=time.time()
-    records={k:v for k,v in r.read(path,{}).items() if 0<=now-v['time']<86400}
+    records=recent(r)
     row=records.setdefault(cid,dict(time=now))
-    if row.get('done') or row.get('blocked'):return
+    if row.get('blocked'):return
+    if row.get('done'):
+        # A second start in the same child session is not another spawn.
+        # Contradictory launch receipts invalidate the previously attached edge.
+        if cid.startswith('spawn:') and side=='parent' and task!=row['parent']:
+            item=r.relationship(row['child'])
+            if item.get('edge')=='native' and item.get('parent_round')==row['parent']:
+                item.update(edge='unresolved',confidence='unknown',parent='',parent_agent='',parent_round='',
+                            trace=row['child'],group='',depth=0)
+                r.write(r.HOME/'links'/(row['child']+'.json'),item)
+                r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
+            row.update(done=False,blocked=True)
+            r.write(path,records)
+        return
     if launcher:row['launcher']=r.fingerprint(launcher)
     if row.get(side) and row[side]!=task:row['blocked']=True
     else:row[side]=task
     if not row.get('blocked') and row.get('child') and row.get('parent'):
         row['done']=connect(r,row['parent'],row['child'],cid)
+        if row['done']:
+            # A grandchild's event and its spawn may both precede the
+            # parent's own attachment. Revisit only waiting descendants.
+            waiting={}
+            for key,value in records.items():
+                if value.get('child') and value.get('parent') and not value.get('done') and not value.get('blocked'):
+                    waiting.setdefault(value['parent'],[]).append((key,value))
+            queue=[row['child']]
+            while queue:
+                owner=queue.pop()
+                for key,value in waiting.pop(owner,()):
+                    value['done']=connect(r,owner,value['child'],key)
+                    if value['done']:queue.append(value['child'])
     if len(records)>1024:
         records=dict(sorted(records.items(),key=lambda pair:pair[1]['time'])[-1024:])
     r.write(path,records)
@@ -58,8 +97,9 @@ def complete(r,link,data):
     if not turn:return
     try:
         path=r.SESSIONS/rollout
-        waiting={k for k,v in r.read(r.HOME/'calls.json',{}).items()
-                 if v.get('child') and v.get('launcher')==r.fingerprint(sid) and not v.get('blocked') and not v.get('done') and not v.get('parent')}
+        launcher=r.fingerprint(sid)
+        waiting={k for k,v in recent(r).items()
+                 if not k.startswith('spawn:') and v.get('child') and v.get('launcher')==launcher and not v.get('blocked') and not v.get('done') and not v.get('parent')}
         if not waiting:return
         with r.open_rollout(path,sid) as f:
             f.seek(max(0,path.stat().st_size-4194304))

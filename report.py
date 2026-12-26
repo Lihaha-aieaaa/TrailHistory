@@ -17,10 +17,11 @@ def history(r,*,local=False,timeline=False):
         files=changes.splitlines()
         ids,tree,ts,subject=header.split('\t',3)
         sha,*parent=ids.split()
-        match=re.match(r'^\[([a-z][a-z0-9_-]{0,31}) ([a-f0-9]{10}|local)\] (\S+)(.*)',subject)
+        match=signals.TITLE.match(subject)
         if not match:continue
         if match[1]=="baseline" and not timeline:continue
-        source,turn,action,details=match.groups()
+        source,turn,action=match.groups()
+        details=subject[match.end():]
         blobs={}
         if timeline:
             selected=[]
@@ -42,6 +43,9 @@ def history(r,*,local=False,timeline=False):
                 candidate_parent_session=link.get('candidate_parent_session'),task=label,trace=link.get('trace'),edge=link.get('edge'),depth=link.get('depth',0),
                 parent_agent=link.get('parent_agent') or None,parent_round=link.get('parent_round') or None,action=action,files=[f for f in files if re.match(r"^[AMD]\t",f)] if parent else [])
         if timeline:metadata['blobs']=blobs
+        if local and timeline and link.get('agent')==source and link.get('reported_model'):
+            value=link['reported_model']
+            if value=='multiple' or r.extension('adapters').model(value):metadata['reported_model']=value
         if local and source=='codex' and link.get('agent')=='codex':
             if link.get('mode') in ('cli','subagent'):metadata['local_role']=link['mode']
             if link.get('mode')=='cli' and link.get('local_launcher')=='antigravity':

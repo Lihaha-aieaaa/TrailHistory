@@ -1,6 +1,8 @@
 """Tools are data. Classify tests and decode result envelopes without executing them."""
 import re,json,os
 
+TITLE=re.compile(r'^\[([a-z][a-z0-9_-]{0,31}) ([a-f0-9]{10}|local)\] (\S+)')
+
 def unique_fields(pairs):
     data=dict(pairs)
     if len(data)!=len(pairs):raise ValueError('Duplicate status field')
@@ -34,18 +36,24 @@ def test_result(value,depth=0):
 
 def command_status(data,open_rollout):
     """Only match the exact Codex event in this project's current session."""
-    sid=data.get('session_id','')
+    child=data.get('_status_path')
+    sid=data.get('agent_id') if child else data.get('session_id','')
+    path=child or data.get('transcript_path')
     turn=data.get('turn_id')
     call=data.get('tool_use_id')
-    if not (sid and turn and call and data.get('transcript_path')):return None
+    if not (sid and turn and call and path):return None
     try:
-        with open_rollout(data['transcript_path'],sid) as f:
+        with open_rollout(path,sid) as f:
+            if child:
+                meta=json.loads(f.readline(2*1024*1024)).get('payload',{})
+                if meta.get('id')!=sid or meta.get('cwd')!=data.get('cwd'):return None
             size=os.fstat(f.fileno()).st_size
             f.seek(max(0,size-4*1024*1024))
             if f.tell():f.readline()
             for line in reversed(f.read().splitlines()):
                 if call.encode() not in line or b'item_completed' not in line:continue
                 d=json.loads(line).get('payload',{})
+                if child and d.get('thread_id')!=sid:continue
                 i=d.get('item',{})
                 if (d.get('type')=='item_completed' and d.get('turn_id')==turn and
                     i.get('type')=='CommandExecution' and i.get('id')==call):

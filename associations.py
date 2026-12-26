@@ -13,15 +13,6 @@ SHA=re.compile('[0-9a-f]{40}')
 ID=re.compile('[0-9a-f]{12}')
 TOOLS=('edit','write','str_replace_editor','write_file','apply_patch','fileedit','multiedit')
 EVIDENCE=('patch','file','directory')
-def active(r):
-    if r.CFG.get('archived') or any((p/k).exists() for p in {r.HOME,r.BASE} for k in ('maintenance','uninstalled','stop.request')):
-        return False
-    if (r.HOME/'paused').exists():return False
-    if 'identity' in r.CFG:
-        s=r.ROOT.stat()
-        if [s.st_dev,s.st_ino]!=r.CFG['identity']:return False
-    return True
-
 def local(r,name):
     p=r.HOME/name
     if r.host.linked(p) or p.resolve()!=p:raise ValueError('Linked association state')
@@ -38,7 +29,7 @@ def token(r,agent,sid):
 def file_key(sha,name):
     return sha+':'+hashlib.sha256(name.encode()).hexdigest()[:16]
 
-def record(r,changes):
+def record(r,changes,turn=None):
     """Caller holds capture.lock. A competing hint invalidates only the same file."""
     if not changes:return
     links=local(r,INDEX)
@@ -47,19 +38,27 @@ def record(r,changes):
         if not sid or not SHA.fullmatch(sha) or not r.allowed(name):continue
         key=file_key(sha,name)
         candidate=dict(client=agent,session=sid,evidence=why)
-        if agent=='codex' and role in ('cli','subagent'):
+        if agent=='codex' and role in ('cli','subagent','desktop/IDE'):
             candidate['role']=role
             if role=='cli' and origin=='antigravity':candidate['launcher']=origin
+        if turn and re.fullmatch('[0-9a-f]{10}',turn):candidate['turn']=turn
         if key not in links:links[key]=candidate
         elif links[key] and (links[key]['session']!=sid or links[key]['client']!=agent):links[key]=None
         elif links[key] and EVIDENCE.index(why)<EVIDENCE.index(links[key]['evidence']):links[key]=candidate
+        elif links[key] and turn and links[key].get('turn') and links[key]['turn']!=turn:
+            links[key].pop('turn')
     if before!=links:
         r.write(r.HOME/INDEX,dict(list(links.items())[-LIMIT:]))
         r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
 
-def decorate(r,events):
+def decorate(r,events,*,desktop=False):
     if not (r.HOME/INDEX).exists():return
     links=local(r,INDEX)
+    turns={}
+    alias=None
+    if desktop:
+        try:alias=local(r,BINDING).get('alias')
+        except (OSError,ValueError):pass
     for e in events:
         if e.get('round')!='local' or e.get('unconfirmed'):continue
         hints={}
@@ -75,9 +74,16 @@ def decorate(r,events):
                     and isinstance(ref.get('session'),str) and ID.fullmatch(ref['session'])
                     and ref.get('evidence') in EVIDENCE):continue
             info={k:ref[k] for k in ('client','session','evidence')}
-            if info['client']=='codex' and ref.get('role') in ('cli','subagent'):
+            if info['client']=='codex' and ref.get('role') in ('cli','subagent','desktop/IDE'):
                 info['role']=ref['role']
                 if ref['role']=='cli' and ref.get('launcher')=='antigravity':info['launcher']='antigravity'
+            if desktop and alias and info['client']=='codex' and alias==info['session']:info['bound']=True
+            if desktop and isinstance(ref.get('turn'),str) and re.fullmatch('[0-9a-f]{10}',ref['turn']):
+                link=r.relationship(ref['turn'],cache=turns)
+                if link.get('agent')==info['client'] and token(r,info['client'],link.get('session'))==info['session']:
+                    info['role']=link.get('mode')
+                    choice=link.get('reported_model')
+                    if choice=='multiple' or r.extension('adapters').model(choice):info['model']=choice
             hints[name]=info
         if not hints:continue
         if len(e['files'])>1:e['candidate_files']=hints
@@ -125,10 +131,10 @@ def target(event):
     if '..' in path.parts or '\x00' in str(path):return
     return path,why
 
-def hook(r,agent,event,*,outer=False):
+def hook(r,agent,event,*,outer=False,turn=None):
     """Associate only a matching single-file delta, not the rest of a mixed batch."""
     pair=target(event)
-    if not pair or not active(r) or not r.extension('adapters').enabled(agent,r.CFG):return
+    if not pair or not r.scope.active(r) or not r.extension('adapters').enabled(agent,r.CFG):return
     file,why=pair
     if not file.is_relative_to(r.ROOT) or file.resolve()!=file:return
     if why=='file':
@@ -144,7 +150,7 @@ def hook(r,agent,event,*,outer=False):
     with r.lock('capture.lock'):
         last=r.read(r.HOME/'last.json',{})
         source=last.get('tool')
-        if (not active(r) or last.get('count')!=1 or not -1<time.time()-last.get('time',0)<30
+        if (not r.scope.active(r) or last.get('count')!=1 or not -1<time.time()-last.get('time',0)<30
                 or (source!='filesystem' and source not in r.extension('adapters').CLIENTS)):return
         sha=last['head']
         if not SHA.fullmatch(sha):return
@@ -155,14 +161,14 @@ def hook(r,agent,event,*,outer=False):
         if len(names)!=1 or not r.allowed(names[0]):return
         changed=r.ROOT/names[0]
         if (why=='file' and changed!=file) or (why=='directory' and changed.parent!=file):return
-        record(r,[(sha,agent,sid,why,names[0],'','')])
+        record(r,[(sha,agent,sid,why,names[0],'','')],turn=None if outer else turn)
 
 def bind(r,path,history=False):
-    if not active(r) or not r.extension('adapters').enabled('codex',r.CFG):raise ValueError('Codex unavailable')
+    if not r.scope.active(r) or not r.extension('adapters').enabled('codex',r.CFG):raise ValueError('Codex unavailable')
     session=r.extension('patch_match')
     with r.lock('capture.lock'):
         if (r.HOME/BINDING).exists() or r.host.linked(r.HOME/BINDING):raise ValueError('Disconnect the previous session first')
-        if not active(r):raise ValueError('Project inactive')
+        if not r.scope.active(r):raise ValueError('Project inactive')
         info=session.describe(r,Path(path))
         info.update(after=None if history else r.head(),offset=0 if history else info['size'],since=0 if history else time.time())
         r.write(r.HOME/BINDING,info)
@@ -175,7 +181,7 @@ def bind(r,path,history=False):
     return status(r)
 
 def refresh(r):
-    if not (r.HOME/BINDING).is_file() or not active(r) or not r.extension('adapters').enabled('codex',r.CFG):return
+    if not (r.HOME/BINDING).is_file() or not r.scope.active(r) or not r.extension('adapters').enabled('codex',r.CFG):return
     with r.lock('capture.lock'):
         cfg=local(r,BINDING)
         last=r.read(r.HOME/'last.json',{})
@@ -183,10 +189,10 @@ def refresh(r):
         head=last['head']
     # No write lock while consulting a selected, possibly large local file.
     with r.lock('readers.lock'):
-        if not active(r) or local(r,BINDING)!=cfg:return
+        if not r.scope.active(r) or local(r,BINDING)!=cfg:return
         matches,offset,checked=r.extension('patch_match').match(r,cfg,head)
         with r.lock('capture.lock'):
-            if not active(r) or local(r,BINDING)!=cfg:return
+            if not r.scope.active(r) or local(r,BINDING)!=cfg:return
             record(r,matches)
             r.write(r.HOME/BINDING,dict(cfg,after=head,offset=offset,checked=cfg.get('checked',0)+checked))
 

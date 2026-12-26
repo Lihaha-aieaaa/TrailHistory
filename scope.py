@@ -101,6 +101,15 @@ def validate_initial(r,items):
                 if next(entries,None) is None:continue
         raise ValueError('Choose an empty source directory or one with eligible files')
 
+def active(r):
+    if r.CFG.get('archived') or any((p/k).exists() for p in {r.HOME,r.BASE} for k in ('maintenance','uninstalled','stop.request')):
+        return False
+    if (r.HOME/'paused').exists():return False
+    if 'identity' in r.CFG:
+        s=r.ROOT.stat()
+        if [s.st_dev,s.st_ino]!=r.CFG['identity']:return False
+    return True
+
 def directory(r,folder):
     if not isinstance(folder,(str,Path)) or not folder:return False
     path=Path(folder)

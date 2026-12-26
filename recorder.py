@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 VERSION='1.0.0-rc.5'
-RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
+RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','milestones.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -236,6 +236,20 @@ def tags(text):
     group=re.match(r'^\[任务[:：]([a-zA-Z0-9_-]{1,24})\]',text[role.end() if role else 0:])
     return (role[1].lower() if role else '',group[1] if group else '')
 
+def record_model(kind,sid,task,model):
+    # Late model evidence may enrich an existing link only. Maintain the raw
+    # record, not an expanded lineage lookup that could persist inferred fields.
+    path=HOME/'links'/(task+'.json')
+    with lock('capture.lock'):
+        existing=relationship(task)
+        if not existing or existing.get('agent')!=kind or existing.get('session')!=sid:return
+        if existing.get('reported_model') not in (model,'multiple'):
+            current=read(path)
+            current['reported_model']='multiple' if current.get('reported_model') else model
+            write(path,current)
+            existing['reported_model']=current['reported_model']
+        return existing
+
 def round_link(kind,task,data,start):
     sid=data.get('session_id','')
     if task=='local' or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',sid):return {}
@@ -243,7 +257,14 @@ def round_link(kind,task,data,start):
     active=HOME/'current'
     path=directory/(task+'.json')
     existing=relationship(task)
-    if existing and not start:return existing
+    model=extension('adapters').model(data.get('_model'))
+    if existing and (not start or existing.get('accepted_prompt')):
+        # A model may first appear on PostToolUse or change within one turn.
+        # Keep this fact local. No extra writes for unchanged model IDs.
+        if model and existing.get('reported_model') not in (model,'multiple'):
+            existing=record_model(kind,sid,task,model)
+            if not existing:return None
+        if not start:return existing
     if (start and data.get('turn_id') not in (None,'') and (HOME/'trimmed.json').exists()
             and extension('segments').dismissed(context(),kind,task)):
         return None
@@ -282,6 +303,8 @@ def round_link(kind,task,data,start):
         relation=extension('lineage').resolve(HOME,kind,sid,task,mode,parent,manual,data.get('_launcher'),
                                              matched,group,not (raw and not text),upstream,data.get('_native_round'))
         link=dict(agent=kind,session=sid,role=role,round=task,time=int(time.time()),**relation)
+        prior=existing.get('reported_model')
+        if model or prior:link['reported_model']='multiple' if model and prior and model!=prior else model or prior
         if launcher:link['local_launcher']=launcher
         edge=link['edge']
         link.update(extension('originals').reference(context(),kind,data))
@@ -291,6 +314,10 @@ def round_link(kind,task,data,start):
             cid=calls.identifier(upstream,data.get('_launcher'),data.get('_call'))
             if cid:link['pending_call']=cid
         write(path,link)
+        if kind=='codex' and edge=='unresolved' and data.get('agent_id'):
+            calls.observe(context(),'spawn:'+sid,'child',task)
+            link=relationship(task)
+            edge=link['edge']
         if cid:
             calls.observe(context(),cid,'child',task,launcher=data.get('_launcher'))
             link=relationship(task)
@@ -328,14 +355,17 @@ def link_label(link):
         if link.get(key):fields.append(tag+'='+link[key])
     return ' '.join(fields)
 
-def event(kind,data):
-    sid=str(data.get('session_id',''))
+def turn_key(kind,sid,turn):
     # Preserve historical round IDs while disambiguating two clients sharing an ID.
-    token=sid+'|'+str(data.get('turn_id',''))
-    task=data.get('_round') if kind in ('gemini','antigravity') and data.get('_round') else (fingerprint(token) if sid else 'local')
-    if sid:
-        previous=read(HOME/'links'/(task+'.json'),{})
-        if previous.get('agent',kind)!=kind:task=fingerprint(kind+'|'+token)
+    if not sid:return 'local'
+    token=sid+'|'+str(turn)
+    task=fingerprint(token)
+    previous=read(HOME/'links'/(task+'.json'),{})
+    return fingerprint(kind+'|'+token) if previous.get('agent',kind)!=kind else task
+
+def event(kind,data):
+    task=data.get('_round') if kind in ('gemini','antigravity') else None
+    if not task:task=turn_key(kind,str(data.get('session_id','')),data.get('turn_id',''))
     action,details=extension('events').describe(kind,data,valid_test_path,open_rollout)
     return kind,task,action,details
 
@@ -467,7 +497,10 @@ def record(kind,data,metadata_only=False):
         link=round_link(kind,e[1],data,e[2]=='start')
         if link is None:return  # repeated delivery of this exact prompt in the same turn
         if link and extension('adapters').CLIENTS[kind].rollout and data.get('hook_event_name') in ('PostToolUse','Stop'):
-            extension('calls').complete(context(),link,data)
+            calls=extension('calls')
+            if data.get('_spawned'):
+                with lock('capture.lock'):calls.observe(context(),'spawn:'+data['_spawned'],'parent',e[1])
+            else:calls.complete(context(),link,data)
         if link and data.get('hook_event_name') in ('PreToolUse','PostToolUse'):
             calls=extension('calls')
             cid=calls.identifier(kind,link['session'],data.get('tool_use_id'))
@@ -496,7 +529,7 @@ def record(kind,data,metadata_only=False):
         else:
             fresh=snapshot(*e,label=link_label(link))
             if not fresh and e[2]=='edit':
-                try:extension('associations').hook(context(),kind,data)
+                try:extension('associations').hook(context(),kind,data,turn=e[1])
                 except Exception as exc:notice('association',exc)
         notice('hook')
     except SourceBlocked:pass  # The shared rejection is cleared only by a verified capture.
@@ -519,11 +552,12 @@ def main():
 def command(argv):
     if argv[:1] in (['adapters'],['ingest']):return extension('protocol').main(context(),argv)
     if argv[:1]==['clients']:return extension('client_access').clients(context(),argv[1:])
+    if argv[:1]==['milestone']:return extension('milestones').main(context(),argv[1:])
     if argv[:1]==['timeline']:return extension('version_view').main(context(),argv[1:])
     if argv[:1]==['analyze']:return extension('versions').main(context(),argv[1:])
     if argv[:1] in (['share'],['storage'],['cleanup'],['actions'],['tasks'],['quality'],['originals'],['associations']):return extension(argv[0]).main(context(),argv[1:])
     parser=argparse.ArgumentParser(description='项目源码历史')
-    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage','analyze','cleanup','actions','tasks','quality','originals','adapters','ingest','associations','timeline'])
+    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage','analyze','cleanup','actions','tasks','quality','originals','adapters','ingest','associations','timeline','milestone'])
     parser.add_argument('sha',nargs='?')
     parser.add_argument('--out')
     parser.add_argument('--standalone',action='store_true',help='include all tracked baseline sources for offline verification')

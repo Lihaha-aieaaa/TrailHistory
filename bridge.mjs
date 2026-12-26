@@ -10,6 +10,9 @@ export const name = settings.plugin ?? "trail-history";
 export const inject = ["tools","workingDirectory"];
 const registry=new URL("./projects.json",import.meta.url);
 const readOnly=new Set(["read","read_file","glob","grep","list_dir","list_files","view_image"]);
+// Only recognizable public IDs may cross the process boundary. Harness also
+// accepts arbitrary deployment names. Never forward a route or its provider.
+const publicModel=/^(?:deepseek-(?:chat|reasoner|[rv]\d(?:\.\d)?(?:-flash|-pro)?)|gpt-\d(?:\.\d)?(?:-codex|-mini|-nano|-pro|-astra|-sol|-terra|-luna)?|claude-(?:opus|sonnet|haiku)-\d(?:-\d)?|gemini-\d(?:\.\d)?-(?:pro|flash)|kimi-k\d(?:\.\d)?(?:-code)?|glm-\d(?:\.\d)?(?:-air|-flash)?)$/;
 let stamp="",roots=[];
 function revision(file){
   const stat=statSync(file,{throwIfNoEntry:false,bigint:true});
@@ -53,13 +56,17 @@ function externalEdit(cwd,kind,exec,session){
   return {cwd,session_id:String(session.id),hook_event_name:kind,tool_name:exec.name,tool_input:{path}};
 }
 export function apply(ctx){
-  const turns=new WeakMap(),tickets=new Map();
+  const turns=new WeakMap(),steps=new WeakMap(),inFlight=new WeakMap(),tickets=new Map();
+  function current(agent,turn=turns.get(agent?.session)){
+    const step=steps.get(agent);
+    return step && step.session===agent.session && step.turn===turn ? step : {turn};
+  }
   // An optional shell service keeps older Harness versions usable. No global env changes.
   ctx.inject?.(["shellEnv"],runtime=>runtime.shellEnv.register({
     name,variables:{DSH_TRAIL_CALL:{description:"Opaque project history invocation identifier"}},
     resolve:exec=>tickets.has(exec.token??exec)?{DSH_TRAIL_CALL:tickets.get(exec.token??exec)}:{}
   }));
-  async function notify(agent,kind,exec={},result={},message){
+  async function notify(agent,kind,{exec={},result={},message,step=current(agent)}={}){
     try {
       if (!agent?.session) return;
       const session=agent.session;
@@ -83,7 +90,8 @@ export function apply(ctx){
       const {exitCode,exit_code}=result.value??{};
       const conflict=exitCode!==undefined && exit_code!==undefined && exitCode!==exit_code;
       const msg={cwd,tool_use_id:tickets.get(exec.token??exec),prompt:origin==="subagent"?"":prompt,session_origin:origin,
-        parent_session:origin==="subagent"?session.header?.parentSession:undefined,session_id:String(session.id),turn_id:String(turns.get(session)??0),
+        parent_session:origin==="subagent"?session.header?.parentSession:undefined,session_id:String(session.id),
+        turn_id:String(step.turn??0),model:step.session===session?step.model:undefined,
         hook_event_name:kind,tool_name:exec.name,tool_input:{command:typeof cmd==="string"?cmd.slice(0,4096):"",
           path:arg.path,file_path:arg.file_path,workdir:arg.workdir},
         tool_response:{exit_code:conflict?null:(exitCode??exit_code??null),tool_error:!!result.isError,
@@ -97,32 +105,46 @@ export function apply(ctx){
         child.stdin.on("error",()=>{});child.stdin.end(JSON.stringify(msg));
       });
   }
-  ctx.on("agent/pre-step",async ({agent,turn,messages=[]},next)=>{
+  ctx.on("agent/pre-step",async ({agent,turn,messages=[],modelSelection},next)=>{
     if(agent?.session){
       const first=turns.get(agent.session)!==turn;
       turns.set(agent.session,turn);
+      const step={session:agent.session,turn};
+      steps.set(agent,step);
+      // The proposal is frozen before each step, including tool continuations.
+      // agent.model.current() may already point to a future selection.
+      const id=modelSelection?.model;
+      if(Number.isSafeInteger(turn) && turn>=0 && typeof id==="string" && id.length<=48 && publicModel.test(id))step.model=id;
       if(agent.session.header?.origin==="subagent"){
-        if(first) await notify(agent,"UserPromptSubmit");
+        if(first) await notify(agent,"UserPromptSubmit",{step});
         return next();
       }
       for(const message of messages){
         if(message.role!=="user" || message.source?.kind!=="user") continue;
-        await notify(agent,"UserPromptSubmit",{},{},message);
+        await notify(agent,"UserPromptSubmit",{message,step});
       }
     }
     return next();
   });
   ctx.on("tools/pre-execute",async(exec,next)=>{
+    // A late completion still belongs to the step that dispatched it.
+    if(exec.agent?.session)inFlight.set(exec,current(exec.agent));
     const cmd=exec.arguments?.command??exec.arguments?.cmd??exec.arguments?.script;
     if(typeof cmd==="string" && /(?:^|[\s/\\;&|"])(?:codex|dsh|kimi|zcode|claude|gemini|antigravity|agy)(?:\.exe|\.cmd)?(?:[\s"]|$)/i.test(cmd)){
-      await notify(exec.agent,"PreToolUse",exec);
+      await notify(exec.agent,"PreToolUse",{exec});
     }
     return next();
   });
   ctx.on("tools/post-execute",async(exec,result,next)=>{
-    if(!readOnly.has(String(exec.name).toLowerCase()))await notify(exec.agent,"PostToolUse",exec,result);
+    const step=inFlight.get(exec);
+    inFlight.delete(exec);
+    if(!readOnly.has(String(exec.name).toLowerCase()))await notify(exec.agent,"PostToolUse",{exec,result,step});
     tickets.delete(exec.token??exec);
     return next();
   });
-  ctx.on("agent/turn-stopping",({agent})=>notify(agent,"Stop"));
+  ctx.on("agent/turn-stopping",({agent,turn})=>{
+    const step=current(agent,turn);
+    if(steps.get(agent)===step)steps.delete(agent);
+    return notify(agent,"Stop",{step});
+  });
 }

@@ -176,7 +176,7 @@ class Apps(unittest.TestCase):
         reader,db,now=self.zcode_database()
         # During a real ZCode turn the tool finishes before turn_usage exists.
         # Only the completed turn can confirm a user message, even after restart.
-        data=dict(role='user',anchor=dict(turnId='slow',origin='realUser'),
+        data=dict(role='user',modelSelection=dict(modelId='glm-5.1'),anchor=dict(turnId='slow',origin='realUser'),
                   contextSnapshot=dict(envInfo=dict(cwd=str(r.ROOT))),
                   metadata=dict(conversationInputIntent=dict(kind='sendText',text='Long CLI turn')))
         db.execute('insert into message values(?,?,?)',('msg','z',json.dumps(data)))
@@ -190,6 +190,8 @@ class Apps(unittest.TestCase):
         db.commit()
         sources.Reader(r,r.HOME/'client').poll()
         self.assertIn('Long CLI turn',r.git('log','--format=%B','main'))
+        self.assertEqual([e.get('reported_model') for e in report.history(r,local=True,timeline=True)[1:]],['glm-5.1']*2)
+        self.assertNotIn('glm-5.1',r.git('log','--format=%B','main'))
         self.assertEqual([e['action'] for e in report.history(r)],['test','prompt'])
         head=r.head()
         sources.Reader(r,r.HOME/'client').poll()
@@ -201,7 +203,7 @@ class Apps(unittest.TestCase):
             turn=str(n)
             msg='m'+turn
             text=['Direct sample','skip duplicate','skip synthetic','skip model','skip wrong turn','不要留档 skip private','skip other folder'][n]
-            data=dict(role='assistant' if n==3 else 'user',anchor=dict(turnId='other' if n==4 else turn,origin='system' if n==2 else 'realUser'),
+            data=dict(role='assistant' if n==3 else 'user',modelSelection=dict(modelId='glm-5' if n==0 else 'glm-5.1'),anchor=dict(turnId='other' if n==4 else turn,origin='system' if n==2 else 'realUser'),
                       contextSnapshot=dict(envInfo=dict(cwd=str(r.ROOT if n!=6 else r.ROOT.parent))),
                       metadata=dict(conversationInputIntent=dict(text=text,kind='sendText')))
             db.execute('insert into message values(?,?,?)',(msg,'z',json.dumps(data)))
@@ -211,6 +213,7 @@ class Apps(unittest.TestCase):
         reader.poll()
         log=r.git('log','--format=%B','main')
         self.assertIn('Primary sample',log)
+        self.assertEqual([e.get('reported_model') for e in report.history(r,local=True,timeline=True)[1:]],['glm-5','glm-5.1'])
         self.assertIn('Direct sample',log)
         self.assertNotIn('skip',log)
         self.assertEqual(len(report.history(r)),2)
@@ -238,3 +241,31 @@ class Apps(unittest.TestCase):
         db.commit()
         for _ in range(2):sources.zcode(path,r,state,emit,lambda command:command)
         self.assertEqual(events,[('late','test',None,now+120000),('late','start','late',now+1)])
+
+    def test_kimi_model_on_step_end_no_new_steps_or_inferred_names(self):
+        reader=sources.Reader(r,r.HOME/'client')
+        now=int(time.time()*1000)+100
+        base=reader.paths['kimi-cli']
+        folder=base/'sessions'/'fixture'
+        wire=folder/'agents/main/wire.jsonl'
+        wire.parent.mkdir(parents=True)
+        (base/'session_index.jsonl').write_text(json.dumps(dict(sessionId='fixture',sessionDir=str(folder),workDir=str(r.ROOT)))+'\n')
+        def append(*rows):
+            with wire.open('a') as f:
+                for row in rows:f.write(json.dumps(row|dict(time=now))+'\n')
+            reader.poll()
+        def selection(model='kimi-k2.6',turn='0',agent='main'):
+            return dict(type='context.append_loop_event',agentId=agent,event=dict(type='step.end',turnId=turn,model=model,modelAlias='company-route'))
+        append(dict(type='turn.prompt',agentId='main',turnId=0,input='Keep steps scoped',origin={'kind':'user'}))
+        head=r.head()
+        key=r.fingerprint('fixture|0')
+        with patch.object(r,'snapshot',side_effect=AssertionError),patch.object(r,'inventory',side_effect=AssertionError):
+            append(selection('private-alias'),selection(turn='other'),selection(agent='other'))
+            self.assertNotIn('reported_model',r.relationship(key))
+            append(selection())
+            self.assertEqual(r.relationship(key).get('reported_model'),'kimi-k2.6')
+            append(selection('kimi-k2.7-code'))
+            self.assertEqual(r.relationship(key).get('reported_model'),'multiple')
+        self.assertEqual(r.head(),head)
+        self.assertNotIn('company-route',str(r.relationship(key)))
+        self.assertNotIn('kimi-k2',r.git('log','--format=%B'))

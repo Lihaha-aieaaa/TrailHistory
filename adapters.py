@@ -1,5 +1,5 @@
 """Client boundaries. The recorder consumes the same event fields for push and pull clients."""
-import re
+import hashlib,json,re
 from pathlib import Path
 from typing import NamedTuple
 
@@ -73,23 +73,84 @@ def selected(config,granted):
     extra=[k for k in optional() if (enabled(k,config) if CLIENTS[k].bridge else k in granted)]
     return project,extra
 
+# Only public model families with bounded, familiar version suffixes. Do not
+# store provider IDs, aliases, arbitrary labels or response text as identity.
+MODEL=re.compile(r'(?:gpt-(?:[1-9](?:\.\d{1,2})?o?|oss)(?:-(?:codex|mini|nano|pro|chat|max|latest|spark|astra|terra|sol|luna)){0,2}'
+    r'|o[1-9](?:-mini|-pro)?|deepseek-(?:chat|reasoner|[rv]\d(?:\.\d)?(?:-flash|-pro|-lite)?)'
+    r'|claude-(?:opus|sonnet|haiku)-\d(?:[.-]\d)?(?:\[1m\])?'
+    r'|gemini-\d(?:\.\d)?-(?:pro|flash)(?:-lite|-preview|-low|-medium|-high){0,2}'
+    r'|kimi-k\d(?:\.\d)?(?:-code)?|glm-\d(?:\.\d)?(?:-air|-flash)?)'
+    r'(?:-20\d\d-?(?:0[1-9]|1[012])-?(?:0[1-9]|[12]\d|3[01]))?',re.ASCII)
+
+def model(value):
+    if isinstance(value,str) and len(value)<=48 and MODEL.fullmatch(value):return value
+    return ''
+
+def child_key(sid,agent):
+    if not all(isinstance(v,str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',v) for v in (sid,agent)):
+        raise ValueError('Invalid agent identity')
+    return 'agent-'+hashlib.sha256((sid+'|'+agent).encode()).hexdigest()[:24]
+
+def spawned(data):
+    """The tool result identifies a specific new thread. Do not retain the returned text."""
+    if data.get('hook_event_name')!='PostToolUse' or data.get('tool_name')!='spawn_agent':return
+    def unique(items):
+        obj=dict(items)
+        if len(items)!=len(obj):raise ValueError('Ambiguous result')
+        return obj
+    result=data.get('tool_response')
+    try:
+        if isinstance(result,str) and len(result)<=2048:result=json.loads(result,object_pairs_hook=unique)
+        if not isinstance(result,dict):return
+        for obj in (data,result):
+            if any(obj.get(k) for k in ('error','is_error','isError','tool_error')) or obj.get('success',True) is not True:return
+        return child_key(data.get('session_id'),result.get('agent_id'))
+    except (ValueError,RecursionError):pass
+
+def child(row,sid,turn,agent):
+    # A native child can reuse its parent's session and turn. Keep a separate
+    # key even for late PostToolUse, and never treat the parent log as its own.
+    row.update(session_id=child_key(sid,agent),session_origin='subagent',parent_session=sid)
+    if turn and re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',str(turn)):
+        row['_native_round']=hashlib.sha256((sid+'|'+str(turn)).encode()).hexdigest()[:10]
+
 def hook(kind,data,env):
     spec=CLIENTS[kind]
     if spec.delivery!='hook':raise ValueError('not a hook adapter')
-    if kind in ('gemini','antigravity'):return google_hook(kind,data,env)
-    if kind=='claude':return claude_hook(data,env)
-    # Never accept parent evidence injected via the serialized tool arguments.
-    data={k:v for k,v in data.items() if not k.startswith('_')}
-    if kind=='codex':
-        signal(data,data,'last_assistant_message')
-        data.pop('last_assistant_message',None)
-    return dict(data,_upstream=spec.launcher,_launcher=env.get(spec.parent_env,''),_call=env.get(spec.call_env,''))
+    if kind in ('gemini','antigravity'):row=google_hook(kind,data,env)
+    elif kind=='claude':row=claude_hook(data,env)
+    else:
+        # Never accept parent evidence injected via the serialized tool arguments.
+        row={k:v for k,v in data.items() if not k.startswith('_') and k!='model'}
+        row.update(_upstream=spec.launcher,_launcher=env.get(spec.parent_env,''),_call=env.get(spec.call_env,''))
+        if kind=='codex':
+            signal(row,data,'last_assistant_message')
+            row.pop('last_assistant_message',None)
+            if branch:=spawned(data):row['_spawned']=branch
+            if data.get('agent_id'):
+                # A shared session and turn can identify the root rather than
+                # the immediate launcher. Only spawn_agent proves that edge.
+                child(row,data.get('session_id'),None,data['agent_id'])
+                row.pop('parent_session',None)
+                for key in ('transcript_path','prompt','_launcher','_call'):row.pop(key,None)
+                # New Codex hooks use the parent session ID but a child-specific
+                # transcript. Only the test status reader may use that path.
+                path=data.get('transcript_path')
+                if (isinstance(path,str) and data['agent_id']!=data['session_id']
+                        and Path(path).name.endswith('-'+data['agent_id']+'.jsonl')):
+                    row['_status_path']=path
+            elif data.get('agent_type'):
+                raise ValueError('Missing agent identity')
+    if kind in ('codex','claude','deepseek','antigravity'):
+        value=model(data.get('modelName' if kind=='antigravity' else 'model'))
+        if value:row['_model']=value
+    return row
 
 def identity(kind,data,origin):
     spec=CLIENTS[kind]
     if spec.rollout:
-        mode,parent=origin(data.get('transcript_path'))
-        if data.get('agent_id') or data.get('agent_type'):mode='subagent'
+        if data.get('agent_id') or data.get('agent_type'):mode,parent='subagent',''
+        else:mode,parent=origin(data.get('transcript_path'))
     else:
         mode=data.get('session_origin',spec.mode)
         if mode not in ('cli','subagent','side','rewind','harness','kimi-cli','kimi-app','app-cli'):mode='unknown'
@@ -130,7 +191,6 @@ def exit_value(result):
 
 def claude_hook(data,env):
     """Normalize Claude Code hooks without passing transcripts or agent replies through."""
-    import hashlib
     event=data.get('hook_event_name')
     sid=data.get('session_id')
     turn=data.get('prompt_id') or data.get('turn_id')
@@ -141,11 +201,8 @@ def claude_hook(data,env):
     row=dict(cwd=data.get('cwd'),session_id=sid,turn_id=turn,hook_event_name=event)
     if not agent:signal(row,data,'last_assistant_message')
     if agent:
-        if not isinstance(agent,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',agent):raise ValueError('Invalid agent id')
-        branch=hashlib.sha256((sid+'|'+agent).encode()).hexdigest()[:24]
-        row.update(session_id='agent-'+branch,session_origin='subagent',parent_session=sid,
-                   _native_round=hashlib.sha256((sid+'|'+turn).encode()).hexdigest()[:10],
-                   hook_event_name={'SubagentStart':'UserPromptSubmit','SubagentStop':'Stop'}.get(event,event))
+        child(row,sid,turn,agent)
+        row['hook_event_name']={'SubagentStart':'UserPromptSubmit','SubagentStop':'Stop'}.get(event,event)
     elif event=='UserPromptSubmit':
         prompt=data.get('prompt')
         if isinstance(prompt,str) and not re.search(r'<(?:task-notification|system-reminder|teammate-message|local-command-[\w-]+)\b',prompt,re.I):

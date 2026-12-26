@@ -91,12 +91,73 @@ try {
   assert.equal(rows().length,before+2);
   await call(session,4);
   assert.equal(rows().at(-1).session_id,"session-a");
+  const mainAgent={session},childAgent={session:sub};
+  const step=(agent,turn,model,prompt=false)=>hooks["agent/pre-step"]({agent,turn,
+    modelSelection:{model,provider:"never-export-this-provider",other:"private-selection"},
+    messages:prompt?[{role:"user",source:{kind:"user"},content:[{type:"text",text:"fixture"}]}]:[]},next);
+  const tool=agent=>({agent,token:{},name:"edit",arguments:{path:"demo.py"}});
+  const done=exec=>hooks["tools/post-execute"](exec,{value:{}},next);
+  const latest=()=>rows().at(-1);
+  const first=rows().length;
+  await step(mainAgent,11,"deepseek-v4-flash",true);
+  assert.equal(latest().model,"deepseek-v4-flash");
+  await step(childAgent,11,"claude-sonnet-4-6");
+  assert.equal(latest().model,"claude-sonnet-4-6");
+  assert.equal(latest().prompt,"");
+  const slow=tool(mainAgent);
+  await hooks["tools/pre-execute"](slow,next);
+  assert.equal(rows().length,first+2);
+  await step(mainAgent,11,"deepseek-v4-pro");
+  await done(tool(mainAgent));
+  assert.equal(latest().model,"deepseek-v4-pro");
+  await done(tool(childAgent));
+  assert.equal(latest().model,"claude-sonnet-4-6");
+  await done(tool({session}));
+  assert.ok(!("model" in latest()));
+  await step(mainAgent,12,"gpt-5.4",true);
+  await done(slow);
+  assert.equal(latest().turn_id,"11");
+  assert.equal(latest().model,"deepseek-v4-flash");
+  await hooks["agent/turn-stopping"]({agent:mainAgent,turn:11});
+  assert.equal(latest().turn_id,"11");
+  assert.ok(!("model" in latest()));
+  await done(tool(mainAgent));
+  assert.equal(latest().model,"gpt-5.4");
+  const started={...tool(mainAgent),name:"shell",arguments:{command:"codex exec fixture"}};
+  await hooks["tools/pre-execute"](started,next);
+  assert.equal(latest().model,"gpt-5.4");
+  await hooks["agent/pre-step"]({agent:mainAgent,turn:12},next);
+  await done(started);
+  assert.equal(latest().model,"gpt-5.4");
+  await done(tool(mainAgent));
+  assert.ok(!("model" in latest()));
+  await step(mainAgent,13,"deepseek-chat",true);
+  assert.equal(latest().model,"deepseek-chat");
+  await step(mainAgent,24,"gpt-6.3-astra",true);
+  assert.equal(latest().model,"gpt-6.3-astra");
+  for(const model of ["work-alias","deepseek-v4-private","deepseek-v4-pro\n",
+    "company/deepseek-v4-pro","gpt-5.4-private","https://example.invalid/model",{id:"deepseek-chat"}]){
+    await step(mainAgent,13,model,true);
+    assert.ok(!("model" in latest()));
+  }
+  await step(childAgent,12,"deepseek-reasoner");
+  await hooks["agent/turn-stopping"]({agent:childAgent,turn:12});
+  assert.equal(latest().model,"deepseek-reasoner");
+  await done(tool(childAgent));
+  assert.ok(!("model" in latest()));
+  const outside={session:parent};
+  await step(outside,1,"deepseek-v4-pro");
+  await done({agent:outside,name:"edit",arguments:{file_path:join(src,"demo.py")}});
+  assert.deepEqual(latest(),{cwd:dir,session_id:"parent",hook_event_name:"PostToolUse",tool_name:"edit",tool_input:{path:join(src,"demo.py")}});
+  const emitted=JSON.stringify(rows().slice(first));
+  assert.doesNotMatch(emitted,/never-export|private-selection|work-alias|company\/deepseek|-private|example\.invalid/);
+  const enabledCount=rows().length;
   writeFileSync(settings,JSON.stringify({...primary,deepseek:false}));
   await call(session,5);
   let touched=false;
   await hooks["agent/pre-step"]({agent:{session},turn:6,
     messages:[{role:"user",source:{kind:"user"},get content(){touched=true;return [];}}]},next);
   assert.equal(touched,false);
-  assert.equal(rows().length,before+3);
-  console.log("Bridge routing, selected scopes, subagents and per-invocation IDs OK");
+  assert.equal(rows().length,enabledCount);
+  console.log("Bridge routing, selected scopes, subagents, invocation IDs and step model isolation OK");
 } finally {rmSync(dir,{recursive:true,force:true});}
