@@ -78,6 +78,8 @@ def model_label(value,t):
 
 def candidate_label(c,t,names):
     label=client(c['client'],c.get('role'),c.get('launcher'),t,names)
+    if c.get('user_thread') and c.get('role')=='desktop/IDE':
+        label+=' · '+t('主会话','Main session','主對話')
     if c.get('model'):label+=' · '+model_label(c['model'],t)
     return label
 

@@ -55,9 +55,9 @@ def decorate(r,events,*,desktop=False):
     if not (r.HOME/INDEX).exists():return
     links=local(r,INDEX)
     turns={}
-    alias=None
+    binding={}
     if desktop:
-        try:alias=local(r,BINDING).get('alias')
+        try:binding=local(r,BINDING)
         except (OSError,ValueError):pass
     for e in events:
         if e.get('round')!='local' or e.get('unconfirmed'):continue
@@ -77,7 +77,12 @@ def decorate(r,events,*,desktop=False):
             if info['client']=='codex' and ref.get('role') in ('cli','subagent','desktop/IDE'):
                 info['role']=ref['role']
                 if ref['role']=='cli' and ref.get('launcher')=='antigravity':info['launcher']='antigravity'
-            if desktop and alias and info['client']=='codex' and alias==info['session']:info['bound']=True
+            if info['client']=='codex' and binding.get('alias')==info['session']:
+                info['bound']=True
+                if binding.get('role') in ('cli','subagent','desktop/IDE'):
+                    info.setdefault('role',binding['role'])
+                if binding.get('user_thread') is True and info.get('role')=='desktop/IDE':
+                    info['user_thread']=True
             if desktop and isinstance(ref.get('turn'),str) and re.fullmatch('[0-9a-f]{10}',ref['turn']):
                 link=r.relationship(ref['turn'],cache=turns)
                 if link.get('agent')==info['client'] and token(r,info['client'],link.get('session'))==info['session']:
@@ -185,16 +190,29 @@ def refresh(r):
     with r.lock('capture.lock'):
         cfg=local(r,BINDING)
         last=r.read(r.HOME/'last.json',{})
-        if not cfg or not last or cfg.get('after')==last['head']:return
+        if not cfg or not last:return
         head=last['head']
+        if cfg.get('after')==head and 'user_thread' in cfg:return
     # No write lock while consulting a selected, possibly large local file.
     with r.lock('readers.lock'):
         if not r.scope.active(r) or local(r,BINDING)!=cfg:return
-        matches,offset,checked=r.extension('patch_match').match(r,cfg,head)
+        matcher=r.extension('patch_match')
+        updated=cfg
+        # Older bindings lacked the desktop role. Read only the pinned header
+        # once, preserving the original cutoff and incremental byte cursor.
+        if 'user_thread' not in cfg:
+            rel=r.extension('originals').relative_path(cfg.get('file'))
+            if not rel:raise ValueError('Invalid binding')
+            meta=matcher.describe(r,r.SESSIONS/rel,cfg)
+            updated=dict(cfg,role=meta['role'],user_thread=meta['user_thread'])
+        matches=[]
+        if cfg.get('after')!=head:
+            matches,offset,checked=matcher.match(r,updated,head)
+            updated=dict(updated,after=head,offset=offset,checked=cfg.get('checked',0)+checked)
         with r.lock('capture.lock'):
             if not r.scope.active(r) or local(r,BINDING)!=cfg:return
             record(r,matches)
-            r.write(r.HOME/BINDING,dict(cfg,after=head,offset=offset,checked=cfg.get('checked',0)+checked))
+            r.write(r.HOME/BINDING,updated)
 
 def main(r,argv):
     parser=argparse.ArgumentParser(prog='associations',allow_abbrev=False)

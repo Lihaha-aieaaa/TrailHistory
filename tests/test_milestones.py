@@ -289,9 +289,9 @@ class Collaboration(unittest.TestCase):
             self.assertEqual(r.relationship(key)['parent_round'],selected)
             self.assertEqual(r.relationship(key)['depth'],2)
     def test_current_model_slugs(self):
-        for item in ('gpt-6.3-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-5.6-luna'):
+        for item in ('gpt-6.3-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-5.6-luna','deepseek-flash'):
             self.assertEqual(self.a.model(item),item)
-        for item in ('gpt-6.3-private','gpt-6.3-astra.internal','gpt-6.3-astra-my-project'):
+        for item in ('gpt-6.3-private','gpt-6.3-astra.internal','gpt-6.3-astra-my-project','deepseek-flash-tenant'):
             self.assertFalse(self.a.model(item))
     def test_duplicate_spawn_with_different_parent_and_reused_turn(self):
         self.send(event='UserPromptSubmit',prompt='a')

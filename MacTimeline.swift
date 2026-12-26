@@ -610,7 +610,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             if search.stringValue.isEmpty { window.makeFirstResponder(graph) }
         }
         canvas.needsLayout=true
-        if checking { check() }
+        if checking && checkCopy==nil { check() }
     }
     private func empty() {
         select(nil)
@@ -884,11 +884,27 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         code.textStorage?.setAttributedString(block)
     }
 
+    // Each simulated CLI call owns its completion, including overlapping requests.
+    private final class PendingChecks {
+        var args=[String]()
+        private var completions=[(Data?)->Void]()
+        func send(_ arguments:[String],_ complete:@escaping (Data?)->Void) {
+            args=arguments
+            completions.append(complete)
+        }
+        func finish(_ data:Data?) {
+            guard !completions.isEmpty else { exit(1) }
+            let next=completions.removeFirst()
+            next(data)
+        }
+        var isEmpty:Bool { completions.isEmpty }
+    }
     // Exercise the real controls from a disposable packaged installation, without opening a URL.
     private func checkCollaboration() {
         // Mock both I/O boundaries. Even a failed test never writes to the system pasteboard.
-        var args=[String](),reply:((Data?)->Void)?,copies=[String]()
-        let view=HistoryWindow(project:project,language:language,request:{ args=$0;reply=$1 },report:{},closed:{})
+        let pending=PendingChecks()
+        var copies=[String]()
+        let view=HistoryWindow(project:project,language:language,request:pending.send,report:{},closed:{})
         view.checkCopy={ copies.append($0);return true }
         view.canvas.layoutSubtreeIfNeeded()
         guard let fixture=ProcessInfo.processInfo.environment["TRAIL_UI_FIXTURE"],
@@ -902,15 +918,15 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         guard buttons.count==2,let show=buttons.last,show.title==step.contextTitle,
               view.projectLabel.frame.width>120,view.modes.frame.maxX<view.refresh.frame.minX,
               view.openReport.frame.maxX<view.guide.frame.minX,view.guide.frame.maxX<view.canvas.bounds.width,
-              args.isEmpty,copies.isEmpty else { exit(1) }
+              pending.args.isEmpty,copies.isEmpty else { exit(1) }
         func answer(_ body:String,notice:String="",partial:Bool=false) {
-            reply?(try? JSONSerialization.data(withJSONObject:["text":body,"notice":notice,"truncated":partial]))
+            pending.finish(try? JSONSerialization.data(withJSONObject:["text":body,"notice":notice,"truncated":partial]))
         }
         let sample="  + Fixture URL https://example.invalid/\n"+String(repeating:"界面 ",count:240)+"\n"
         buttons[0].performAction()
         guard view.right.contentView.bounds.minY>0 else { exit(1) }
         show.performAction()
-        guard args==["context","--id",step.id] else { exit(1) }
+        guard pending.args==["context","--id",step.id] else { exit(1) }
         answer(sample,notice:"Fixture notice")
         view.canvas.layoutSubtreeIfNeeded()
         let body=view.contextText
@@ -929,30 +945,29 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         for scenario in 0...5 {
             view.select(0)
             view.guide.performAction()
-            guard args==["guide"],copies.isEmpty else { exit(1) }
+            guard pending.args==["guide"],copies.isEmpty else { exit(1) }
             switch scenario {
             case 0:answer(" \n")
             case 1:answer(sample,notice:"Failure")
             case 2:answer(sample,partial:true)
             case 3:view.select(0);answer(sample)
-            case 4:reply?(nil)
+            case 4:pending.finish(nil)
             default:answer(sample)
             }
         }
         guard copies==[sample] else { exit(1) }
         view.select(0)
         show.performAction()
-        let late=reply
         view.reload()
-        late?(try? JSONSerialization.data(withJSONObject:["text":sample,"notice":"","truncated":false]))
-        guard args==["archive"],body.string.isEmpty,view.diff.isHidden else { exit(1) }
-        view.refreshing=false
-        view.graph.populate([node])
-        view.select(0)
+        answer(sample)
+        guard pending.args==["archive"],body.string.isEmpty,view.diff.isHidden else { exit(1) }
+        pending.finish(Data(("{\"rows\":["+fixture+"],\"refs\":[],\"current\":\"\",\"available\":true,\"truncated\":false}").utf8))
+        guard !view.refreshing,view.guide.isEnabled,pending.isEmpty else { exit(1) }
         view.guide.performAction()
+        guard pending.args==["guide"] else { exit(1) }
         view.window.close()
         answer(sample)
-        guard copies==[sample] else { exit(1) }
+        guard pending.isEmpty,copies==[sample] else { exit(1) }
         print("Collaboration controls OK")
         exit(0)
     }

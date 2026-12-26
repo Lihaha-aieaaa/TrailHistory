@@ -133,9 +133,11 @@ try {
   assert.ok(!("model" in latest()));
   await step(mainAgent,13,"deepseek-chat",true);
   assert.equal(latest().model,"deepseek-chat");
+  await step(mainAgent,14,"deepseek-flash",true);
+  assert.equal(latest().model,"deepseek-flash");
   await step(mainAgent,24,"gpt-6.3-astra",true);
   assert.equal(latest().model,"gpt-6.3-astra");
-  for(const model of ["work-alias","deepseek-v4-private","deepseek-v4-pro\n",
+  for(const model of ["work-alias","deepseek-v4-private","deepseek-v4-pro\n","deepseek-flash-tenant",
     "company/deepseek-v4-pro","gpt-5.4-private","https://example.invalid/model",{id:"deepseek-chat"}]){
     await step(mainAgent,13,model,true);
     assert.ok(!("model" in latest()));

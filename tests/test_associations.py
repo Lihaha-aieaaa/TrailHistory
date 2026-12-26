@@ -191,6 +191,53 @@ class AssociationTests(unittest.TestCase):
     def test_reject_unrecognized_filename_before_reading(self):
         with patch.object(r,'open_rollout',side_effect=AssertionError):
             with self.assertRaises(ValueError):self.lineage.bind(r,self.logs/'other.jsonl')
+    def test_existing_binding_learns_the_entry_once_without_rescanning(self):
+        self.path.unlink()
+        self.append('session_meta',dict(id=self.sid,cwd=str(self.root),source='vscode',thread_source='user'))
+        self.tool()
+        rev=self.change()
+        self.lineage.bind(r,self.path,history=True)
+        binding=r.HOME/'association.json'
+        previous=r.read(binding)
+        previous.pop('user_thread',None)
+        previous['role']=''
+        r.write(binding,previous)
+        index=r.HOME/'candidates.json'
+        entries=r.read(index)
+        for ref in entries.values():ref.pop('role',None)
+        r.write(index,entries)
+        old=index.read_bytes()
+        with patch.object(r,'open_rollout',wraps=r.open_rollout) as opens,patch.object(r,'git',side_effect=AssertionError),patch.object(r,'inventory',side_effect=AssertionError):
+            self.lineage.refresh(r)
+            self.lineage.refresh(r)
+            self.assertEqual(opens.call_count,1)
+        self.assertEqual(r.read(binding),dict(previous,role='desktop/IDE',user_thread=True))
+        self.assertEqual(index.read_bytes(),old)
+        with patch.object(r,'open_rollout',side_effect=AssertionError):
+            v=r.extension('version_view')
+            row=v.archive(r,v.tr('en'))['rows'][0]
+            self.assertIn('Codex Desktop/IDE · Main session',row['summary'])
+            self.assertIn('Patch match 1/1',row['summary'])
+            self.assertNotIn('Main session',str(r.extension('report').history(r)))
+        self.assertEqual(r.head(),rev)
+    def test_binding_migration_never_relabels_another_or_replaced_session(self):
+        self.lineage.bind(r,self.path)
+        binding=r.HOME/'association.json'
+        old=r.read(binding)
+        old.pop('user_thread',None)
+        old['role']=''
+        r.write(binding,old)
+        self.path.rename(self.logs/'saved.jsonl')
+        self.append('session_meta',dict(id=self.sid,cwd=str(self.root),source='vscode',thread_source='user'))
+        with self.assertRaises(ValueError):self.lineage.refresh(r)
+        self.assertEqual(r.read(binding),old)
+        r.write(binding,dict(old,role='desktop/IDE',user_thread=True))
+        rev=self.change()
+        self.lineage.record(r,[(rev,'codex','a'*12,'patch','model.js','subagent','')])
+        v=r.extension('version_view')
+        row=v.archive(r,v.tr('en'))['rows'][0]
+        self.assertIn('subagent',row['summary'])
+        self.assertNotIn('Main session',row['summary'])
     def test_render_and_export_are_separate(self):
         import tempfile
         self.lineage.bind(r,self.path)

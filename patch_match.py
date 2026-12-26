@@ -7,26 +7,29 @@ ROW_LIMIT=2*1024*1024
 STAMP=re.compile(rb'^\{\s*"timestamp":\s*"([^"]{10,40})"')
 HASH=re.compile('[0-9a-f]{40}')
 
-def describe(r,path):
+def describe(r,path,previous=None):
     """Require a real rollout under the client store and a relevant working directory."""
     if path.suffix!='.jsonl' or not path.name.startswith(('rollout-','chat-')):
         raise ValueError('Select a Codex session file')
     with r.open_rollout(path) as f:
         st=os.fstat(f.fileno())
+        if previous and ([st.st_dev,st.st_ino]!=previous.get('identity') or
+                         st.st_size<max(previous['size'],previous['offset'])):
+            raise ValueError('Session replaced or truncated')
         header=json.loads(f.readline(ROW_LIMIT))
     meta=header.get('payload') if isinstance(header,dict) else None
     if not isinstance(meta,dict) or header.get('type')!='session_meta':raise ValueError('Invalid session header')
     sid=meta.get('id')
     alias=r.extension('associations').token(r,'codex',sid)
     if not alias or not r.extension('originals').valid('codex',path,sid):raise ValueError('Incorrect session')
+    if previous and alias!=previous['alias']:raise ValueError('Different session')
     cwd=Path(meta.get('cwd') or '')
     if (not cwd.is_absolute() or cwd==Path.home() or not cwd.name or cwd.resolve()!=cwd or
             not (r.ROOT.is_relative_to(cwd) or r.accepts_directory(cwd))):
         raise ValueError('Unrelated session')
-    src=meta.get('source')
-    role=('subagent' if meta.get('thread_source')=='subagent' or (isinstance(src,dict) and 'subagent' in src)
-          else 'cli' if src in ('cli','exec') else 'desktop/IDE' if src=='vscode' else '')
-    return dict(file=path.relative_to(r.SESSIONS).as_posix(),alias=alias,identity=[st.st_dev,st.st_ino],size=st.st_size,role=role)
+    role,_=r.extension('adapters').codex_origin(meta)
+    return dict(file=path.relative_to(r.SESSIONS).as_posix(),alias=alias,identity=[st.st_dev,st.st_ino],
+                size=st.st_size,role=role,user_thread=role!='subagent' and meta.get('thread_source')=='user')
 
 def timestamp(prefix):
     m=STAMP.match(prefix)

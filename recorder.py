@@ -221,12 +221,7 @@ def origin(path,sid=None):
             meta=json.loads(f.readline(2*1024**2))['payload']
         if not isinstance(meta,dict) or (sid and meta.get('id',sid)!=sid):return 'unknown',''
         if 'cwd' in meta and not accepts_directory(meta['cwd']):return 'unknown',''
-        src=meta.get('source')
-        if isinstance(src,dict) and 'subagent' in src:
-            return 'subagent',src['subagent']['thread_spawn']['parent_thread_id']
-        if meta.get('thread_source')=='subagent':return 'subagent',''
-        if src in ('cli','exec'):return 'cli',''
-        if src=='vscode':return 'desktop/IDE',''
+        return extension('adapters').codex_origin(meta)
     except (OSError,ValueError,TypeError,KeyError):pass
     return 'unknown',''
 

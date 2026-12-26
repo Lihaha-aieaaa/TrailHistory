@@ -76,7 +76,7 @@ def selected(config,granted):
 # Only public model families with bounded, familiar version suffixes. Do not
 # store provider IDs, aliases, arbitrary labels or response text as identity.
 MODEL=re.compile(r'(?:gpt-(?:[1-9](?:\.\d{1,2})?o?|oss)(?:-(?:codex|mini|nano|pro|chat|max|latest|spark|astra|terra|sol|luna)){0,2}'
-    r'|o[1-9](?:-mini|-pro)?|deepseek-(?:chat|reasoner|[rv]\d(?:\.\d)?(?:-flash|-pro|-lite)?)'
+    r'|o[1-9](?:-mini|-pro)?|deepseek-(?:chat|reasoner|flash|[rv]\d(?:\.\d)?(?:-flash|-pro|-lite)?)'
     r'|claude-(?:opus|sonnet|haiku)-\d(?:[.-]\d)?(?:\[1m\])?'
     r'|gemini-\d(?:\.\d)?-(?:pro|flash)(?:-lite|-preview|-low|-medium|-high){0,2}'
     r'|kimi-k\d(?:\.\d)?(?:-code)?|glm-\d(?:\.\d)?(?:-air|-flash)?)'
@@ -85,6 +85,19 @@ MODEL=re.compile(r'(?:gpt-(?:[1-9](?:\.\d{1,2})?o?|oss)(?:-(?:codex|mini|nano|pr
 def model(value):
     if isinstance(value,str) and len(value)<=48 and MODEL.fullmatch(value):return value
     return ''
+
+def codex_origin(meta):
+    """Interpret a validated session header consistently across hooks and bindings."""
+    src=meta.get('source')
+    if isinstance(src,dict) and 'subagent' in src:
+        child=src['subagent']
+        spawn=child.get('thread_spawn') if isinstance(child,dict) else None
+        parent=spawn.get('parent_thread_id') if isinstance(spawn,dict) else None
+        return 'subagent',parent if isinstance(parent,str) else ''
+    if meta.get('thread_source')=='subagent':return 'subagent',''
+    if src in ('cli','exec'):return 'cli',''
+    if src=='vscode':return 'desktop/IDE',''
+    return 'unknown',''
 
 def child_key(sid,agent):
     if not all(isinstance(v,str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',v) for v in (sid,agent)):
