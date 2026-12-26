@@ -174,7 +174,7 @@ def uninstall(cfg):
     print('Archive preserved and paused:',base,'\nRemove any manually registered DeepSeek plugin separately.')
 def upgrade(claude=False,github=None,expected=None,enable=()):
     cfg=json.loads((base/'settings.json').read_text())
-    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3','0.7.0-beta.4','0.7.0-beta.5','0.7.0-beta.6','0.7.0','0.8.0','0.9.0',manifest['version']),'Unsupported version')
+    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3','0.7.0-beta.4','0.7.0-beta.5','0.7.0-beta.6','0.7.0','0.8.0','0.9.0','1.0.0-rc.1',manifest['version']),'Unsupported version')
     require(owned(),'Restore before upgrading')
     if not cfg['manual']:
         require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed')
@@ -196,6 +196,9 @@ def upgrade(claude=False,github=None,expected=None,enable=()):
             tx.callback(launch,'bootstrap',domain,str(plist))
         with host.locked(base/'watch.lock',timeout=4):
             old=loader()
+            # Keep each archive's own journal format, but recover under the
+            # installer's locks and read-only cleanup before swapping files.
+            old.host=host
             with contextlib.ExitStack() as stores,old.lock('push.lock'),old.lock('capture.lock'):
                 if (base/'projects.json').exists():
                     registry=old.extension('projects')
@@ -203,6 +206,7 @@ def upgrade(claude=False,github=None,expected=None,enable=()):
                     upgraded={}
                     for name,record in records.items():
                         project=registry.bind(old,name)
+                        project.host=host
                         for key in ('watch.lock','push.lock','capture.lock'):
                             stores.enter_context(project.lock(key))
                         upgraded[name]=scope.migrate(record,project)

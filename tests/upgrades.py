@@ -9,7 +9,8 @@ PREVIOUS={'0.7.0-beta.3':'d2b5d783149bea47ea64829cf4f441907951c354',
           '0.7.0-beta.6':'bad31304a6a5ce9fbc3aab37771a589b87207377',
           '0.7.0':'cd9305c442c58d2f88d219d73a2b216737eb2381',
           '0.8.0':'b4e94c4d2c6a5ea5a148487b6a35545bebb878ef',
-          '0.9.0':'a73ddd5690ce0ccf043d026c2073c9f70d610e6a'}
+          '0.9.0':'a73ddd5690ce0ccf043d026c2073c9f70d610e6a',
+          '1.0.0-rc.1':'d9b63eede24046b8167095eb16a705ce8119e632'}
 
 def load(folder,name):
     spec=importlib.util.spec_from_file_location(name,folder/(name+'.py'))
@@ -175,7 +176,7 @@ def main(src):
             env={k:v for k,v in os.environ.items() if k in ('PATH','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','LANG','DISPLAY','XAUTHORITY')}
             env.update(HOME=str(home),USERPROFILE=str(home),TEMP=str(root),TMP=str(root),TMPDIR=str(root),
                        APPDATA=str(home/'AppData/Roaming'),XDG_CONFIG_HOME=str(home/'.config'))
-            mode='feed' if version.endswith('.3') else 'bundle'
+            mode='feed' if version in ('0.7.0-beta.3','1.0.0-rc.1') else 'bundle'
             subprocess.run([exe,'-IB',Path(__file__).resolve(),src,prior,version,mode],env=env,check=True,timeout=210)
 
 if __name__=='__main__':

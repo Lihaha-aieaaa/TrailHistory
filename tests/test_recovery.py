@@ -126,3 +126,20 @@ class Recovery(unittest.TestCase):
             with self.assertRaises(PermissionError):r.host.remove_tree(target)
         self.assertFalse(keep.stat().st_mode & 0o200)
         self.assertEqual(keep.read_text(),'do not touch')
+
+    def test_readonly_retry_does_not_request_a_following_handle(self):
+        target=r.HOME/'scratch'
+        target.mkdir()
+        obj=target/'loose'
+        obj.write_bytes(b'object')
+        obj.chmod(0o444)
+        chmod,unlink=os.chmod,os.unlink
+        def remove(path,*args,**kw):
+            if not obj.stat().st_mode & 0o200:raise PermissionError('read-only')
+            return unlink(path,*args,**kw)
+        def attributes(path,mode,**kw):
+            if kw.get('follow_symlinks'):raise PermissionError('cannot open read-only object for writing')
+            chmod(path,mode)
+        with patch.object(r.host,'WINDOWS',True),patch('os.unlink',remove),patch('os.chmod',attributes):
+            r.host.remove_tree(target)
+        self.assertFalse(target.exists())

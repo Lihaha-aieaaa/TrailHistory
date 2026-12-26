@@ -43,7 +43,9 @@ def remove_tree(folder):
         if not target.is_relative_to(folder) or linked(target) or target.resolve()!=target:raise error
         meta=target.lstat()
         if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or meta.st_mode&stat.S_IWRITE:raise error
-        target.chmod(stat.S_IWRITE|stat.S_IREAD)
+        # Windows os.chmod changes the attribute without opening the read-only
+        # object in following mode. Keep the regular-file and link checks above.
+        os.chmod(target,stat.S_IWRITE|stat.S_IREAD)
         function(path)
     if linked(folder):raise ValueError('Refusing linked directory')
     shutil.rmtree(folder,onerror=retry if WINDOWS else None)

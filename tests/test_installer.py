@@ -99,6 +99,36 @@ class Installer(unittest.TestCase):
         a.upgrade()
         self.assertEqual(a.loader().CFG['scope_types'],{'model.js':'file'})
 
+    def test_upgrade_finishes_committed_undo_with_new_platform_helpers(self):
+        a=self.app
+        with patch.object(sys,'argv',self.args+['--no-start']):a.main()
+        primary=a.loader()
+        other=self.root/'extra'
+        other.mkdir()
+        (other/'model.js').write_text('let a=1;')
+        registry=primary.extension('projects')
+        registry.main(primary,['add','second',str(other),'--scope','model.js'])
+        secondary=registry.bind(primary,'second')
+        saved=[]
+        for project in (primary,secondary):
+            (project.ROOT/'model.js').write_text('let a=2;')
+            key=project.snapshot('filesystem','local','change')
+            cleanup=project.extension('cleanup')
+            cleanup.run(project,'clear',key)
+            with patch.object(project.host,'remove_tree',side_effect=PermissionError('readonly')):
+                with self.assertRaises(PermissionError):cleanup.run(project,'undo',key)
+            self.assertEqual(project.read(project.HOME/'reset.json')['phase'],'committed')
+            saved.append((project,key))
+        # An interrupted undo should not require the broken installed helper to work first.
+        with (a.base/'host.py').open('a') as f:
+            f.write("\ndef remove_tree(path):raise PermissionError('old helper')\n")
+        a.upgrade()
+        for project,key in saved:
+            self.assertEqual(project.head(),key)
+            self.assertFalse((project.HOME/'reset.json').exists())
+            self.assertFalse((project.HOME/'reset-stage').exists())
+            self.assertEqual((project.ROOT/'model.js').read_text(),'let a=2;')
+
     def test_migration_uses_first_tree_even_if_legacy_inventory_widened(self):
         a=self.app
         with patch.object(sys,'argv',self.args+['--no-start']):a.main()
