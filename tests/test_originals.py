@@ -10,10 +10,13 @@ class Originals(unittest.TestCase):
         c=test_recorder.Pilot();c.setUp()
         self.addCleanup(c.doCleanups)
         self.home=r.ROOT.parent/'simulated';self.home.mkdir()
-        for p in (patch.object(Path,'home',return_value=self.home),
+        # The Pilot fixture separates storage from the test source directory.
+        # Use a real primary store for the bridge's on-disk permission recheck.
+        for p in (patch.object(r,'BASE',r.HOME),patch.object(Path,'home',return_value=self.home),
                   patch.object(r,'SESSIONS',self.home/'.codex/sessions'),
-                  patch.object(r,'CFG',dict(r.CFG,gemini=True,claude=True))):
+                  patch.object(r,'CFG',dict(r.CFG,root=str(r.ROOT),gemini=True,claude=True))):
             p.start();self.addCleanup(p.stop)
+        r.write(r.BASE/'settings.json',r.CFG)
         self.sid='abcd1234-1111-2222-3333-123456789abc'
         self.turn='f'*10
         self.codex=r.SESSIONS/('rollout-log-'+self.sid+'.jsonl')
