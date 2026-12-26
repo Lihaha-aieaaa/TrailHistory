@@ -1,8 +1,15 @@
 """One source selection for file discovery, hook routing and optional client readers."""
-import os,stat
+import hashlib,json,os,stat
 from pathlib import Path
 
-def selected(root,names):
+def selection_stamp(root,rows,identity=None):
+    """Bind UI choices to the previewed project and entry types, not to file contents."""
+    if identity is None:
+        info=root.stat()
+        identity=[info.st_dev,info.st_ino]
+    return hashlib.sha256(json.dumps([str(root),identity,sorted(rows)]).encode()).hexdigest()
+
+def selected(root,names,expected=None):
     """Pin kinds, not inodes. Editors routinely save by renaming a new file."""
     kinds={}
     for name in names:
@@ -11,6 +18,10 @@ def selected(root,names):
         if stat.S_ISDIR(mode):kinds[name]='directory'
         elif stat.S_ISREG(mode):kinds[name]='file'
         else:raise ValueError('Choose regular files or directories')
+    if expected is not None:
+        rows=[(k,v=='directory') for k,v in kinds.items()]
+        if selection_stamp(root,rows)!=expected:
+            raise ValueError('The project or scope type changed. Select it again.')
     return kinds
 
 def missing_kinds(old,names):

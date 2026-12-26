@@ -111,7 +111,27 @@ def version_select(data):
     return ('<select id="version" aria-label="源码版本">'+''.join(options)+'</select>',
             '<div class="strip" aria-label="选择版本">'+''.join(bars)+'</div>')
 
-def articles(events,data):
+def task_controls(data):
+    labels={'session':'会话任务','round':'独立轮次','label':'指定任务','imported':'补录条目'}
+    items=['<option value="">全部任务</option>']
+    summary=[]
+    for i,task in enumerate(data['tasks'],1):
+        tag=esc(task['id'])
+        clients=' / '.join(label(c) for c in task['clients'])
+        state=(' · 交错' if task['interleaved'] else '')+(' · 待核对' if task['uncertain'] else '')
+        name=labels[task['kind']]+' '+(esc(task['id'][6:]) if task['kind']=='label' else f'T{i:02}')
+        items.append(f'<option value="{tag}">{name} · {clients or "补录"} · {len(task["steps"])} 步{state}</option>')
+        summary.append(f'<button class="task-card" data-task-select="{tag}" aria-pressed="false">'
+                       f'<b>{name}</b><span>{clients or "补录"}{state}</span>'
+                       f'<small>#{task["steps"][0]:02}–#{task["steps"][-1]:02} · {task["changes"]} 步源码改动 · {task["tests"]} 次验证</small>'
+                       f'<code>{tag}</code></button>')
+    if data['unassigned']:items.append(f'<option value="unassigned">未关联 · {len(data["unassigned"])} 步</option>')
+    if data['hidden']:items.append(f'<option value="hidden">其他任务 · 已隐藏 · {len(data["hidden"])} 步</option>')
+    select='<select id="task" aria-label="任务">'+''.join(items)+'</select>'
+    return select,''.join(summary)
+
+def articles(events,data,task_data):
+    selected={n:t['id'] for t in task_data['tasks'] for n in t['steps']}
     turns={t['round']:t for t in data['collaboration']['rounds']}
     parts=[]
     def run_key(e):
@@ -139,7 +159,8 @@ def articles(events,data):
         kind='test' if e['action']=='test' else ('agent' if edge in ('call','native','declared') else 'hint' if edge in ('candidate','unresolved') else 'other')
         changed=' data-change' if e['files'] else ''
         source=esc(e['source'])
-        parts.append(f'<article id="s{n}" tabindex="-1" data-step="{n}" data-kind="{kind}" data-version="{version}" data-source="{source}"{changed}>'
+        task_id=esc(selected.get(n,'hidden' if e.get('unconfirmed') else 'unassigned'))
+        parts.append(f'<article id="s{n}" tabindex="-1" data-step="{n}" data-task="{task_id}" data-kind="{kind}" data-version="{version}" data-source="{source}"{changed}>'
                      f'<div><small>#{n:02} · V{version:02}　{esc(e["utc"])}</small><h3>{label(e["source"])}　<span class="role">{mode}</span></h3>')
         if e.get('session'):parts.append(f'<small>会话 {esc(e["session"])}</small>')
         if e.get('trace'):parts.append(f'<small>协作链 {esc(e["trace"])}</small>')
@@ -151,6 +172,7 @@ def articles(events,data):
             if e['files']:parts.append('<p>同时观察到源码变化，测试对应版本待核对。</p>')
         if e['files']:parts.append('<p class="muted">仅记录触发来源 · 实际修改作者未确认</p>')
         for f in e['files']:parts.append('<p><code>'+esc(f)+'</code></p>')
+        if e.get('patch_omitted'):parts.append('<p>与其他任务共用文件，已省略包含上下文的补丁。</p>')
         if e.get('patch'):parts.append(f'<a href="{esc(e["patch"])}">查看这一步的补丁 ↗</a>')
         parts.append('</div></article>')
         if fold and n==end:parts.append('</details>')
@@ -175,7 +197,10 @@ button,summary,select{cursor:pointer}button:hover,summary:hover{background:#e2f2
 #language{color:#163a34;background:#eaf4ef;font-size:14px}
 .toolbar select,.toolbar input,.toolbar label,.toolbar button{font-size:14px}.toolbar label{white-space:nowrap;display:flex;align-items:center}
 #version{max-width:275px}#query{flex:1;min-width:145px}.toolbar input[type=checkbox]{accent-color:#116b5d}
-.row{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}.row+.muted{margin-top:6px}
+.task-strip{display:flex;gap:10px;overflow:auto;margin:12px 0 2px;padding:2px 1px 8px}
+.task-strip:empty{display:none}.task-card{text-align:left;flex:0 0 auto;display:grid;gap:4px;padding:12px 15px;font-size:14px;max-width:345px;overflow-wrap:anywhere}
+.task-card span{font-size:13px;color:#2b6958}.task-card[aria-pressed=true]{border-color:#0c6758;box-shadow:inset 0 0 0 1px #0c6758;background:#edf7f2}
+#task{max-width:min(265px,100%)}.row{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}.row+.muted{margin-top:6px}
 .strip{display:flex;gap:5px;overflow:auto;padding:7px 3px 10px;margin-top:8px}
 .ok{--tone:#0f8063}.warn{--tone:#b5771b}.bad{--tone:#c75037}.blank{--tone:#aebdb6}
 .segment{flex:1 0 42px;min-height:36px;padding:6px;border-radius:6px;border:1px solid #d9e5df;border-bottom:5px solid var(--tone)}
@@ -210,7 +235,7 @@ SCRIPT=r"""
 const $=id=>document.getElementById(id);
 const elements=selector=>Array.from(document.querySelectorAll(selector));
 const steps=elements('article'),versions=elements('.segment'),refs=elements('[data-ref]');
-const controls=['query','changes','version','client','kind'];
+const controls=['query','changes','version','client','kind','task'];
 let texts=[];
 const catalogs=__WORDS__;
 const language=$('language');
@@ -243,15 +268,16 @@ language.addEventListener('change',applyLanguage);
 
 function update(){
   const q=$('query').value.trim().toLowerCase(), v=$('version').value, c=$('client').value, k=$('kind').value;
+  const task=$('task').value;
   const changed=$('changes').checked, visible=new Set(), included=new Set();
   steps.forEach((item,i)=>{
-    const show=(!changed||item.hasAttribute('data-change'))&&(!v||item.dataset.version===v)
+    const show=(!task||item.dataset.task===task)&&(!changed||item.hasAttribute('data-change'))&&(!v||item.dataset.version===v)
        &&(!c||item.dataset.source===c)&&(!q||texts[i].includes(q))&&(!k||item.dataset.kind===k);
     item.hidden=!show;
     if(show){visible.add(item.dataset.step);included.add(item.dataset.version)}
   });
   for(const block of elements('details')){
-    block.open=Boolean(v||q||changed||c||k);
+    block.open=Boolean(task||v||q||changed||c||k);
     block.hidden=!block.querySelector('article:not([hidden])');
     block.querySelector('summary').hidden=block.open;
   }
@@ -265,11 +291,12 @@ function update(){
   for(const item of elements('.link'))item.hidden=!item.dataset.refs.split(',').some(n=>visible.has(n));
   for(const group of elements('.batch')){
     for(const card of group.querySelectorAll('.ci')){
-      card.hidden=Boolean((v&&!card.dataset.versions.split(',').includes(v))||c||changed||k||q);
+      card.hidden=Boolean((v&&!card.dataset.versions.split(',').includes(v))||c||changed||k||q||task);
     }
     group.querySelector('h3').hidden=Boolean(v&&group.dataset.v!==v);
     group.hidden=!group.querySelector('.check:not([hidden])');
   }
+  for(const btn of elements('[data-task-select]'))btn.setAttribute('aria-pressed',String(btn.dataset.taskSelect===task));
   for(const bar of versions)bar.setAttribute('aria-pressed',String(bar.dataset.select===v));
   $('checks').scrollTop=0;
   const relations=$('relations');
@@ -295,7 +322,8 @@ $('clear').addEventListener('click',reset);
 document.addEventListener('click',e=>{
   const el=e.target.closest('button');
   if(!el)return;
-  const {jump,agent,select}=el.dataset;
+  const {jump,agent,select,taskSelect}=el.dataset;
+  if(taskSelect){$('task').value=$('task').value===taskSelect?'':taskSelect;update()}
   if(jump){
     const step=$('s'+jump);
     if(!step)return;
@@ -309,7 +337,7 @@ document.addEventListener('click',e=>{
 applyLanguage();
 """
 
-def document(path,obj,group,auto,data,languages):
+def document(path,obj,group,auto,data,languages,task_data):
     events=obj['steps'];stats=data['summary']
     actors=list(dict.fromkeys(e['source'] for e in events if not e.get('unconfirmed')))
     title=esc(group or '项目修改历史')
@@ -319,13 +347,14 @@ def document(path,obj,group,auto,data,languages):
     links=''
     if not auto:
         links='<div>'+''.join(f'<a href="{name}">{tag}</a>' for name,tag in [
-            ('timeline.json','步骤 JSON'),('versions.json','版本 JSON'),('versions.schema.json','Schema'),
+            ('timeline.json','步骤 JSON'),('tasks.json','任务 JSON'),('versions.json','版本 JSON'),('versions.schema.json','Schema'),
             ('versions.csv','版本 CSV'),('checks.csv','验证 CSV')])+'</div>'
     notice='仅含记录范围内的事件索引和变动信息。分享前请检查路径与补丁。'
     if obj.get('source_replay'):
         notice='含完整受监控基线源码和补丁，请勿直接公开。解压后运行 python3 -I replay.py 逐步核验。运行环境和素材未打包。'
     omissions='' if obj['complete_range'] else '<p>部分历史缺失或含其他任务，无法完整重放。</p>'
     options,strip=version_select(data)
+    task_choice,task_cards=task_controls(task_data)
     sources=''.join(f'<option value="{esc(a)}">{label(a)}</option>' for a in actors)
     latest_checks=stats['sandbox_unavailable']+stats['tool_error']+stats['unknown']
     # Only static application labels are script input. No paths, commands or project event data.
@@ -345,10 +374,13 @@ def document(path,obj,group,auto,data,languages):
 <div><b>{tests}</b><span>本地验证尝试</span></div>
 <div><b>{runners}</b><span>匹配的 Actions 运行记录</span></div></div>
 <small>{notice}</small>{omissions}</header>
-<div class="toolbar" aria-label="筛选步骤">{options}<select id="client" aria-label="客户端"><option value="">全部来源</option>{sources}</select>
+<div class="toolbar" aria-label="筛选步骤">{task_choice}{options}<select id="client" aria-label="客户端"><option value="">全部来源</option>{sources}</select>
 <select id="kind" aria-label="事件类型"><option value="">全部事件</option><option value="test">验证</option><option value="agent">子代理与接力</option><option value="hint">待核对关系</option></select>
 <input type="search" id="query" autocomplete="off" placeholder="搜索文件、会话或命令" aria-label="筛选">
 <label><input type="checkbox" id="changes">只看改动</label><button id="clear">重置</button></div>
+<section class="panel" id="tasks"><div class="row"><h2>任务时间线</h2><span class="muted">{len(task_data['tasks'])} 个任务 · {len(task_data['unassigned'])} 步未关联</span></div>
+<p class="muted">按同一会话的协作链、已确认接力或指定任务归组。候选单列，交错步骤不并入。筛选只改变显示，文件仍含完整报告。</p>
+<div class="task-strip">{task_cards}</div></section>
 <section class="panel"><div class="row"><h2>源码版本</h2><span id="overview" class="muted" aria-live="polite"></span></div>
 <p class="muted">相邻且源码树相同的步骤归为一版。点击版本可联动筛选，再次点击取消。</p>{strip}
 <div class="legend"><span class="ok">有成功记录</span><span class="bad">有失败记录</span><span class="warn">待核对</span><span class="blank">无结果</span></div></section>
@@ -360,7 +392,7 @@ def document(path,obj,group,auto,data,languages):
 {checks(data['versions'],data['actions'])}</section>
 <div class="row steps-head"><h2>步骤明细</h2><span id="total" class="muted" aria-live="polite"></span></div>
 <p id="no-steps" class="empty" hidden>{'没有符合筛选条件的步骤。' if events else '尚无记录。请修改并保存一个纳入留档的源文件，稍后刷新。'}</p>
-{articles(events,data)}
+{articles(events,data,task_data)}
 <footer><small>BUILD {esc(obj['build'])}　·　仅供本地核对</small>
 <small>起点 <code>{esc(obj['base'] or '本地历史已截短')}</code>　终点 <code>{esc(obj['head'])}</code></small></footer>
 </main><script>{script}</script></body></html>'''

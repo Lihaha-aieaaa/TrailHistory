@@ -60,6 +60,35 @@ class Projects(unittest.TestCase):
         self.assertFalse((self.other/'links'/(r.fingerprint('ignored|one')+'.json')).exists())
         self.cmd('projects','restore','second')
         self.assertIn('second source',self.cmd('trace',key,cwd=self.second))
+    def test_gui_snapshot_is_read_only_and_archiving_preserves_pause(self):
+        self.add()
+        self.cmd('--project','second','pause')
+        prev=r.read(self.other/'last.json')
+        self.cmd('projects','archive','second')
+        stats=json.loads(self.cmd('projects','list','--json'))
+        self.assertEqual(stats[1]['state'],'archived')
+        self.assertEqual(stats[1]['hooks'],['codex'])
+        self.assertEqual(json.loads(self.cmd('--project','second','tasks','--json'))['tasks'],[])
+        self.cmd('projects','restore','second')
+        self.assertTrue((self.other/'paused').exists())
+        self.assertEqual(r.read(self.other/'last.json'),prev)
+        self.cmd('--project','second','resume')
+        self.assertFalse((self.other/'paused').exists())
+        self.assertFalse((self.store/'paused').exists())
+
+    def test_selection_change_after_ui_preview_aborts_before_open(self):
+        names=[('src',True)]
+        import scope
+        stamp=scope.selection_stamp(self.second,names)
+        (self.second/'src').rename(self.second/'old-src')
+        (self.second/'src').write_text('x')
+        self.cmd('projects','add','second',self.second,'--scope','src','--selection-check',stamp,fail=True)
+        self.assertFalse(self.other.exists())
+        (self.second/'src').unlink()
+        (self.second/'old-src').rename(self.second/'src')
+        self.cmd('projects','add','second',self.second,'--scope','src','--selection-check',stamp)
+        self.assertTrue(self.other.exists())
+
     def test_hot_add_and_workers(self):
         child=subprocess.Popen([sys.executable,'-IB',self.store/'recorder.py','watch'],cwd=self.root)
         def wait(condition):

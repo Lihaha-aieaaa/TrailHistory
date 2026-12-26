@@ -4,10 +4,15 @@ import hashlib,json,re
 def key(value):
     return hashlib.sha256(value.encode()).hexdigest()[:10]
 
-def lookup(home,task,seen=()):
+def lookup(home,task,seen=(),cache=None):
     if not re.fullmatch('[a-f0-9]{10}',task or '') or task in seen or len(seen)>64:return {}
+    if cache is not None and task in cache:
+        link=cache[task]
+        return link if len(seen)+link.get('depth',0)<=64 else {}
     path=home/'links'/(task+'.json')
-    if not path.is_file():return {}
+    if not path.is_file() or path.is_symlink() or path.resolve()!=path:
+        if cache is not None:cache[task]={}
+        return {}
     link=json.loads(path.read_text(encoding='utf-8'))
     if link.get('round',task)!=task:return {}
     link.setdefault('round',task)
@@ -20,13 +25,14 @@ def lookup(home,task,seen=()):
         link.update(parent='',parent_agent='',parent_round='',trace=task,depth=0,mode='unknown',
                     group='',role='',edge='root',confidence='inferred')
     elif link.get('parent_round'):
-        owner=lookup(home,link['parent_round'],seen+(task,))
+        owner=lookup(home,link['parent_round'],seen+(task,),cache)
         if not owner or owner.get('session')!=link.get('parent') or owner.get('edge')=='unresolved':
             link.update(edge='unresolved',parent_round='',trace=task,depth=0,group='',confidence='unknown')
         else:
             link.update(trace=owner.get('trace') or owner['round'],group=owner.get('group',''),
                         depth=owner.get('depth',0)+1,confidence='confirmed')
     if edge=='root':link.setdefault('confidence','independent')
+    if cache is not None:cache[task]=link
     return link
 
 def resolve(home,kind,sid,task,mode,parent,manual,launcher,matched,group,inherit,upstream,native_round=None):

@@ -5,8 +5,8 @@ import subprocess, sys, tempfile, time
 import importlib.util
 from pathlib import Path
 
-VERSION='0.7.0'
-RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','scope.py','actions.py','timeline.py','languages.py')
+VERSION='0.8.0'
+RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -280,8 +280,8 @@ def round_link(kind,task,data,start):
             write(HOME/'prompt.json',dict(time=int(time.time()),task=task,stored=bool(text)))
     return link
 
-def relationship(task):
-    return extension('lineage').lookup(HOME,task)
+def relationship(task,cache=None):
+    return extension('lineage').lookup(HOME,task,cache=cache)
 
 def tree(key=None):return extension('views').tree(context(),key)
 def collaboration(key=None):return extension('views').collaboration(context(),key)
@@ -457,13 +457,15 @@ def main():
 
 def command(argv):
     if argv[:1]==['analyze']:return extension('versions').main(context(),argv[1:])
-    if argv[:1] in (['share'],['storage'],['cleanup'],['actions']):return extension(argv[0]).main(context(),argv[1:])
+    if argv[:1] in (['share'],['storage'],['cleanup'],['actions'],['tasks']):return extension(argv[0]).main(context(),argv[1:])
     parser=argparse.ArgumentParser(description='项目源码历史')
-    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage','analyze','cleanup','actions'])
+    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage','analyze','cleanup','actions','tasks'])
     parser.add_argument('sha',nargs='?')
     parser.add_argument('--out')
     parser.add_argument('--standalone',action='store_true',help='include all tracked baseline sources for offline verification')
+    parser.add_argument('--task',help='report only the selected task ID from tasks')
     args=parser.parse_args(argv)
+    if args.task is not None and (args.action!='report' or not args.task):parser.error('--task requires report and a task ID')
     if args.standalone and args.action!='report':parser.error('--standalone requires report')
     if args.action in ('start','stop'):
         if BASE!=HOME:raise ValueError('Run start/stop on the default installation')
@@ -493,7 +495,7 @@ def command(argv):
             if val: print(f, time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(val['time'])),{k:v for k,v in val.items() if k!='time'})
     elif args.action=='log':print(git('-c','core.quotepath=false','log','-20','--format=%h %as %s','--stat','main'))
     elif args.action=='traces':list_traces(args.sha)
-    elif args.action=='report':extension('report').build(sys.modules[__name__],args.sha,Path(args.out) if args.out else HOME/'reports',standalone=args.standalone)
+    elif args.action=='report':extension('report').build(sys.modules[__name__],args.sha,Path(args.out) if args.out else HOME/'reports',standalone=args.standalone,task_id=args.task)
     elif args.action=='tree':print(tree(args.sha))
     elif args.action=='collab':print(collaboration(args.sha))
     elif args.action=='trace':

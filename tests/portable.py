@@ -78,6 +78,10 @@ def run(root):
     assert not analysis['collaboration']['rounds'] and (report/'checks.csv').is_file()
     assert json.loads(cmd(*cli,'actions'))=={} and not (store/'actions.json').exists()
     assert b'Content-Security-Policy' in (report/'index.html').read_bytes()
+    assert b'id="language"' in (report/'index.html').read_bytes()
+    tasks=json.loads(cmd(*cli,'tasks','--json'))
+    assert tasks==json.loads((report/'tasks.json').read_bytes())
+    assert tasks['unassigned']==[1] and not tasks['tasks']
     assert not (store/'share').exists() and not (store/'sync.json').exists()
     if os.environ.get('GITHUB_ACTIONS')=='true':shutil.copytree(report,SRC/'exchange')
     out=root/'重放 demo'

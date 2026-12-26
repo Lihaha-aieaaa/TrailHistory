@@ -6,7 +6,8 @@ ROOT=Path(__file__).resolve().parents[1]
 PREVIOUS={'0.7.0-beta.3':'d2b5d783149bea47ea64829cf4f441907951c354',
           '0.7.0-beta.4':'06eeb84421e69c34542c7495f5c3c1574198b6c1',
           '0.7.0-beta.5':'96c6b21e7d89190c933c8fc29fd8da81a1879cf5',
-          '0.7.0-beta.6':'bad31304a6a5ce9fbc3aab37771a589b87207377'}
+          '0.7.0-beta.6':'bad31304a6a5ce9fbc3aab37771a589b87207377',
+          '0.7.0':'cd9305c442c58d2f88d219d73a2b216737eb2381'}
 
 def load(folder,name):
     spec=importlib.util.spec_from_file_location(name,folder/(name+'.py'))
@@ -47,13 +48,13 @@ def upgrade_ui(src,version):
     def drive(window):
         window.update_idletasks()
         frame=next(w for w in window.winfo_children() if isinstance(w,ttk.Frame))
-        button=next(w for w in frame.winfo_children() if isinstance(w,ttk.Button) and w.cget('text')=='从当前安装包升级')
+        button=next(w for line in frame.winfo_children() for w in line.winfo_children() if isinstance(w,ttk.Button) and w.cget('text')=='从当前安装包升级')
         button.invoke()
         assert app.config()['version']==version and not errors,errors
         button.invoke()
         window.update_idletasks()
         assert len(confirmed)==2 and app.config()['version']==app.VERSION and not errors,errors
-        assert any(isinstance(w,ttk.Combobox) and 'second' in w['values'] for line in frame.winfo_children()
+        assert any(isinstance(w,ttk.Treeview) and 'second' in w.get_children() for line in frame.winfo_children()
                    for w in line.winfo_children())
         window.destroy()
     tk.Tk.mainloop=drive

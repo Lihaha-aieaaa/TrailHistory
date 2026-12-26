@@ -18,8 +18,7 @@ def history(r):
         if not match:continue
         if match[1]=="baseline":continue
         source,turn,action,details=match.groups()
-        if turn not in links:links[turn]=r.relationship(turn)
-        link=links[turn]
+        link=r.relationship(turn,cache=links)
         label=link.get('group','')
         metadata=dict(commit=sha,parent=parent[0] if parent else None,tree=tree,
                 utc=time.strftime('%Y-%m-%d %H:%M:%S',time.gmtime(int(ts))),
@@ -83,7 +82,7 @@ def baseline(r,path,obj):
     if license_file.exists():(path/'LICENSE-TrailHistory').write_bytes(license_file.read_bytes())
     obj.update(source_replay=True,notice='Contains tracked baseline sources and patches. No full conversations or runtime environment.')
 
-def build(r,group,out,auto=False,standalone=False):
+def build(r,group,out,auto=False,standalone=False,task_id=None):
     if group and not re.fullmatch('[a-zA-Z0-9_-]{1,24}',group):raise ValueError('invalid task')
     # Pin the bare object store against compaction for exports. Capture only
     # needs to be locked while reading the index of commits.
@@ -95,14 +94,20 @@ def build(r,group,out,auto=False,standalone=False):
         if auto:events,evidence,revision=collect()
         else:
             with r.lock('capture.lock'):events,evidence,revision=collect()
-        if group:
-            trace=next((e['trace'] for e in events if e['round']==group and e['trace']),group)
-            def included(e):return e['task']==group or e['round']==group or e['trace']==trace
-            found=[i for i,e in enumerate(events) if included(e)]
-            if not found:raise ValueError('no matching task in retained history')
-            events=events[found[0]:found[-1]+1]
+        tasks=r.extension('tasks')
+        if group or task_id is not None:
+            selected=tasks.select(tasks.from_events(r,events),group,task_id)
+            start=min(selected)
+            events=events[start-1:max(selected)]
+            group=task_id or group
+            # A later diff can disclose lines written by another task as patch context.
+            foreign=set()
             for i,e in enumerate(events):
-                if included(e):continue
+                names={p.partition('\t')[2] for p in e['files']}
+                if i+start in selected:
+                    if names & foreign:e['patch_omitted']='interleaved_file'
+                    continue
+                foreign.update(names)
                 # Keep the gap explicit but never export the concurrent task's
                 # identities, paths, test information or patch.
                 events[i]=dict(commit=e['commit'],tree=e['tree'],parent=e['parent'],utc=e['utc'],
@@ -111,6 +116,7 @@ def build(r,group,out,auto=False,standalone=False):
         if not events and not auto:raise ValueError('no events yet')
         versions=r.extension('versions')
         data=versions.analyze(events,r.extension('adapters').CLIENTS,evidence)
+        task_data=tasks.analyze(events,data['collaboration'])
         info=dict(build=r.build_id(),analysis=data['summary'])
         if auto:
             with tempfile.TemporaryDirectory(dir=r.HOME) as tmp:
@@ -118,12 +124,13 @@ def build(r,group,out,auto=False,standalone=False):
                 obj=dict(trailhistory_version=r.VERSION,steps=events,base=events[0]['parent'] if events else None,head=r.head(),
                          complete_range=not (r.HOME/'history.git/shallow').exists())
                 obj.update(info)
-                r.extension('timeline').document(path,obj,None,True,data,r.extension('languages'))
+                r.extension('timeline').document(path,obj,None,True,data,r.extension('languages'),task_data)
                 r.scan(path)
                 os.replace(path/'index.html',r.HOME/'latest.html')
                 return obj['head']
         out.mkdir(mode=0o700,parents=True,exist_ok=True)
-        dest=out/((group or 'project')+'-'+events[-1]['commit'][:10]+('-v6-'+info['build']+'-'+str(revision)+('-source' if standalone else '')))
+        prefix=('task-'+task_id if task_id else 'group-'+group if group else 'project')
+        dest=out/(prefix+'-'+events[-1]['commit'][:10]+('-v8-'+info['build']+'-'+str(revision)+('-source' if standalone else '')))
         if dest.exists():
             if standalone:r.extension('replay').verify(dest,executable=r.GIT)
             print(dest/'index.html')
@@ -133,21 +140,22 @@ def build(r,group,out,auto=False,standalone=False):
             for n,e in enumerate(events,1):
                 if not e['parent']:continue
                 args=[e['parent'],e['commit'],'--']
-                if not e['files'] or e.get('unconfirmed'):continue
+                if not e['files'] or e.get('unconfirmed') or e.get('patch_omitted'):continue
                 # Preserve bytes and trailing whitespace for replay.
                 patch_bytes=diff(r,*args)
                 name=f'{n:03d}-{e["commit"][:9]}.patch'
                 (path/name).write_bytes(patch_bytes)
                 e['patch']=name
-            obj=dict(trailhistory_version=r.VERSION,format=1,base=events[0]['parent'],head=events[-1]['commit'],steps=events,
+            obj=dict(trailhistory_version=r.VERSION,base=events[0]['parent'],head=events[-1]['commit'],steps=events,
                      complete_range=bool(events[0]['parent']) and not any(e.get('unconfirmed') for e in events),
                      notice='Project step index only. Original agent traces and source baseline are not included.')
             obj.update(format=3,source_replay=False,environment_verified=False)
             obj.update(info)
             versions.export(path,data)
+            tasks.export(path,task_data)
             if standalone:baseline(r,path,obj)
             (path/'timeline.json').write_text(json.dumps(obj,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
-            r.extension('timeline').document(path,obj,group,False,data,r.extension('languages'))
+            r.extension('timeline').document(path,obj,group,False,data,r.extension('languages'),task_data)
             if standalone:
                 replay=r.extension('replay')
                 checks={f.name:replay.digest(f) for f in path.iterdir()}

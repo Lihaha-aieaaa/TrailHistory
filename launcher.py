@@ -75,7 +75,7 @@ def install(root,scope,flags):
     exe,scanner=provision()
     check_git()
     args=['install',root,'--scanner',scanner,*flags]
-    for item in scope:args+=['--scope',item]
+    args+=['--scope='+item for item in scope]
     call(exe,SRC/'setup.py',*args)
     if not MAC and '--autostart' not in flags:call(exe,STORE/'recorder.py','start')
 
@@ -86,6 +86,8 @@ def local_module(name):
     return module
 
 languages=local_module('languages')
+dashboard=local_module('dashboard')
+selection=local_module('scope')
 
 def recommended(rows):
     common={'src','tests','lib','app','scripts','source'}
@@ -104,6 +106,7 @@ def scope_panel(window,row,tr):
         ttk.Label(body,text=text,wraplength=480).pack(anchor='w',pady=3)
     label(row['root'])
     label(tr('私有同步' if row['sync'] else '仅本地')+'  ·  '+tr('已开启可选客户端读取' if row['sources'] else '已关闭可选客户端读取'))
+    if row.get('hooks'):label(tr('项目客户端')+'  ·  '+', '.join(row['hooks']))
     label(tr('记录范围')+'  ·  '+tr('文件数')+' '+str(row['files']))
     choices=ttk.Frame(body)
     choices.pack(fill='both',expand=True,pady=5)
@@ -174,7 +177,7 @@ def main():
     from tkinter import filedialog,messagebox,ttk
     window=tk.Tk()
     window.title('TrailHistory  ·  '+VERSION)
-    window.geometry('610x740')
+    window.geometry('725x760')
     pref=languages.preference()
     language=tk.StringVar(value=languages.NAMES[languages.read(pref)])
     def code():return next(k for k,v in languages.NAMES.items() if v==language.get())
@@ -190,20 +193,25 @@ def main():
                 if hasattr(widget,'original'):widget.configure(text=tr(widget.original))
             if selected:update_count()
     switch.bind('<<ComboboxSelected>>',switch_language)
-    window.minsize(530,590)
+    window.minsize(625,650)
     frame=ttk.Frame(window,padding=(20,10))
     frame.pack(fill='both',expand=True)
     def show(text,size=11):
-        label=ttk.Label(frame,text=tr(text),wraplength=495,font=('TkDefaultFont',size),justify='left')
+        label=ttk.Label(frame,text=tr(text),wraplength=575,font=('TkDefaultFont',size),justify='left')
         label.original=text
         label.pack(anchor='w',pady=5)
         return label
-    def button(text,fn):
-        b=ttk.Button(frame,text=tr(text),command=fn)
+    def button(text,fn,parent=None):
+        b=ttk.Button(parent or frame,text=tr(text),command=fn)
         b.original=text
-        b.pack(fill='x',pady=3)
+        if parent is not None:b.pack(side='left',fill='x',expand=True,pady=3,padx=2)
+        else:b.pack(fill='x',pady=3)
         return b
     current=tk.StringVar(value='default')
+    def row_box():
+        line=ttk.Frame(frame)
+        line.pack(fill='x')
+        return line
     def open_page():
         name=current.get()
         home=STORE if name=='default' else STORE/'projects'/name
@@ -243,22 +251,48 @@ def main():
         modern=updater.version(cfg['version'])>=updater.version('0.7.0-beta.5')
         def projects():
             return {row['name']:row for row in json.loads(run(cli,'projects','list','--json'))}
+        managed=updater.version(cfg['version'])>=updater.version('0.8.0')
         if modern:
             rows=projects()
             if current.get() not in rows:current.set('default')
             row=rows[current.get()]
-            line=ttk.Frame(frame)
-            line.pack(fill='x',pady=4)
-            picker=ttk.Combobox(line,state='readonly',values=list(rows),textvariable=current)
-            picker.pack(side='left',fill='x',expand=True)
-            picker.bind('<<ComboboxSelected>>',manage)
-            ttk.Button(line,text=tr('刷新'),command=manage).pack(side='right',padx=(6,0))
             state={'attention':'需要检查','archived':'已归档','running':'后台运行中','offline':'暂无近期心跳','paused':'已暂停'}
-            show(tr(state[row['state']])+'  ·  '+tr('文件数')+' '+str(row['files'])+'  ·  '+tr('私有同步' if row['sync'] else '仅本地'))
+            if managed:
+                def select(name):
+                    current.set(name)
+                    manage()
+                def add():
+                    folder=filedialog.askdirectory(parent=window,mustexist=True)
+                    if not folder:return
+                    root=Path(folder).resolve()
+                    if any(root.is_relative_to(v['root']) or Path(v['root']).is_relative_to(root) for v in rows.values()):
+                        raise ValueError(tr('项目目录不能重叠。'))
+                    dashboard.add_panel(window,root,rows,choices,recommended,selection,run,cli,tr,select)
+                dashboard.overview(frame,rows,current.get(),state,tr,select)
+                line=row_box()
+                button('添加项目…',add,line)
+                button('刷新',manage,line)
+                if row['name']!='default':
+                    restore=row['state']=='archived'
+                    def archive():
+                        title=tr('恢复项目' if restore else '归档项目')
+                        message=tr('恢复原有范围和项目钩子。原本暂停的项目仍会暂停。' if restore else '停止记录此项目并移除其项目钩子。保留历史和配置。')
+                        if messagebox.askyesno(title,row['root']+'\\n\\n'+message,parent=window,default='no'):
+                            run(cli,'projects','restore' if restore else 'archive',row['name'])
+                            manage()
+                    button('恢复项目' if restore else '归档项目',archive,line)
+            else:
+                line=row_box()
+                picker=ttk.Combobox(line,state='readonly',values=list(rows),textvariable=current)
+                picker.pack(side='left',fill='x',expand=True)
+                picker.bind('<<ComboboxSelected>>',manage)
+                button('刷新',manage,line)
+                show(tr(state[row['state']])+'  ·  '+tr('文件数')+' '+str(row['files'])+'  ·  '+tr('私有同步' if row['sync'] else '仅本地'))
             show(row['root'],10)
-            line=ttk.Frame(frame)
-            line.pack(fill='x',pady=4)
-            ttk.Button(line,text=tr('范围与活动…'),command=lambda:scope_panel(window,projects()[current.get()],tr)).pack(side='left',fill='x',expand=True)
+            line=row_box()
+            button('范围与活动…',lambda:scope_panel(window,row,tr),line)
+            if managed and row['state']!='archived':
+                button('GitHub Actions…',lambda:dashboard.actions_panel(window,row,run,cli,tr),line)
             if row['state']!='archived':
                 paused=row['state']=='paused'
                 def toggle():
@@ -268,7 +302,8 @@ def main():
         else:
             current.set('default')
             show(cfg['root'])
-        button('打开时间线',open_page)
+        pages=row_box()
+        button('打开时间线',open_page,pages)
         def connect():
             if not (STORE/'connections.py').exists():
                 messagebox.showinfo(tr('需要更新'),tr('请先点击「检查并安装更新」。'))
@@ -285,22 +320,24 @@ def main():
                 finally:
                     if restart:run(STORE/'recorder.py','start')
             r.extension('connections').open_panel(window,r,change,manage)
-        if current.get()=='default':button('客户端、GitHub 与 CommonTraces…',connect)
+        if current.get()=='default':button('客户端、GitHub 与 CommonTraces…',connect,pages)
         def export():
             if not messagebox.askyesno(tr('导出独立报告'),tr('包含已留档的基线源码、补丁和事件。请先检查隐私与分享权限。')):return
             target=filedialog.askdirectory(parent=window,title=tr('选择本地导出目录'))
             if target:
                 path=run(cli,'--project',current.get(),'report','--standalone','--out',target).strip().splitlines()[-1]
                 messagebox.showinfo(tr('已导出'),str(Path(path).parent))
-        button('导出独立报告',export)
-        button('从独立报告还原源码',replay)
+        exports=row_box()
+        button('导出独立报告',export,exports)
+        button('从独立报告还原源码',replay,exports)
         if (STORE/'cleanup.py').is_file() and (not modern or row['state']!='archived'):
             button('管理本地记录…',lambda:cleanup_panel(window,run,tr,current.get()))
         ttk.Separator(frame).pack(fill='x',pady=6)
         show('所有项目',10)
         if cfg['manual']:
+            service=row_box()
             for action,label in [('start','启动后台留档'),('stop','停止后台留档')]:
-                button(label,lambda op=action:(run(STORE/'recorder.py',op),manage()))
+                button(label,lambda op=action:(run(STORE/'recorder.py',op),manage()),service)
         newer=updater.version(VERSION)>updater.version(cfg['version'])
         def upgrade():
             if newer:
@@ -311,12 +348,13 @@ def main():
                 messagebox.showinfo(tr('升级完成'),'TrailHistory v'+config()['version'])
             else:messagebox.showinfo('TrailHistory',run(STORE/'update.py')[-350:])
             manage()
-        button('从当前安装包升级' if newer else '检查并安装更新',upgrade)
+        controls=row_box()
+        button('从当前安装包升级' if newer else '检查并安装更新',upgrade,controls)
         def uninstall():
             if messagebox.askyesno(tr('卸载'),tr('停止留档并移除程序入口和本工具的钩子？历史与配置将保留。')):
                 run(SRC/'setup.py','uninstall')
                 manage()
-        button('卸载并保留历史',uninstall)
+        button('卸载并保留历史',uninstall,controls)
         if not newer and not scheduled and cfg.get('updates') and (STORE/'update.py').exists():
             scheduled=True
             subprocess.Popen([cfg['python'],'-IB',STORE/'update.py','--scheduled'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -332,7 +370,7 @@ def main():
         info=show('尚未选择文件夹')
         def update_count(event=None):
             if not selected:return
-            root,rows=selected
+            root,rows,identity=selected
             count=len(listing.curselection())
             unit=tr('项已选')
             info.config(text=f'{root.name}  ·  {count}/{len(rows)} {unit}')
@@ -342,9 +380,10 @@ def main():
             selected.clear()
             listing.delete(0,'end')
             root=Path(folder).resolve()
+            stat=root.stat()
             rows=choices(root)
             info.config(text=str(root))
-            selected.extend([root,rows])
+            selected.extend([root,rows,[stat.st_dev,stat.st_ino]])
             for item,directory in rows:
                 listing.insert('end','  '+item+('/' if directory else ''))
             for i in recommended(rows):listing.selection_set(i)
@@ -371,9 +410,10 @@ def main():
         if MAC:show('安装后将随登录启动。')
         def begin():
             if not listing.curselection():raise ValueError(tr('请至少选择一个源码目录或文件'))
-            root,rows=selected
+            root,rows,identity=selected
             scope=[rows[i][0] for i in listing.curselection()]
             opts=['--'+key for key,value in flags.items() if value.get()]
+            opts+=['--selection-check',selection.selection_stamp(root,[rows[i] for i in listing.curselection()],identity)]
             if WIN and not shutil.which('git') and not (TOOLS/'MinGit/cmd/git.exe').exists():
                 if not messagebox.askyesno(tr('需要 Git'),tr('下载并校验 Git for Windows 提供的 MinGit（约 53 MB）？仅安装在你的用户目录。')):return
             start.config(state='disabled',text=tr('正在检查源码并创建本地基线…'))

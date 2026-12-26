@@ -59,7 +59,7 @@ def add(r,a):
     for item in a.scope:
         if not r.host.scope_ok(root,item):
             raise ValueError('Invalid top-level scope')
-    cfg=dict(root=str(root),scope=sorted(set(a.scope)),scope_types=r.scope.selected(root,a.scope),identity=[root.stat().st_dev,root.stat().st_ino],
+    cfg=dict(root=str(root),scope=sorted(set(a.scope)),scope_types=r.scope.selected(root,a.scope,a.selection_check),identity=[root.stat().st_dev,root.stat().st_ino],
              codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity,sources=a.sources)
     with contextlib.ExitStack() as tx:
         store.mkdir(parents=True,mode=0o700)
@@ -89,7 +89,8 @@ def overview(r,records):
                 or (health=='running' and beat.get('version')!=r.VERSION)):health='attention'
         if (home/'paused').exists():health='paused'
         if cfg.get('archived'):health='archived'
-        rows.append(dict(name=name,root=cfg['root'],scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
+        hooks=[k for k in r.extension('hooks').PROJECT_HOOKS if cfg.get(k)]
+        rows.append(dict(name=name,root=cfg['root'],hooks=hooks,scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
                          include_top=bool(cfg.get('include_top')),sync=bool(cfg.get('repo')),state=health,
                          files=len(r.read(home/'files.json',{})),mode=beat.get('mode'),
                          counts=beat.get('counts'),updated=beat.get('time'),build=beat.get('build'),
@@ -103,6 +104,7 @@ def main(r,argv):
     new=sub.add_parser('add')
     new.add_argument('name')
     new.add_argument('path')
+    new.add_argument('--selection-check',help=argparse.SUPPRESS)
     new.add_argument('--scope',action='append',required=True)
     new.add_argument('--claude',action='store_true')
     new.add_argument('--gemini',action='store_true')
@@ -119,20 +121,22 @@ def main(r,argv):
             project=bind(r,a.name)
             if not project.CFG.get('archived'):raise ValueError('Expected an archived project')
             project.inventory()
-            with contextlib.ExitStack() as tx:
+            with contextlib.ExitStack() as tx,project.lock('capture.lock'):
                 r.extension('hooks').update(project.CFG,r.BASE/'recorder.py',tx)
                 records[a.name].pop('archived')
-                project.write(project.HOME/'resumed.json',dict(since=int(time.time()*1000)))
-                (project.HOME/'paused').unlink(missing_ok=True)
-                tx.callback((project.HOME/'paused').touch)
+                if not records[a.name].pop('paused_before_archive',False):
+                    project.write(project.HOME/'resumed.json',dict(since=int(time.time()*1000)))
+                    (project.HOME/'paused').unlink(missing_ok=True)
+                    tx.callback((project.HOME/'paused').touch)
                 r.write(r.HOME/'projects.json',records)
                 tx.pop_all()
             return
         if a.op=='archive':
             project=bind(r,a.name)
             if project is r or project.CFG.get('archived'):raise ValueError('Expected an active additional project')
-            with contextlib.ExitStack() as tx:
-                if not (project.HOME/'paused').exists():
+            with contextlib.ExitStack() as tx,project.lock('capture.lock'):
+                if (project.HOME/'paused').exists():records[a.name]['paused_before_archive']=True
+                else:
                     (project.HOME/'paused').touch()
                     tx.callback((project.HOME/'paused').unlink)
                 if any(project.CFG.get(k) for k in r.extension('hooks').PROJECT_HOOKS):
@@ -235,7 +239,7 @@ def dispatch(r,args):
         raise ValueError('Outside the selected folders. Use --project default or --project NAME.')
     if (target.HOME/'reset.json').exists():
         with target.lock('capture.lock'):pass
-    if target.CFG.get('archived') and args[:1] not in ([],['status'],['tree'],['collab'],['log'],['report'],['diff'],['analyze']):
+    if target.CFG.get('archived') and args[:1] not in ([],['status'],['tree'],['collab'],['log'],['report'],['diff'],['analyze'],['tasks']):
         raise ValueError('Archived project')
     if args[:1]==['watch-worker']:
         if name=='default' or len(args)!=2 or os.getppid()!=int(args[1]):return

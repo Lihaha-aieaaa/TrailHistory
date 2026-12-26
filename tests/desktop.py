@@ -83,14 +83,33 @@ def test(src,root):
         other=root/'other project'
         other.mkdir()
         (other/'second.js').write_bytes(b'let y=42')
-        app.call(app.config()['python'],app.STORE/'recorder.py','projects','add','second',other,'--scope','second.js')
+        (other/'extras').mkdir()
+        (other/'extras/hidden.js').write_bytes(b'omitted')
+        before=(app.STORE/'last.json').read_bytes()
+        filedialog.askdirectory=lambda **kw:str(other)
+        press('添加项目…')
+        panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        assert next(w for w in walk(panel) if isinstance(w,tk.Listbox)).curselection()==(1,)
+        field=next(w for w in walk(panel) if isinstance(w,ttk.Entry))
+        field.delete(0,'end')
+        field.insert(0,'second')
+        messagebox.askyesno=lambda *a,**kw:False
+        press('确认添加项目')
+        assert not (app.STORE/'projects/second').exists()
+        messagebox.askyesno=lambda *a,**kw:True
+        press('确认添加项目')
+        window.update()
+        assert not panel.winfo_exists()
+        other_home=app.STORE/'projects/second'
+        assert set(json.loads((other_home/'files.json').read_bytes()))=={'second.js'}
+        assert not (other_home/'sources.enabled').exists() and not (other/'.codex/hooks.json').exists()
+        assert (app.STORE/'last.json').read_bytes()==before
         switch.set('English')
         switch.event_generate('<<ComboboxSelected>>')
         window.update()
         def select(name):
-            picker=next(w for w in walk(window) if isinstance(w,ttk.Combobox) and w is not switch)
-            picker.set(name)
-            picker.event_generate('<<ComboboxSelected>>')
+            picker=next(w for w in walk(window) if isinstance(w,ttk.Treeview))
+            picker.selection_set(name)
             window.update()
         select('second')
         press('Scope and activity…')
@@ -98,6 +117,25 @@ def test(src,root):
         displayed=next(w for w in walk(panel) if isinstance(w,tk.Listbox)).get(0,'end')
         assert any('second.js' in item for item in displayed) and not any('main.py' in item for item in displayed)
         panel.destroy()
+        table=next(w for w in walk(window) if isinstance(w,ttk.Treeview))
+        assert set(table.get_children())=={'second','default'}
+        assert table.selection()==('second',)
+        press('GitHub Actions…')
+        panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        field=next(w for w in walk(panel) if isinstance(w,ttk.Entry))
+        field.insert(0,'sample/demo')
+        messagebox.askyesno=lambda *a,**kw:False
+        press('Match workflow runs')
+        assert not (other_home/'actions.json').exists()
+        panel.destroy()
+        press('Archive project')
+        assert not (other_home/'paused').exists()
+        messagebox.askyesno=lambda *a,**kw:True
+        press('Archive project')
+        assert (other_home/'paused').exists() and not (app.STORE/'paused').exists()
+        assert not any(isinstance(w,ttk.Button) and w.cget('text')=='Pause this project' for w in walk(window))
+        press('Restore project')
+        assert not (other_home/'paused').exists() and (app.STORE/'last.json').read_bytes()==before
         press('Pause this project')
         assert (app.STORE/'projects/second/paused').exists() and not (app.STORE/'paused').exists()
         press('Resume this project')

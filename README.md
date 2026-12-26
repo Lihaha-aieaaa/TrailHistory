@@ -1,10 +1,18 @@
-# TrailHistory v0.7.0 · 开发版
+# TrailHistory v0.8.0 · 开发版
 
 **TrailHistory 按项目记录源码变化，把相关的 AI 编程会话编号、工具调用和测试结果放在同一条离线时间线上。** 默认只在本机留档。
 
 **English**　Extract the entire desktop package, open the launcher and select English. Choose one project and review its files and folders. Source history stays local until you enable a separate connection. To upgrade, launch the new package and select “Upgrade from this package”. Never send a standalone report without inspecting its baseline and patches.
 
 **繁體中文**　完整解壓縮桌面安裝包，開啟啟動器並選擇繁體中文。確認單一專案與記錄範圍。預設只在本機記錄。升級請從新安裝包選「從目前的安裝包升級」。獨立報告含基準原始碼與修補程式，分享前請先檢查。
+
+## 多项目和任务时间线
+
+- 在项目表选择一行查看对应的范围、时间线和记录。点「添加项目…」选具体项目目录，核对文件、文件夹和可选钩子，再确认本地留档。预览只列出该目录的第一层，不遍历未选目录。确认时会重新核对项目身份与所选项类型。项目目录不能重叠。
+- 额外项目可以归档，保留历史并停用记录和项目钩子。恢复时重新检查原范围，归档前处于暂停状态的项目继续暂停。默认项目可暂停。刷新只读取安装目录里的项目状态，不读项目源码。
+- 时间线里的任务卡按同一客户端、同一会话与协作链归组，纳入有证据的子代理与接力。明确的任务标签可以跨会话。候选关系单列，缺少可靠关系的旧记录、补录和文件监控会分开显示。任务是便于回顾的分组，不能证明需求、作者或完整会话边界。
+- `trail-history tasks --json` 和报告内的 `tasks.json`、`tasks.schema.json` 使用 `trailhistory.tasks/1`。步骤从 1 开始。任务、未关联和已隐藏三组互斥。页面筛选只改变显示，整个 HTML 仍包含其他任务。单独导出用 `trail-history report --task 任务ID`。交错步骤保留缺口，省略可能夹带其他任务上下文的共享文件补丁，拒绝缺口范围的独立重放。即使只导出一个任务，补丁仍可能包含更早的源码，独立报告仍含选区完整基线。
+- 项目行下的「GitHub Actions…」可核对开发仓库。输入 OWNER/REPO 后需再确认联网。使用本机 GitHub CLI 的登录状态，与私有备份分开。
 
 ## 升级与范围检查
 
@@ -126,7 +134,8 @@ tool="$HOME/.local/bin/trail-history"
 
 | 版本 | 主要变化 |
 | --- | --- |
-| **v0.7.0** | 三语桌面与离线时间线、旧版补录范围迁移、跨版本安装校验。 |
+| **v0.8.0** | 图形化多项目管理、基于证据的任务时间线、任务导出与缺口保护。 |
+| v0.7.0 | 三语桌面与离线时间线、旧版补录范围迁移、跨版本安装校验。 |
 | v0.7.0-beta.6 | 测试证据、按源码树核对 Actions、离线协作图与三端包逐文件核对。 |
 | v0.7.0-beta.5 | 离线升级、扫描计数、固定单文件范围、暂停与清空恢复。 |
 | v0.7.0-beta.4 | 源码版本段分析、独立重放至指定步骤、本地记录管理。 |
@@ -311,12 +320,12 @@ Claude Code、Codex、DeepSeek、Kimi 和 ZCode 共用 adapters.py 的事件入�
 
 ## 安装与升级
 
-在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0、0.6.1、0.7.0-beta.1、0.7.0-beta.2、0.7.0-beta.3、0.7.0-beta.4、0.7.0-beta.5、0.7.0-beta.6 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
+在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0、0.6.1、0.7.0-beta.1、0.7.0-beta.2、0.7.0-beta.3、0.7.0-beta.4、0.7.0-beta.5、0.7.0-beta.6、0.7.0 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
 
 本分支为跨平台测试版。manifest.json 为版本与运行文件清单。仅在可信来源取得的包上运行安装器。
 
 ## 开发和许可
 
-从 GitHub 克隆的源码目录可执行 `python3 -IB test_suite.py`。测试在临时目录使用合成事件和本地 Git 远端，需要 macOS、Python 3.10+、命令行 Git 及 Gitleaks。桌面包附带自检，开发测试请用源码。双平台 CI 在 Windows 和 Ubuntu 运行安装、批量修改、登录自启、离线重放、客户端与桌面测试。`tests/upgrades.py` 从 Git 历史提取固定的 beta.3 至 beta.6 程序，在临时用户目录用合成会话测试旧更新器与本地安装包。更新源用本地数据模拟，不需要发布新版本。
+从 GitHub 克隆的源码目录可执行 `python3 -IB test_suite.py`。测试在临时目录使用合成事件和本地 Git 远端，需要 macOS、Python 3.10+、命令行 Git 及 Gitleaks。桌面包附带自检，开发测试请用源码。双平台 CI 在 Windows 和 Ubuntu 运行安装、批量修改、登录自启、离线重放、客户端与桌面测试。`tests/upgrades.py` 从 Git 历史提取固定的 beta.3 至 0.7.0 程序，在临时用户目录用合成会话测试旧更新器与本地安装包。更新源用本地数据模拟，不需要发布新版本。
 
 本项目按 [MIT + No Capture License 1.1](LICENSE) 公开源码，标识为 `LicenseRef-MITNC-1.1`。该许可依据行为规定排除范围，不符合 OSI 开源定义。使用、修改及分发前请阅读完整条款和[上游说明](https://github.com/the-shop/mitnc/tree/v1.1)。独立重放包内的 LICENSE-TrailHistory 随 replay.py 提供，项目自身的源码和数据仍需单独确认分享权限。

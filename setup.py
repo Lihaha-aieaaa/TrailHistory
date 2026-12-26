@@ -134,7 +134,7 @@ def install(a):
     require(not binary.exists() and not binary.is_symlink() and not plist.exists() and not plist.is_symlink(),'Existing command or LaunchAgent')
     for item in a.scope:
         require(host.scope_ok(root,item),'Invalid top-level scope: '+item)
-    cfg=dict(root=str(root),scope=sorted(set(a.scope)),scope_types=scope.selected(root,a.scope),identity=[root.stat().st_dev,root.stat().st_ino],
+    cfg=dict(root=str(root),scope=sorted(set(a.scope)),scope_types=scope.selected(root,a.scope,a.selection_check),identity=[root.stat().st_dev,root.stat().st_ino],
         gh='',git=host.git_exe(),repo=a.github,repo_id=None,scanner=host.find_tool(a.scanner),python=sys.executable,
         manual=a.no_start or not host.MAC,codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity)
     if a.autostart:
@@ -174,7 +174,7 @@ def uninstall(cfg):
     print('Archive preserved and paused:',base,'\nRemove any manually registered DeepSeek plugin separately.')
 def upgrade(claude=False,github=None,expected=None,enable=()):
     cfg=json.loads((base/'settings.json').read_text())
-    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3','0.7.0-beta.4','0.7.0-beta.5','0.7.0-beta.6',manifest['version']),'Unsupported version')
+    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3','0.7.0-beta.4','0.7.0-beta.5','0.7.0-beta.6','0.7.0',manifest['version']),'Unsupported version')
     require(owned(),'Restore before upgrading')
     if not cfg['manual']:
         require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed')
@@ -238,6 +238,7 @@ def main():
     commands=parser.add_subparsers(dest='action',required=True)
     p=commands.add_parser('install')
     p.add_argument('project')
+    p.add_argument('--selection-check',help=argparse.SUPPRESS)
     p.add_argument('--scope',action='append',required=True,help='One top-level source folder or file. Repeatable.')
     p.add_argument('--scanner',default='gitleaks')
     p.add_argument('--sources',action='store_true',help='Read future project prompts and tool metadata from Kimi Code and ZCode')
