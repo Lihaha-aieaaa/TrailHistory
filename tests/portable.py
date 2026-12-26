@@ -218,6 +218,14 @@ target.extension('cleanup').run(target,'clear',sys.argv[2])"""
     assert review['tasks'][0]['feedback']['unclear']==[1] and not review['tasks'][0]['privacy']['reviewed']
     assert b'marker-id-not-for-export' not in cmd(*other_cli,'analyze','--json')
     cmd(*other_cli,'adapters','--disable','editor')
+    # A new empty source folder must be transportable even before its first edit.
+    fresh=root/'fresh'
+    (fresh/'src').mkdir(parents=True)
+    cmd(*cli,'projects','add','fresh',fresh,'--scope','src')
+    initial_store=store/'projects/fresh/history.git'
+    cmd(git[0],'--git-dir='+str(initial_store),'fsck','--full','--no-dangling')
+    assert not cmd(git[0],'--git-dir='+str(initial_store),'ls-tree','-r','main')
+
     cmd(*setup,'uninstall')
     assert not tool.exists() and head()==before
     cmd(*setup,'restore')

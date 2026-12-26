@@ -58,6 +58,7 @@ class Scope(unittest.TestCase):
         for path in (self.selected/'project.godot',r.ROOT/'model.js'):path.unlink()
         r.snapshot('filesystem','local','change')
         self.assertEqual(r.read(r.HOME/'files.json'),{})
+        r.git('fsck','--full','--no-dangling')
         self.case.f.write_text('recreated')
         try:r.snapshot('filesystem','local','change')
         except RuntimeError as exc:self.fail(str(exc))

@@ -37,12 +37,19 @@ class Projects(unittest.TestCase):
         archive=self.other/'history.git'
         self.assertEqual(r.read(self.other/'files.json'),{})
         self.assertEqual(r.git('ls-tree','main',repo=archive),'')
+        r.git('fsck','--full','--no-dangling',repo=archive)
         self.assertTrue((self.second/'.agents/hooks.json').is_file())
         self.assertTrue((self.second/'.codex/hooks.json').is_file())
         (scripts/'intro.py').write_text('duration=25')
         self.cmd('--project','second','capture')
         self.assertEqual(r.git('ls-tree','-r','--name-only','main',repo=archive),'scripts/intro.py')
         self.assertEqual(r.git('rev-list','--count','main',repo=archive),'2')
+        output=self.cmd('--project','second','report','--standalone')
+        report=Path(output.strip().splitlines()[-1]).parent
+        self.assertEqual((report/'base.patch').read_bytes(),b'')
+        receipt=r.extension('replay').receipt(report,self.root/'restored')
+        self.assertTrue(receipt['source_verified'])
+        self.assertEqual((self.root/'restored/scripts/intro.py').read_text(),'duration=25')
     def test_empty_scope_cannot_bypass_exclusions(self):
         for name,contents in [('private',False),('.hidden',False),('junk',True)]:
             scope=self.second/name

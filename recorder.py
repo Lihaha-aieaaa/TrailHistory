@@ -343,6 +343,9 @@ def paths_input(names):
     return b''.join(name.encode('utf-8')+b'\0' for name in names)
 
 def changed_tree(base,now,delta,removed):
+    # An empty index can yield a virtual tree ID without writing the object.
+    # Persist the baseline so fsck, transport and offline clones can resolve it.
+    if not base and not now:return git('mktree',stdin=b''),[]
     with tempfile.TemporaryDirectory(dir=HOME,prefix='scan-') as tmp:
         stage=Path(tmp)
         if delta:copy_checked(stage,now,delta)
