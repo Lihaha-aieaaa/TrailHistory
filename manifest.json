@@ -1,8 +1,10 @@
 {
   "version": "1.0.0-rc.5",
+  "build": 2,
   "runtime": [
     "recorder.py",
     "adapters.py",
+    "client_check.py",
     "calls.py",
     "projects.py",
     "hooks.py",
@@ -40,6 +42,10 @@
     "patch_match.py",
     "process_origin.py",
     "launcher.py",
-    "artwork.py"
+    "artwork.py",
+    "version_view.py",
+    "version_graph.py",
+    "branch_graph.py",
+    "desktop_timeline.py"
   ]
 }

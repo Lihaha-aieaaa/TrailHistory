@@ -1,0 +1,85 @@
+"""On-demand delivery evidence for one project. Never run a client or open its sessions."""
+import json,shlex,time
+from pathlib import Path
+
+def legacy_hook(r,hooks,path,config):
+    """A previously registered main hook may use an alias of the same interpreter."""
+    saved=r.BASE/'hooks.json'
+    if r.HOME!=r.BASE or r.host.WINDOWS or not saved.exists():return False
+    with r.host.open_source(saved) as f:trusted=json.loads(f.read(512*1024+1))
+    if trusted!=config:return False
+    try:cmd=trusted['hooks']['Stop'][0]['hooks'][0]['command']
+    except (TypeError,IndexError,KeyError):return False
+    if not isinstance(cmd,str):return False
+    words=shlex.split(cmd)
+    if not words or not Path(words[0]).is_absolute() or not Path(words[0]).samefile(r.CFG['python']):return False
+    entries=hooks.definitions(dict(r.CFG,python=words[0]),path,'codex')
+    if cmd==f'{shlex.quote(words[0])} -IB "{path}" codex' and not any(c in str(path) for c in '"$`\\'):
+        for value in entries.values():value['hooks'][0]['command']=cmd
+    return config=={'hooks':{name:[value] for name,value in entries.items()}}
+
+def hook_state(r,hooks,kind):
+    """Compare just the entries owned by this installation. Do not expose other settings."""
+    path=r.ROOT/hooks.PROJECT_HOOKS[kind][0]
+    try:
+        meta=r.host.regular_file(path)
+        if meta.st_size>512*1024:return 'invalid'
+        with r.host.open_source(path,expected=meta) as file:
+            cfg=json.loads(file.read(meta.st_size+1),object_pairs_hook=r.extension('events').unique_fields)
+        expected=hooks.definitions(r.CFG,r.BASE/'recorder.py',kind)
+        if kind=='antigravity':valid=cfg.get('trail-history')==expected
+        else:
+            group=cfg.get('hooks',{})
+            valid=all(isinstance(group.get(key),list) and group[key].count(value)==1
+                      for key,value in expected.items())
+        if not valid and kind=='codex':valid=legacy_hook(r,hooks,r.BASE/'recorder.py',cfg)
+        return 'configured' if valid else 'changed'
+    except FileNotFoundError:return 'missing'
+    except (ValueError,AttributeError,OSError,RecursionError):return 'invalid'
+
+def index_state(r,label,path):
+    try:
+        r.host.regular_file(path if label=='zcode' else path/'session_index.jsonl')
+        return 'index'
+    except FileNotFoundError:return 'no-index'
+    except (OSError,ValueError):return 'invalid'
+
+def moment(value,at):
+    return value if type(value) in (int,float) and 0<value<=at else None
+
+def receipt(r,label,setup):
+    stamp=r.read(r.HOME/(label+'.seen'),{})
+    now=time.time()
+    received=moment(stamp.get('time'),now)
+    occurred=moment(stamp.get('occurred'),now) if received else None
+    mode=stamp.get('mode')
+    action=stamp.get('action')
+    return dict(setup=setup,issue=(r.HOME/(label+'.issue')).exists(),
+                action=action if action in ('start','stop','test','edit','activity','shell','tool') else '',
+                mode=mode if mode in ('cli','desktop/IDE','subagent','kimi-cli','kimi-app') else '',
+                received=received,occurred=occurred)
+
+def check(r):
+    """Nothing is persisted. Use the first check's end time as a conservative boundary."""
+    hooks=r.extension('hooks')
+    adapters=r.extension('adapters')
+    rows={}
+    beat=r.read(r.HOME/'heartbeat.json',{})
+    if (r.HOME/'paused').exists():state='paused'
+    elif not 0<=time.time()-beat.get('time',0)<16:state='offline'
+    elif any((r.HOME/(name+'.issue')).exists() for name in ('hook','capture','sources','watch')):state='attention'
+    else:state='running'
+    st=r.ROOT.stat()
+    if r.ROOT.resolve()!=r.ROOT or r.CFG.get('identity',[st.st_dev,st.st_ino])!=[st.st_dev,st.st_ino]:
+        raise ValueError('Project directory changed')
+    for kind in hooks.PROJECT_HOOKS:
+        if r.CFG.get(kind):rows[kind]=receipt(r,kind,hook_state(r,hooks,kind))
+    with r.lock('readers.lock'):
+        selected=adapters.readers(r)
+        if selected:
+            paths=r.extension('sources').locations(Path.home())
+            for label,kind in adapters.LABELS.items():
+                if kind in selected:rows[label]=receipt(r,label,index_state(r,label,paths[label]))
+        if adapters.enabled('deepseek',r.CFG):
+            rows['deepseek']=receipt(r,'deepseek','bridge')
+    return dict(at=time.time(),clients=rows,state=state)

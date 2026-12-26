@@ -16,7 +16,8 @@ def run(r,tick=None):
     build=r.build_id()
     r.COUNTS.update(dict.fromkeys(r.COUNTS,0))
     pending=None;retry=0;delay=0;pushes=0;unsynced_at=None
-    sources=r.extension('sources').Reader(r) if (r.HOME/'sources.enabled').exists() else None
+    sources=source_stamp=None
+    marker=r.HOME/'sources.enabled'
     poll_at=0;poll_delay=4
     report=r.extension('report')
     page=None;rendered=None;retry_page=0;revision=None
@@ -59,13 +60,27 @@ def run(r,tick=None):
                         if due is not None:interval=3
                         audit=now+(60 if watching else interval)
                         if due is None:interval=min(15,interval*2)
-                    if sources and (now>=poll_at or (due is not None and now>=due)):
+                    # Reuse the heartbeat and capture schedule, even for a previously disabled reader.
+                    capture_due=due is not None and now>=due
+                    if now>=beat or capture_due:
+                        try:
+                            info=marker.lstat()
+                            stamp=info.st_ino,info.st_mtime_ns,info.st_size
+                        except FileNotFoundError:stamp=None
+                        if stamp!=source_stamp:
+                            source_stamp=stamp
+                            poll_at=0;poll_delay=4
+                            if stamp is None:sources=None
+                    if source_stamp and (now>=poll_at or capture_due):
                         try:
                             if (r.HOME/'storage.issue').exists():r.extension('storage').guard(r)
+                            if sources is None:sources=r.extension('sources').Reader(r)
                             changed=sources.poll()
                             poll_delay=4 if changed or due is not None else min(30,poll_delay*2)
                             r.notice('sources')
-                        except Exception as exc:r.notice('sources',exc)
+                        except Exception as exc:
+                            sources=None
+                            r.notice('sources',exc)
                         now=time.monotonic()
                         poll_at=now+poll_delay
                     if due is not None and now>=due:

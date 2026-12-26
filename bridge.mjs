@@ -4,20 +4,27 @@ import {readFileSync,statSync,realpathSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import {isAbsolute,relative,resolve,sep} from "node:path";
 
-const settings=JSON.parse(readFileSync(new URL("./settings.json",import.meta.url),"utf8"));
+const config=new URL("./settings.json",import.meta.url);
+const settings=JSON.parse(readFileSync(config,"utf8"));
 export const name = settings.plugin ?? "trail-history";
 export const inject = ["tools","workingDirectory"];
 const registry=new URL("./projects.json",import.meta.url);
 const readOnly=new Set(["read","read_file","glob","grep","list_dir","list_files","view_image"]);
 let stamp="",roots=[];
+function revision(file){
+  const stat=statSync(file,{throwIfNoEntry:false,bigint:true});
+  return stat ? String(stat.ino)+"-"+stat.mtimeNs+"-"+stat.size : "none";
+}
 function monitored(cwd){
-  const stat=statSync(registry,{throwIfNoEntry:false,bigint:true});
-  const rev=stat ? String(stat.ino)+"-"+stat.mtimeNs+"-"+stat.size : "none";
+  const projects=revision(registry);
+  const rev=revision(config)+":"+projects;
   if(stamp!==rev){
-    const entries=stat ? Object.values(JSON.parse(readFileSync(registry,"utf8"))) : [];
-    roots=[settings,...entries].filter(item=>!item.archived);
+    const main=JSON.parse(readFileSync(config,"utf8"));
+    const entries=projects==="none" ? [] : Object.values(JSON.parse(readFileSync(registry,"utf8")));
+    roots=[main,...entries].filter(item=>!item.archived && (item.deepseek===undefined || item.deepseek===true));
     stamp=rev;
   }
+  if(!roots.length)return false;
   const absolute=realpathSync(cwd);
   // Cheap first filter only. The recorder validates every component and the project identity.
   return roots.some(({root,scope,scope_types})=>{
@@ -52,17 +59,20 @@ export function apply(ctx){
     name,variables:{DSH_TRAIL_CALL:{description:"Opaque project history invocation identifier"}},
     resolve:exec=>tickets.has(exec.token??exec)?{DSH_TRAIL_CALL:tickets.get(exec.token??exec)}:{}
   }));
-  async function notify(agent,kind,exec={},result={},prompt=""){
+  async function notify(agent,kind,exec={},result={},message){
     try {
       if (!agent?.session) return;
       const session=agent.session;
       const cwd=resolve(ctx.workingDirectory.get(session) || session.header?.cwd || "/");
       if (exec.host || ctx.workingDirectory.host?.(session)) return;
       if(!monitored(cwd)){
+        if(!roots.length)return;
         const edit=externalEdit(cwd,kind,exec,session);
         if(edit)await deliver(edit);
         return;
       }
+      const prompt=(message?.content??[]).filter(c=>c.type==="text" && typeof c.text==="string").map(c=>c.text).join("\n");
+      if(message&&!prompt)return;
       const arg=exec.arguments ?? {};
       const cmd=arg.cmd ?? arg.command ?? arg.script;
       const origin=session.header?.origin ?? "harness";
@@ -97,8 +107,7 @@ export function apply(ctx){
       }
       for(const message of messages){
         if(message.role!=="user" || message.source?.kind!=="user") continue;
-        const prompt=(message.content??[]).filter(c=>c.type==="text" && typeof c.text==="string").map(c=>c.text).join("\n");
-        if(prompt) await notify(agent,"UserPromptSubmit",{},{},prompt);
+        await notify(agent,"UserPromptSubmit",{},{},message);
       }
     }
     return next();

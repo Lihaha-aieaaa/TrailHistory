@@ -10,6 +10,7 @@ class Apps(unittest.TestCase):
         case.setUp()
         self.addCleanup(case.doCleanups)
         self.f=case.f
+        (r.HOME/'sources.enabled').touch()
 
     def test_reader_uses_verified_delta_once(self):
         reader=sources.Reader(r,r.HOME/'client')
@@ -153,7 +154,7 @@ class Apps(unittest.TestCase):
                 'node --test exit=? tool_error=1 · 工具错误，未确认测试执行','node --test exit=? tool_error=0'])
         self.assertNotIn('42.',r.git('log','--format=%B','main'))
 
-    def test_zcode_direct_cli_and_promoted_input(self):
+    def zcode_database(self):
         reader=sources.Reader(r,r.HOME/'client')
         path=reader.paths['zcode']
         path.parent.mkdir(parents=True)
@@ -169,6 +170,33 @@ class Apps(unittest.TestCase):
         ''')
         now=int(time.time()*1000)+50
         db.execute('insert into session values(?,?,?,?,?)',('z',str(r.ROOT),None,'interactive',now))
+        return reader,db,now
+
+    def test_zcode_long_turn_arrives_after_live_tool(self):
+        reader,db,now=self.zcode_database()
+        # During a real ZCode turn the tool finishes before turn_usage exists.
+        # Only the completed turn can confirm a user message, even after restart.
+        data=dict(role='user',anchor=dict(turnId='slow',origin='realUser'),
+                  contextSnapshot=dict(envInfo=dict(cwd=str(r.ROOT))),
+                  metadata=dict(conversationInputIntent=dict(kind='sendText',text='Long CLI turn')))
+        db.execute('insert into message values(?,?,?)',('msg','z',json.dumps(data)))
+        db.execute('insert into tool_usage values(?,?,?,?,?,?)',('z','slow','tc',now+90000,0,'Bash'))
+        db.execute('insert into part values(?,?)',('z',json.dumps(dict(callID='tc',state={'input':{'command':'node --test'}}))))
+        db.commit()
+        reader.poll()
+        self.assertEqual([e['action'] for e in report.history(r)],['test'])
+        self.assertNotIn('Long CLI turn',r.git('log','--format=%B','main'))
+        db.execute('insert into turn_usage values(?,?,?,?)',('z','slow','msg',now))
+        db.commit()
+        sources.Reader(r,r.HOME/'client').poll()
+        self.assertIn('Long CLI turn',r.git('log','--format=%B','main'))
+        self.assertEqual([e['action'] for e in report.history(r)],['test','prompt'])
+        head=r.head()
+        sources.Reader(r,r.HOME/'client').poll()
+        self.assertEqual(head,r.head())
+
+    def test_zcode_direct_cli_and_promoted_input(self):
+        reader,db,now=self.zcode_database()
         for n in range(7):
             turn=str(n)
             msg='m'+turn
@@ -189,3 +217,24 @@ class Apps(unittest.TestCase):
         head=r.head()
         sources.Reader(r,r.HOME/'client').poll()
         self.assertEqual(head,r.head())
+
+    def test_zcode_promoted_turn_preserves_legacy_cursor_and_opt_in(self):
+        reader,db,now=self.zcode_database()
+        path=reader.paths['zcode']
+        for turn,ts in [('prior',now-1),('known',now),('late',now+1)]:
+            db.execute('insert into session_input values(?,?,?,?,?)',('z',turn,'sendText','promoted',json.dumps(dict(text=turn))))
+            if turn!='late':db.execute('insert into turn_usage values(?,?,?,?)',('z',turn,turn,ts))
+        for call,ts in [('old',now),('new',now+120000)]:
+            db.execute('insert into tool_usage values(?,?,?,?,?,?)',('z','late',call,ts,1,'Bash'))
+            db.execute('insert into part values(?,?)',('z',json.dumps(dict(callID=call,state={'input':{'command':'node --test'}}))))
+        db.commit()
+        legacy=dict(time=now,recent={sources.key('pknown'):now,sources.key('told'):now})
+        state=dict(since=now,seen={sources.key('z'):legacy})
+        events=[]
+        def emit(agent,sid,turn,kind,mode,parent,**kw):
+            events.append((turn,kind,kw.get('prompt'),kw.get('event_ms')))
+        sources.zcode(path,r,state,emit,lambda command:command)
+        db.execute('insert into turn_usage values(?,?,?,?)',('z','late','late',now+1))
+        db.commit()
+        for _ in range(2):sources.zcode(path,r,state,emit,lambda command:command)
+        self.assertEqual(events,[('late','test',None,now+120000),('late','start','late',now+1)])

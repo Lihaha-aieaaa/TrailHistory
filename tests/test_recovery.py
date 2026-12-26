@@ -91,6 +91,7 @@ class Recovery(unittest.TestCase):
             self.assertEqual(usage.call_count,2)
 
     def test_reader_cursor_after_undo(self):
+        (r.HOME/'sources.enabled').touch()
         reader=r.extension('sources').Reader(r,r.HOME/'fixtures')
         before=r.read(reader.path)
         before['kimi-cli']['since']=2

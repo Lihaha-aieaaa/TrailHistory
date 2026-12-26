@@ -72,5 +72,31 @@ try {
   await post({path:join(src,"item.py"),file_path:join(src,"other.py")});
   await post({path:join(src,"item.py"),workdir:dir});
   assert.equal(rows().length,before+1);
+  const settings=join(dir,"settings.json");
+  const primary=JSON.parse(readFileSync(settings,"utf8"));
+  const toggle=(main,extra)=>{
+    writeFileSync(settings,JSON.stringify({...primary,deepseek:main}));
+    writeFileSync(join(dir,"projects.json"),JSON.stringify({extra:{root:second,scope:[],deepseek:extra}}));
+  };
+  const other={id:"second",header:{cwd:second}};
+  toggle(false,true);
+  await call(session,3);
+  await post({path:join(src,"not-recorded.py")});
+  assert.equal(rows().length,before+1);
+  await call(other,3);
+  assert.equal(rows().at(-1).session_id,"second");
+  toggle(true,false);
+  await call(other,4);
+  await post({path:join(second,"not-recorded.py")});
+  assert.equal(rows().length,before+2);
+  await call(session,4);
+  assert.equal(rows().at(-1).session_id,"session-a");
+  writeFileSync(settings,JSON.stringify({...primary,deepseek:false}));
+  await call(session,5);
+  let touched=false;
+  await hooks["agent/pre-step"]({agent:{session},turn:6,
+    messages:[{role:"user",source:{kind:"user"},get content(){touched=true;return [];}}]},next);
+  assert.equal(touched,false);
+  assert.equal(rows().length,before+3);
   console.log("Bridge routing, selected scopes, subagents and per-invocation IDs OK");
 } finally {rmSync(dir,{recursive:true,force:true});}

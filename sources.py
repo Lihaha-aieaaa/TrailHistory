@@ -38,8 +38,8 @@ def kimi(base,r,state,emit,mode,cache,classify):
             path=agent/'wire.jsonl'
             try:st=r.host.regular_file(path)
             except (FileNotFoundError,ValueError):continue
-            if st.st_mtime*1000<since:continue
             live.add(key(path))
+            if st.st_mtime*1000<since:continue
             aid=path.parent.name
             cursor=state.setdefault('files',{}).setdefault(key(path),{})
             if cursor.get('inode')!=st.st_ino or cursor.get('offset',0)>st.st_size:
@@ -92,7 +92,7 @@ def kimi(base,r,state,emit,mode,cache,classify):
                         if not isinstance(res,dict):res={}
                         code=r.extension('adapters').exit_value(res)
                         send(turn,'test' if command else 'activity',command=command,code=code,
-                             output=res.get('output',''),file=file,tool_error=res.get('isError'))
+                             output=res.get('output',''),file=file,tool_error=res.get('isError'),event_ms=o.get('time'))
             if len(cursor.get('pending',{}))>64:cursor['pending']={}
 
     for k in state.get('files',{}).keys()-live:del state['files'][k]
@@ -133,11 +133,18 @@ def zcode(path,r,state,emit,classify):
             if not r.accepts_directory(cwd):continue
             mode='subagent' if task=='subagent_child' else 'app-cli'
             seen=state.setdefault('seen',{}).setdefault(key(sid),{})
-            cut=max(state['since'],seen.get('time',0)-60000)
+            # ZCode may only insert turn_usage when a long turn ends. A live
+            # tool completion must not move the cutoff for its earlier prompt.
+            # Seed both streams from an existing shared cursor on upgrade.
+            if 'turns' not in seen:
+                seen['turns']=dict(time=seen.get('time',0),recent=seen.get('recent',{}).copy())
+            turns=seen['turns']
+            turn_cut=max(state['since'],turns['time']-60000)
+            tool_cut=max(state['since'],seen.get('time',0)-60000)
             batch=[]
             for turn,ts,text in db.execute("""select u.turn_id,u.started_at,json_extract(i.payload,'$.text')
                     from turn_usage u join session_input i on i.session_id=u.session_id and i.promoted_message_id=u.user_message_id
-                    where u.session_id=? and u.started_at>=? and i.kind='sendText' and i.status='promoted'""",(sid,cut)):
+                    where u.session_id=? and u.started_at>=? and i.kind='sendText' and i.status='promoted'""",(sid,turn_cut)):
                 batch.append((ts,'p'+str(turn),turn,'start',dict(prompt=text if not parent else '',event_ms=ts)))
             # ZCode 0.18.4 CLI skips session_input. Select only an explicit user
             # intent bound to this exact session, message, turn and working directory.
@@ -151,23 +158,26 @@ def zcode(path,r,state,emit,classify):
                       and json_extract(m.data,'$.anchor.turnId')=u.turn_id
                       and json_extract(m.data,'$.metadata.conversationInputIntent.kind')='sendText'
                       and not exists (select 1 from session_input i where i.session_id=u.session_id
-                          and i.promoted_message_id=u.user_message_id)""",(sid,cut)):
+                          and i.promoted_message_id=u.user_message_id)""",(sid,turn_cut)):
                     if isinstance(text,str) and r.accepts_directory(cwd_at_turn):
                         batch.append((ts,'p'+str(turn),turn,'start',dict(prompt=text,event_ms=ts)))
             for turn,call,ts,code,name,cmd,file in db.execute("""select u.turn_id,u.tool_call_id,u.completed_at,u.exit_code,u.tool_name,
                 json_extract(p.data,'$.state.input.command'),coalesce(json_extract(p.data,'$.state.input.file_path'),json_extract(p.data,'$.state.input.path'))
                 from tool_usage u left join part p on p.session_id=u.session_id and json_extract(p.data,'$.callID')=u.tool_call_id
-                where u.session_id=? and u.completed_at>=? and u.tool_name in ('Bash','Edit','Write','Shell','ApplyPatch')""",(sid,cut)):
+                where u.session_id=? and u.completed_at>=? and u.tool_name in ('Bash','Edit','Write','Shell','ApplyPatch')""",(sid,tool_cut)):
                 command=classify(cmd)
                 target=relative(r,cwd,file)
                 if file and not target:continue
-                batch.append((ts,'t'+str(call),turn,'test' if command else 'activity',dict(command=command,code=code,file=target)))
-            recent=seen.setdefault('recent',{})
+                batch.append((ts,'t'+str(call),turn,'test' if command else 'activity',dict(command=command,code=code,file=target,event_ms=ts)))
             for ts,ident,turn,event,kw in sorted(batch,key=lambda x:x[0]):
-                if key(ident) in recent:continue
+                cursor=turns if event=='start' else seen
+                digest=key(ident)
+                if digest in cursor.setdefault('recent',{}):continue
                 emit('zcode',sid,turn,event,mode,parent if mode=='subagent' else '',**kw)
-                recent[key(ident)]=ts;seen['time']=max(ts,seen.get('time',0))
-            seen['recent']={k:v for k,v in recent.items() if v>=seen.get('time',0)-60000}
+                cursor['recent'][digest]=ts
+                cursor['time']=max(ts,cursor.get('time',0))
+            for cursor in (turns,seen):
+                cursor['recent']={k:v for k,v in cursor.get('recent',{}).items() if v>=cursor.get('time',0)-60000}
 
 def locations(home):
     return {'kimi-cli':home/'.kimi-code','kimi-app':home/'Library/Application Support/kimi-desktop/daimon-share/daimon/runtime/kimi-code/home',
@@ -202,12 +212,42 @@ class Reader:
         self.saved=json.loads(json.dumps(self.state))
         self.active={}
         self.stamps={}
-        for name in self.paths:self.state.setdefault(name,{'since':int(time.time()*1000)})
+        self.access={}
+        self.authorize()
         self.save()
+
+    def authorize(self):
+        """The project lock on readers makes a completed opt-out effective before the next read."""
+        adapters=self.r.extension('adapters')
+        options=adapters.readers(self.r)
+        access={label:options[kind] for label,kind in adapters.LABELS.items() if kind in options}
+        if self.access==access:return
+        # Keep an existing edit hint if only the other reader was toggled.
+        revoked={adapters.LABELS[k] for k,v in self.access.items() if access.get(k)!=v}
+        if revoked:
+            self.active={k:v for k,v in self.active.items() if v[1] and v[1][0] not in revoked}
+        for label in self.paths:
+            if label not in access:
+                self.stamps.pop(label,None)
+                continue
+            since=access[label]
+            source=self.state.setdefault(label,{'since':since or int(time.time()*1000)})
+            if source['since']<since:
+                # Preserve byte offsets, but never complete a call from before this opt-in.
+                source['since']=since
+                for cursor in source.get('files',{}).values():
+                    cursor.pop('pending',None)
+                    cursor.pop('turn',None)
+                self.stamps.pop(label,None)
+        self.access=access
+
+    def refresh(self):
+        if self.stamp()!=self.saved_stamp or (self.r.HOME/'reset.json').exists():self.reload()
+        else:self.authorize()
 
     def poll(self):
         with self.r.lock('readers.lock'):
-            if self.stamp()!=self.saved_stamp or (self.r.HOME/'reset.json').exists():self.reload()
+            self.refresh()
             return self._poll()
 
     def _poll(self):
@@ -223,8 +263,10 @@ class Reader:
         def classify(command):
             return r.extension('events').classify(command,r.valid_test_path)
         for label,path in self.paths.items():
+            if label not in self.access:continue
+            latest=None
             def emit(agent,sid,turn,kind,mode,parent,prompt='',command='',code=None,output='',file='',event_ms=None,tool_error=None,original=None):
-                nonlocal dirty
+                nonlocal dirty,latest
                 if not re.fullmatch('[A-Za-z0-9_-]{1,100}',str(sid)):return
                 data=r.extension('adapters').pulled(r.ROOT,sid,turn,kind,mode,parent,prompt,
                     command if isinstance(command,list) else classify(command),code,output,event_ms,tool_error)
@@ -236,7 +278,12 @@ class Reader:
                     if previous and now-previous[0]<12 and previous[1]!=hint:hint=None
                     self.active[file]=(now,hint)
                 if kind in ('start','test'):r.record(agent,data,metadata_only=True)
-                r.write(r.HOME/(label+'.seen'),{'time':int(time.time()),'action':kind})
+                # A delayed read of an old message must not count as a fresh client action.
+                occurred=event_ms/1000 if type(event_ms) in (int,float) and 0<event_ms<32503680000000 else None
+                now=time.time()
+                if occurred and occurred>now+1:occurred=None
+                if latest is None or (occurred or 0)>=(latest['occurred'] or 0):
+                    latest=dict(time=now,action=kind,occurred=occurred,mode=mode)
                 dirty=True
             try:
                 state=self.state[label]
@@ -246,6 +293,11 @@ class Reader:
                     if stamps:zcode(path,r,state,emit,classify)
                     self.stamps[label]=stamps
                 else:kimi(path,r,state,emit,label,self.stamps.setdefault(label,{}),classify)
+                if latest:
+                    path=r.HOME/(label+'.seen')
+                    prior=r.read(path,{}).get('occurred')
+                    if not (type(prior) in (float,int) and (latest['occurred'] or 0)<prior<=latest['time']+1):
+                        r.write(path,latest)
                 r.notice(label)
             except Exception as exc:r.notice(label,exc)
         self.save()
@@ -255,7 +307,7 @@ class Reader:
 
     def capture(self):
         with self.r.lock('readers.lock'):
-            if self.stamp()!=self.saved_stamp or (self.r.HOME/'reset.json').exists():self.reload()
+            self.refresh()
             return self.r.snapshot('filesystem','local','change',trigger=self.trigger if self.active else None)
 
     def trigger(self,paths):

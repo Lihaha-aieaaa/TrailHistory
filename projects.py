@@ -60,13 +60,13 @@ def add(r,a):
         if not r.host.scope_ok(root,item):
             raise ValueError('Invalid top-level scope')
     cfg=dict(root=str(root),scope=sorted(set(a.scope)),scope_types=r.scope.selected(root,a.scope,a.selection_check),identity=[root.stat().st_dev,root.stat().st_ino],
-             codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity,sources=a.sources)
+             codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity,deepseek=a.deepseek)
     r.scope.exclusions(cfg,a.exclude_file)
     with contextlib.ExitStack() as tx:
         store.mkdir(parents=True,mode=0o700)
         tx.callback(r.host.remove_tree,store)
         project=bind(r,a.name,cfg)
-        if a.sources:(store/'sources.enabled').touch()
+        r.extension('adapters').initial_readers(project,a)
         items=project.inventory()
         r.scope.validate_initial(project,items)
         project.snapshot('baseline','local','initial',initial=items)
@@ -82,6 +82,7 @@ def add(r,a):
 def overview(r,records):
     # All values come from installed state. Do not inspect source folders or invoke Git.
     rows=[]
+    adapters=r.extension('adapters')
     for name,cfg in {'default':r.CFG,**records}.items():
         home=r.HOME if name=='default' else directory(r,name)
         beat=r.read(home/'heartbeat.json',{})
@@ -91,16 +92,21 @@ def overview(r,records):
         if (home/'paused').exists():health='paused'
         if cfg.get('archived'):health='archived'
         hooks=[k for k in r.extension('hooks').PROJECT_HOOKS if cfg.get(k)]
+        try:readers=adapters.readers(r,home)
+        except (OSError,ValueError):
+            readers={}
+            if health not in ('paused','archived'):health='attention'
+        optional=[k for k in adapters.OPTIONAL if k in readers or (k=='deepseek' and adapters.enabled(k,cfg))]
         seen={}
-        for hook in hooks:
+        for hook in hooks+[label for label,kind in adapters.LABELS.items() if kind in optional]:
             stamp=r.read(home/(hook+'.seen'),{}).get('time')
             if type(stamp) in (int,float) and 0<stamp<32503680000:seen[hook]=stamp
         rows.append(dict(name=name,root=cfg['root'],hooks=hooks,scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
-                         exclusions=cfg.get('excluded_files',[]),clientEvents=seen,
+                         exclusions=cfg.get('excluded_files',[]),clientEvents=seen,optionalClients=optional,
                          include_top=bool(cfg.get('include_top')),sync=bool(cfg.get('repo')),state=health,
                          files=len(r.read(home/'files.json',{})),mode=beat.get('mode'),
                          counts=beat.get('counts'),updated=beat.get('time'),build=beat.get('build'),
-                         sources=(home/'sources.enabled').is_file(),lastChange=r.read(home/'last.json',{}).get('time'),
+                         sources=bool(readers),lastChange=r.read(home/'last.json',{}).get('time'),
                          associated=(home/'association.json').is_file()))
     return rows
 
@@ -119,6 +125,7 @@ def main(r,argv):
     new.add_argument('--antigravity',action='store_true')
     new.add_argument('--codex',action='store_true')
     new.add_argument('--sources',action='store_true')
+    for key in r.extension('adapters').OPTIONAL:new.add_argument('--'+key,action='store_true')
     sub.add_parser('archive').add_argument('name')
     sub.add_parser('restore').add_argument('name')
     a=p.parse_args(argv)
@@ -206,8 +213,10 @@ def parent_edit(r,kind,event):
     hits=[key for key,root in registered(r).items() if root.is_relative_to(cwd) and pair[0].is_relative_to(root)]
     if len(hits)!=1:return
     target=bind(r,hits[0])
-    try:target.extension('associations').hook(target,kind,event,outer=True)
-    except Exception as exc:target.notice('association',exc)
+    with target.extension('adapters').permission(target,kind) as allowed:
+        if not allowed:return
+        try:target.extension('associations').hook(target,kind,event,outer=True)
+        except Exception as exc:target.notice('association',exc)
 
 def dispatch(r,args):
     adapters=r.extension('adapters')
@@ -222,8 +231,9 @@ def dispatch(r,args):
             if args[0] in ('gemini','antigravity'):
                 event=adapters.google_round(target,args[0],event)
                 if not event:return
-            if not target.CFG.get('archived') and adapters.enabled(args[0],target.CFG):
-                target.record(args[0],event)
+            if not target.CFG.get('archived'):
+                with adapters.permission(target,args[0]) as allowed:
+                    if allowed:target.record(args[0],event)
         except (OSError,ValueError,KeyError,TypeError,AttributeError):return
         finally:
             if args[0] in ('gemini','antigravity'):print('{}')
@@ -239,12 +249,12 @@ def dispatch(r,args):
         name=select(r,Path.cwd())
         if not name:name='default'
     target=bind(r,name)
-    if (implicit and args and args[0] not in ('clients','status','-h','--help')
+    if (implicit and args and args[0] not in ('status','-h','--help') and args!=['clients']
             and not target.accepts_directory(Path.cwd())):
         raise ValueError('Outside the selected folders. Use --project default or --project NAME.')
     if (target.HOME/'reset.json').exists():
         with target.lock('capture.lock'):pass
-    if target.CFG.get('archived') and args[:1] not in ([],['status'],['tree'],['collab'],['log'],['report'],['diff'],['analyze'],['tasks'],['quality']):
+    if target.CFG.get('archived') and args[:1] not in ([],['status'],['tree'],['collab'],['log'],['report'],['diff'],['analyze'],['tasks'],['quality'],['timeline']):
         raise ValueError('Archived project')
     if args[:1]==['watch-worker']:
         if name=='default' or len(args)!=2 or os.getppid()!=int(args[1]):return

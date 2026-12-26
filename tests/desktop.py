@@ -8,6 +8,69 @@ def load(name,src):
     spec.loader.exec_module(module)
     return module
 
+def check_optional_clients(app,window):
+    """Exercise opt-in and legacy views without opening a real client or writing settings."""
+    import tkinter as tk
+    from tkinter import ttk
+    def widgets(parent,kind):
+        for child in parent.winfo_children():
+            if isinstance(child,kind):yield child
+            yield from widgets(child,kind)
+    def button(panel,title):
+        return next(w for w in widgets(panel,ttk.Button) if w.cget('text')==title)
+    calls=[]
+    cli=app.STORE/'recorder.py'
+    row=dict(name='second',sync=False,root='example',state='running',sources=True,
+             optionalClients=['kimi','deepseek'],clientEvents={'kimi-cli':1700000000,'deepseek':1700000001})
+    for language in ('zh','en','zh-Hant'):
+        calls.clear()
+        def tr(key):return app.languages.translate(language,key)
+        panel=app.dashboard.clients_panel(window,row,lambda *args:calls.append(args),cli,tr,lambda:None)
+        window.update_idletasks()
+        assert panel.winfo_reqwidth()<window.winfo_screenwidth() and panel.winfo_reqheight()<window.winfo_screenheight()
+        checks=list(widgets(panel,ttk.Checkbutton))
+        assert [w.instate(['selected']) for w in checks]==[True,False,True]
+        assert not calls
+        yaml=next(widgets(panel,tk.Text)).get('1.0','end-1c')
+        assert yaml.startswith('- insert:\n    - id: trail-history\n      name: ')
+        assert json.loads(yaml.split('name: ',1)[1])==str(cli.parent/'bridge.mjs')
+        clipboard=[]
+        panel.clipboard_clear=clipboard.clear
+        panel.clipboard_append=clipboard.append
+        button(panel,tr('复制 YAML')).invoke()
+        assert clipboard==[yaml+'\n'] and not calls
+        stamps=' '.join(w.cget('text') for w in widgets(panel,ttk.Label))
+        assert tr('桌面') in stamps and tr('尚无事件') in stamps and tr('未启用') in stamps
+        assert button(panel,tr('保存更改')).instate(['disabled'])
+        for check in checks:check.invoke()
+        button(panel,tr('保存更改')).invoke()
+        assert calls==[(cli,'--project','second','clients','--disable','kimi','--enable','zcode','--disable','deepseek')]
+        def simulate(*args):
+            assert args==(cli,'--project','second','clients','--check')
+            start=1700000000
+            turn=invoked[0]
+            invoked[0]+=1
+            def receipt(stamp):
+                return dict(setup='index',received=start-5+turn*10,occurred=stamp,issue=False,mode='',action='test')
+            return json.dumps(dict(state='running',at=start+turn*10,
+                                   clients={'kimi-cli':receipt(start-5),'kimi-app':receipt(start+1)}))
+        invoked=[0]
+        view=app.dashboard.verify_clients(window,row,simulate,cli,tr)
+        def count_events():
+            window.update_idletasks()
+            return [w.cget('text') for w in widgets(view,ttk.Label) if w.cget('text').startswith('●')]
+        assert not count_events() and invoked==[1]
+        button(view,tr('重新核对')).invoke()
+        assert count_events()==['●  '+tr('测试事件')] and invoked==[2]
+        view.destroy()
+        old={k:v for k,v in row.items() if k!='optionalClients'}
+        legacy=app.dashboard.clients_panel(window,old,None,cli,tr,lambda:None)
+        assert not list(widgets(legacy,ttk.Checkbutton))
+        legacy.destroy()
+        legacy=tk.Frame(window)
+        assert not set(app.dashboard.client_choices(legacy,tr,False))&{'kimi','zcode','deepseek'}
+        legacy.destroy()
+
 def test(src,root):
     import tkinter as tk
     from tkinter import ttk,messagebox,filedialog
@@ -47,6 +110,7 @@ def test(src,root):
                         assert control.winfo_width()>=control.winfo_reqwidth()-4,control.cget('text')
         window.geometry('756x560')
         window.update_idletasks()
+        check_optional_clients(app,window)
         switch=next(child for child in walk(window) if isinstance(child,ttk.Combobox))
         for lang,title in [('English','Install and open timeline'),('繁體中文','安裝並開啟時間軸'),('简体中文','安装并打开时间线')]:
             switch.set(lang)
@@ -54,12 +118,26 @@ def test(src,root):
             window.update()
             assert any(isinstance(w,ttk.Button) and w.cget('text')==title for w in walk(window))
             accessible(window)
+            clients=[w for w in walk(window) if isinstance(w,ttk.Checkbutton) and
+                     any(c in w.cget('text') for c in ('Kimi Code','ZCode','DeepSeek Harness'))]
+            assert len(clients)==3 and not any(c.instate(['selected']) for c in clients)
         for item in walk(window):
             if isinstance(item,ttk.Button) and item.cget('text')=='安装并打开时间线':
                 start=item
             if isinstance(item,ttk.Button) and '选择项目文件夹' in item.cget('text'):item.invoke()
         start.invoke()
-        assert menu==[(app.STORE/'latest.html').as_uri()],menu
+        def check_timeline(lang,expected):
+            child=next(w for w in window.winfo_children() if isinstance(w,tk.Toplevel))
+            end=time.monotonic()+20
+            while child.busy and time.monotonic()<end:
+                window.update()
+                time.sleep(0.015)
+            assert child.rows and child.lang==lang and not menu,menu
+            assert child.rows[-1]['label']=='V00'
+            child.report.invoke()
+            assert menu.pop()==expected
+            child.destroy()
+        check_timeline('zh',(app.STORE/'latest.html').as_uri())
         if not app.MAC:
             startup=load('startup',src)
             shortcut,menu_data=startup.entry(app.HOME,app.config()['python'],app.STORE,desktop=True)
@@ -138,6 +216,8 @@ def test(src,root):
         filedialog.askdirectory=lambda **kw:str(other)
         press('添加项目…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        selectors=[w for w in walk(panel) if isinstance(w,ttk.Checkbutton)]
+        assert len(selectors)==7 and not any(w.instate(['selected']) for w in selectors)
         assert next(w for w in walk(panel) if isinstance(w,tk.Listbox)).curselection()==(1,)
         field=next(w for w in walk(panel) if isinstance(w,ttk.Entry))
         field.delete(0,'end')
@@ -161,6 +241,28 @@ def test(src,root):
             picker.selection_set(name)
             window.update()
         select('second')
+        press('Kimi, ZCode, DeepSeek…')
+        panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        options=[w for w in walk(panel) if isinstance(w,ttk.Checkbutton)]
+        assert len(options)==3 and not any(w.instate(['selected']) for w in options)
+        next(w for w in options if w.cget('text')=='DeepSeek Harness').invoke()
+        press('Save changes')
+        window.update()
+        assert json.loads((app.STORE/'projects.json').read_bytes())['second']['deepseek']
+        assert not app.config().get('deepseek') and not (other_home/'sources.enabled').exists()
+        press('Verify clients…')
+        panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        assert any(w.cget('text')=='Bridge required' for w in walk(panel) if isinstance(w,ttk.Label))
+        press('Check again')
+        panel.destroy()
+        press('Kimi, ZCode, DeepSeek…')
+        panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        enabled=next(w for w in walk(panel) if isinstance(w,ttk.Checkbutton) and w.cget('text')=='DeepSeek Harness')
+        assert enabled.instate(['selected'])
+        enabled.invoke()
+        press('Save changes')
+        window.update()
+        assert not json.loads((app.STORE/'projects.json').read_bytes())['second']['deepseek']
         press('Scope and activity…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
         displayed=next(w for w in walk(panel) if isinstance(w,tk.Listbox)).get(0,'end')
@@ -211,7 +313,7 @@ def test(src,root):
         assert (app.STORE/'projects/second/paused').exists() and not (app.STORE/'paused').exists()
         press('Resume this project')
         press('Open timeline')
-        assert menu[-1]==(app.STORE/'projects/second/latest.html').as_uri()+'#lang=en'
+        check_timeline('en',(app.STORE/'projects/second/latest.html').as_uri()+'#lang=en')
         assert app.languages.read(app.HOME/'.local/share/trail-history-language')=='en'
         section(2)
         press('Manage local history…')
@@ -219,7 +321,7 @@ def test(src,root):
         assert next(w for w in walk(panel) if isinstance(w,ttk.Combobox)).get()=='second'
         panel.destroy()
         select('default')
-        press('Clients, GitHub and CommonTraces…')
+        press('Hooks and sharing…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
         assert any(isinstance(w,ttk.Button) and w.cget('text')=='Create private repository and enable automatic sync'
                    for w in walk(panel))
@@ -227,7 +329,7 @@ def test(src,root):
         switch.set('简体中文')
         switch.event_generate('<<ComboboxSelected>>')
         window.update()
-        press('客户端、GitHub 与 CommonTraces…')
+        press('项目钩子与分享…')
         runtime=sys.modules['desktop_runtime']
         remote=runtime.extension('remote')
         share=runtime.extension('share')

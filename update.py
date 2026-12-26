@@ -60,13 +60,23 @@ def install(base,folder,cfg,host):
     finally:
         if restart:subprocess.run([cfg['python'],'-IB',base/'recorder.py','start'],cwd=base,check=True)
 
+def newer_bundle(base,folder,current):
+    """Only an explicitly opened installer can supersede an earlier build of the same RC."""
+    incoming=json.loads((folder/'manifest.json').read_bytes())
+    installed,target=version(current),version(incoming['version'])
+    if not installed or not target:return False
+    if installed!=target:return target>installed
+    if '-rc.' not in current or not (base/'manifest.json').is_file():return False
+    previous=json.loads((base/'manifest.json').read_bytes())
+    new,old=incoming.get('build',1),previous.get('build',1)
+    return previous['version']==current and type(new) is int and type(old) is int and new>old>=1
+
 def bundled(base,folder):
     # The user opened this installer. It must never fetch a different release.
     host=platform_host()
     with host.locked(base/'update.lock',timeout=0):
         cfg=json.loads((base/'settings.json').read_bytes())
-        target=json.loads((folder/'manifest.json').read_bytes())['version']
-        if not version(cfg['version']) or version(target)<=version(cfg['version']):
+        if not newer_bundle(base,folder,cfg['version']):
             raise ValueError('A newer installer is required')
         if (base/'uninstalled').exists() or (base/'maintenance').exists():raise ValueError('Installation unavailable')
         install(base,folder,cfg,host)

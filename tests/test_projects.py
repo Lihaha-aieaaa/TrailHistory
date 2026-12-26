@@ -29,7 +29,7 @@ class Projects(unittest.TestCase):
         self.assertEqual(result.returncode!=0,fail,result.stderr)
         return result.stdout
     def add(self):
-        self.cmd('projects','add','second',self.second,'--scope','src','--codex')
+        self.cmd('projects','add','second',self.second,'--scope','src','--codex','--deepseek')
     def test_new_empty_directory_records_only_future_source(self):
         scripts=self.second/'scripts'
         scripts.mkdir()

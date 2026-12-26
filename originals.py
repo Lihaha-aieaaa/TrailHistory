@@ -37,7 +37,14 @@ def reference(r,kind,data):
         return dict(original=record) if isinstance(record,dict) else {}
     raw=data.get('transcript_path')
     sid=data.get('session_id','')
-    if kind not in ('codex','gemini','claude') or not isinstance(raw,str) or not raw or not ID.fullmatch(sid):return {}
+    if not isinstance(sid,str) or not ID.fullmatch(sid):return {}
+    if kind in ('deepseek','gemini'):
+        cwd=data.get('cwd')
+        if not isinstance(cwd,str) or not Path(cwd).is_relative_to(r.ROOT):return {}
+        folder=Path(cwd).relative_to(r.ROOT).as_posix()
+        if folder!='.' and not relative_path(folder):return {}
+        if kind=='deepseek':return dict(original=dict(kind=kind,cwd=folder))
+    if kind not in ('codex','gemini','claude') or not isinstance(raw,str) or not raw:return {}
     path=Path(raw)
     base=roots(r)[kind]
     if not path.is_relative_to(base):return {}
@@ -45,10 +52,7 @@ def reference(r,kind,data):
     if not relative_path(rel.as_posix()) or not valid(kind,rel,sid):return {}
     if kind=='codex':return dict(rollout=rel.as_posix())
     ref=dict(kind=kind,relative=rel.as_posix())
-    if kind=='gemini':
-        cwd=data.get('cwd')
-        if not isinstance(cwd,str) or not Path(cwd).is_relative_to(r.ROOT):return {}
-        ref['cwd']=Path(cwd).relative_to(r.ROOT).as_posix()
+    if kind=='gemini':ref['cwd']=folder
     return dict(original=ref)
 
 def indexed(link):
@@ -85,13 +89,34 @@ def header(r,path,info,agent,sid,ref):
             return 'matched' if r.accepts_directory(cwd) else 'mismatch'
     return 'unknown'
 
+def deepseek_project_key(cwd):
+    """Harness JSONL projectKey escapes UTF-16 code units, then truncates the ASCII key."""
+    def escape(match):
+        units=match[0].encode('utf-16-be').hex().upper()
+        return ''.join('~'+units[i:i+4] for i in range(0,len(units),4))
+    slug=re.sub(r'[/\\:]+','-',cwd).lstrip('-') or 'root'
+    return '--'+re.sub(r'[^a-zA-Z0-9._-]',escape,slug)[:251]+'--'
+
+def deepseek_path(r,db,sid,ref):
+    """Resolve a registered SQLite route or the default v4 log, with no session discovery."""
+    cwd=None
+    if ref:
+        rel=Path() if ref.get('cwd')=='.' else relative_path(ref.get('cwd'))
+        if set(ref)!={'kind','cwd'} or ref['kind']!='deepseek' or rel is None:return None
+        cwd=r.ROOT/rel
+        if not r.accepts_directory(cwd):return None
+    # Imported logs can remain on disk. Never fall back to one when SQLite owns the session.
+    marker=db.with_name(hashlib.sha256(sid.encode()).hexdigest()+'.json')
+    try:info=r.host.regular_file(marker)
+    except FileNotFoundError:
+        if cwd is None:raise ValueError('No recorded working directory')
+        return db.parent.parent/deepseek_project_key(str(cwd))/sid/'session.v4.jsonl.zstd'
+    with r.host.open_source(marker,expected=info) as f:raw=f.read(8193)
+    if len(raw)>8192 or json.loads(raw)!={'id':sid,'database':str(db)}:return None
+    return db
+
 def database(r,path,agent,sid):
-    if agent=='deepseek':
-        marker=path.with_name(hashlib.sha256(sid.encode()).hexdigest()+'.json')
-        with r.host.open_source(marker) as f:
-            data=json.loads(f.read(8193))
-            if data!={'id':sid,'database':str(path)} or f.tell()>8192:return 'mismatch'
-        query='SELECT cwd FROM sessions WHERE session_id=? LIMIT 2'
+    if agent=='deepseek':query='SELECT cwd FROM sessions WHERE session_id=? LIMIT 2'
     else:query='SELECT directory FROM session WHERE id=? LIMIT 2'
     # Immutable prevents SQLite from creating sidecars. Do not use a stale base under a live WAL.
     def busy():
@@ -118,32 +143,36 @@ def verify(r,link,show=False):
     sid=link.get('session')
     if (agent not in SUPPORTED or not isinstance(sid,str) or not ID.fullmatch(sid)
             or not indexed(link)):return dict(status='unknown')
-    if (not r.extension('adapters').enabled(agent,r.CFG) or
-        (agent in ('kimi','zcode') and not (r.HOME/'sources.enabled').is_file())):return dict(status='disabled')
     try:
-        paths=roots(r)
-        ref=link.get('original') or {}
-        if not isinstance(ref,dict):return dict(status='unknown')
-        if agent in ('deepseek','zcode'):
-            path=paths[agent]
-            info=r.host.regular_file(path)
-            status=database(r,path,agent,sid)
-        else:
-            key=ref.get('kind') if agent=='kimi' else agent
-            if agent=='kimi' and key not in ('kimi-app','kimi-cli'):return dict(status='unknown')
-            if agent!='codex' and ref.get('kind')!=key:return dict(status='unknown')
-            raw=link.get('rollout') if agent=='codex' else ref.get('relative')
-            if os.name=='nt' and agent=='codex' and isinstance(raw,str):raw=raw.replace('\\','/')
-            rel=relative_path(raw)
-            if not rel or not valid(key,rel,sid):return dict(status='unknown')
-            path=paths[key]/rel
-            info=r.host.regular_file(path)
-            if agent=='kimi':
-                status='file_only' if ref.get('identity')==[info.st_dev,info.st_ino] else 'mismatch'
-            else:status=header(r,path,info,agent,sid,ref)
-        if not os.path.samestat(r.host.regular_file(path),info):return dict(status='unknown')
-        if show and status in ('matched','file_only'):return dict(status=status,path=str(path))
-        return dict(status=status)
+        with r.extension('adapters').permission(r,agent) as allowed:
+            if not allowed:return dict(status='disabled')
+            paths=roots(r)
+            ref=link.get('original') or {}
+            if not isinstance(ref,dict):return dict(status='unknown')
+            if agent in ('deepseek','zcode'):
+                path=paths[agent]
+                if agent=='deepseek':
+                    path=deepseek_path(r,path,sid,ref)
+                    if path is None:return dict(status='mismatch')
+                info=r.host.regular_file(path)
+                if path==paths[agent]:status=database(r,path,agent,sid)
+                else:status='file_only' if info.st_size else 'unknown'
+            else:
+                key=ref.get('kind') if agent=='kimi' else agent
+                if agent=='kimi' and key not in ('kimi-app','kimi-cli'):return dict(status='unknown')
+                if agent!='codex' and ref.get('kind')!=key:return dict(status='unknown')
+                raw=link.get('rollout') if agent=='codex' else ref.get('relative')
+                if os.name=='nt' and agent=='codex' and isinstance(raw,str):raw=raw.replace('\\','/')
+                rel=relative_path(raw)
+                if not rel or not valid(key,rel,sid):return dict(status='unknown')
+                path=paths[key]/rel
+                info=r.host.regular_file(path)
+                if agent=='kimi':
+                    status='file_only' if ref.get('identity')==[info.st_dev,info.st_ino] else 'mismatch'
+                else:status=header(r,path,info,agent,sid,ref)
+            if not os.path.samestat(r.host.regular_file(path),info):return dict(status='unknown')
+            if show and status in ('matched','file_only'):return dict(status=status,path=str(path))
+            return dict(status=status)
     except FileNotFoundError:return dict(status='missing')
     except (ValueError,TypeError,RuntimeError,OSError,sqlite3.Error,RecursionError):return dict(status='unknown')
 

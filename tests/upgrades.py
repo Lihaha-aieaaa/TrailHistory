@@ -13,7 +13,8 @@ PREVIOUS={'0.7.0-beta.3':'d2b5d783149bea47ea64829cf4f441907951c354',
           '1.0.0-rc.1':'d9b63eede24046b8167095eb16a705ce8119e632',
           '1.0.0-rc.2':'a1b9691ba98321b78e2074d4bd4cc6742bea03f6',
           '1.0.0-rc.3':'678dae3b0abec28a5406269191106b4c6ed61976',
-          '1.0.0-rc.4':'7eee7f4542edab9bba6741350ba50cbcbcb70edf'}
+          '1.0.0-rc.4':'7eee7f4542edab9bba6741350ba50cbcbcb70edf',
+          '1.0.0-rc.5':'a3a96158e5a4645b546e36740db3e2b7b05504ee'}
 
 def load(folder,name):
     spec=importlib.util.spec_from_file_location(name,folder/(name+'.py'))
@@ -140,6 +141,7 @@ def trial(src,prior,version,mode):
                 upgrade_ui(src,version)
         else:upgrade_ui(src,version)
         wait(lambda:all(read(where/'heartbeat.json').get('version')==target for where in (store,extra)))
+        assert read(store/'manifest.json')==read(src/'manifest.json')
         assert read(store/'settings.json')==dict(cfg,version=target,scope_types={'app.js':'file','src':'directory'})
         registry['second']['scope_types']={'other.js':'file'}
         assert read(store/'projects.json')==registry

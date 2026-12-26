@@ -1,5 +1,166 @@
 """Desktop project controls. Only the CLI may change project state."""
-import json,queue,re,threading
+import json,queue,re,threading,time
+
+HOOKS={'codex':'Codex','claude':'Claude Code','gemini':'Gemini CLI','antigravity':'Antigravity'}
+OPTIONAL={'kimi':'Kimi Code（桌面与 CLI）','zcode':'ZCode','deepseek':'DeepSeek Harness'}
+CLIENTS={**HOOKS,'kimi-app':'Kimi Code','kimi-cli':'Kimi CLI','zcode':'ZCode','deepseek':'DeepSeek Harness'}
+CLIENT_CONSENT='可选接入 · 记录所选客户端筛查后的提示词和工具事件'
+CLIENT_NOTE='Kimi 和 ZCode 仅从启用后读取本项目事件。DeepSeek 需要桥接插件。'
+
+def client_choices(parent,tr,optional=True):
+    """One opt-in layout for first install and subsequent projects."""
+    import tkinter as tk
+    from tkinter import ttk
+    flags={}
+    def note(key):
+        item=ttk.Label(parent,text=tr(key),style='Small.TLabel',wraplength=600)
+        item.original=key
+        item.pack(anchor='w',padx=4,pady=(3,1))
+    note(CLIENT_CONSENT)
+    for clients in ([HOOKS,OPTIONAL] if optional else [HOOKS]):
+        bar=ttk.Frame(parent)
+        bar.pack(fill='x')
+        for key,title in clients.items():
+            flags[key]=tk.BooleanVar(bar,value=False)
+            widget=ttk.Checkbutton(bar,text=tr(title),variable=flags[key])
+            widget.original=title
+            widget.pack(side='left',padx=(0,8))
+    if optional:note(CLIENT_NOTE)
+    return flags
+
+def client_notice(selected,tr):
+    from tkinter import messagebox
+    messages=[]
+    if any(key in HOOKS for key in selected):
+        messages.append(tr('请在客户端审阅项目钩子，按提示授权并重新打开项目。'))
+    if 'deepseek' in selected:
+        messages.append(tr('请在「Kimi、ZCode、DeepSeek…」查看桥接配置。已注册时无需重复添加。'))
+    if messages:messagebox.showinfo(tr('客户端接入'),'\n\n'.join(messages))
+
+def clients_panel(parent,row,run,cli,tr,refresh):
+    """Read only the project status supplied by the manager, never client profiles."""
+    import tkinter as tk
+    from tkinter import ttk
+    win,box=modal(parent,tr('项目客户端'))
+    def note(text):
+        ttk.Label(box,text=text,style='Small.TLabel',wraplength=520,justify='left').pack(anchor='w',pady=4)
+    ttk.Label(box,text=row['name']+'   ·   '+tr('私有同步' if row['sync'] else '仅本地')).pack(anchor='w',pady=(0,4))
+    if 'optionalClients' not in row:
+        if 'sources' in row:note(tr('已开启可选客户端读取' if row['sources'] else '已关闭可选客户端读取'))
+        note(tr('请先升级 TrailHistory，然后再分别选择客户端。'))
+        ttk.Button(box,text=tr('关闭'),command=win.destroy).pack(anchor='e')
+        return win
+    enabled=set(row['optionalClients'])
+    seen=row.get('clientEvents',{})
+    note(tr('开关只决定此项目是否记录筛查后的提示词和工具事件。最近事件只表示曾收到数据，无法确认当前连接。'))
+    if row['sync']:note(tr('本项目已开启私有同步，留档中的提示词也会同步。'))
+    note(tr(CLIENT_NOTE))
+    opts={}
+    def event(key):
+        if key.split('-')[0] not in enabled:return tr('未启用')
+        when=seen.get(key)
+        return time.strftime('%m-%d %H:%M',time.localtime(when)) if when else tr('尚无事件')
+    def changes():
+        return [arg for k,v in opts.items() if v.get()!=(k in enabled)
+                for arg in ('--enable' if v.get() else '--disable',k)]
+    def update():
+        submit.configure(state='normal' if changes() else 'disabled')
+    table=ttk.Frame(box,style='Paper.TFrame',padding=(8,8))
+    table.pack(fill='x',pady=(6,8))
+    table.columnconfigure(0,weight=1)
+    for i,(key,title) in enumerate(OPTIONAL.items()):
+        opts[key]=tk.BooleanVar(table,value=key in enabled)
+        ttk.Checkbutton(table,text=tr(title),variable=opts[key],command=update).grid(row=i,column=0,sticky='ew',pady=2)
+        text=(tr('桌面')+'  '+event('kimi-app')+'\nCLI    '+event('kimi-cli') if key=='kimi'
+              else tr('最近事件')+'  '+event(key))
+        ttk.Label(table,text=text,style='Meta.TLabel').grid(row=i,column=1,sticky='w',padx=(12,4))
+    ttk.Label(box,text=tr('DeepSeek 桥接配置')).pack(anchor='w')
+    note(tr('勾选不会改动 DeepSeek 配置。若尚未注册，先备份当前配置，再将下方片段追加到 cordis.patch.yml 并重启该配置。请勿重复注册。'))
+    # JSON double quoting is also valid YAML and handles Windows separators and spaces.
+    path=json.dumps(str(cli.parent/'bridge.mjs'),ensure_ascii=False)
+    yaml='- insert:\n    - id: trail-history\n      name: '+path+'\n'
+    style=ttk.Style(win)
+    field=tk.Text(box,height=4,width=48,wrap='char',font='TkFixedFont',bd=0,padx=9,pady=8,
+                  bg=style.lookup('Paper.TFrame','background'),fg=style.lookup('TLabel','foreground'),
+                  exportselection=False)
+    field.insert('1.0',yaml.rstrip('\n'))
+    field.configure(state='disabled')
+    field.pack(fill='both',expand=True,pady=(2,6))
+    def copy():
+        win.clipboard_clear()
+        win.clipboard_append(yaml)
+        copy_button.configure(text=tr('已复制'))
+    def save():
+        args=changes()
+        if not args:return
+        submit.configure(state='disabled')
+        try:run(cli,'--project',row['name'],'clients',*args)
+        except Exception:
+            update()
+            raise
+        win.destroy()
+        refresh()
+    bar=ttk.Frame(box)
+    bar.pack(fill='x',pady=(5,0))
+    copy_button=ttk.Button(bar,text=tr('复制 YAML'),width=0,command=copy)
+    copy_button.pack(side='left')
+    submit=ttk.Button(bar,text=tr('保存更改'),style='Primary.TButton',state='disabled',width=0,command=save)
+    submit.pack(side='right')
+    ttk.Button(bar,text=tr('取消'),width=0,command=win.destroy).pack(side='right',padx=6)
+    return win
+
+def verify_clients(parent,row,run,cli,tr):
+    """Compare two explicit, local status checks. Never start or poll a client."""
+    from tkinter import ttk
+    def query():return json.loads(run(cli,'--project',row['name'],'clients','--check'))
+    initial=query()
+    win,box=modal(parent,tr('验证接入…'))
+    header=ttk.Frame(box)
+    header.pack(fill='x')
+    ttk.Label(header,text=row['name']).pack(side='left')
+    health=ttk.Label(header,style='Small.TLabel')
+    health.pack(side='right')
+    def note(key):
+        ttk.Label(box,text=tr(key),style='Small.TLabel',wraplength=610,justify='left').pack(anchor='w',pady=6)
+    note('保持此窗口打开，在目标客户端直接打开这个项目，照常完成一次任务，再点「重新核对」。只检查已启用的入口。')
+    if row['sync']:note('本项目已开启私有同步，留档中的提示词也会同步。')
+    table=ttk.Frame(box,style='Paper.TFrame',padding=(10,8))
+    table.pack(fill='x',pady=(6,5))
+    states=dict(configured='钩子已写入',missing='缺少钩子文件',changed='钩子不匹配',index='发现本地索引',
+                invalid='无法安全核对',**{'no-index':'未找到默认索引'},bridge='需加载桥接')
+    actions=dict(start='轮次开始',stop='轮次结束',test='测试事件',edit='编辑事件',shell='命令事件',activity='工具事件',tool='工具事件')
+    def refresh(result):
+        for child in table.winfo_children():child.destroy()
+        status=dict(running='后台运行中',offline='后台未响应',paused='已暂停',attention='需要检查')
+        health.configure(text=tr(status[result['state']]))
+        def cell(i,j,label,style='Paper.TLabel'):
+            ttk.Label(table,text=label,style=style).grid(row=i,column=j,sticky='w',padx=(5,14),pady=5)
+        for j,key in enumerate(('客户端','本机配置','最近事件','本次核对')):
+            cell(0,j,tr(key),'Meta.TLabel')
+            table.columnconfigure(j,weight=1)
+        if not result['clients']:cell(1,0,tr('未启用'))
+        for i,(key,data) in enumerate(result['clients'].items(),1):
+            name=CLIENTS[key]
+            if key=='kimi-app':name+=' · '+tr('桌面')
+            elif key=='codex' and data['mode'] in ('cli','desktop/IDE'):
+                name+=' · '+('CLI' if data['mode']=='cli' else tr('桌面')+'/IDE')
+            cell(i,0,name)
+            cell(i,1,tr('读取异常' if data['issue'] else states[data['setup']]),'Meta.TLabel')
+            ts=data['received']
+            event=time.strftime('%m-%d %H:%M:%S',time.localtime(ts)) if ts else tr('尚无事件')
+            cell(i,2,event,'Meta.TLabel')
+            fresh=ts and ts>initial['at'] and (data['occurred'] or 0)>initial['at']
+            cell(i,3,('●  '+tr(actions[data['action']]) if fresh and data['action'] in actions else tr('待新事件')),
+                 'Status.TLabel' if fresh else 'Meta.TLabel')
+    refresh(initial)
+    note('只确认本项目收到了哪种事件。索引存在、旧记录和文件改动都不能证明客户端已接通。ZCode 与 DeepSeek 的桌面和 CLI 可能共用入口。')
+    note('没有新事件时，先检查项目钩子授权、DeepSeek 配置和后台状态。Kimi 与 ZCode 的本地读取可能延迟。')
+    bar=ttk.Frame(box)
+    bar.pack(fill='x',pady=(6,0))
+    ttk.Label(bar,text=tr('开始核对')+'   '+time.strftime('%H:%M:%S',time.localtime(initial['at'])),style='Small.TLabel').pack(side='left')
+    ttk.Button(bar,text=tr('重新核对'),style='Primary.TButton',command=lambda:refresh(query())).pack(side='right')
+    ttk.Button(bar,text=tr('关闭'),command=win.destroy).pack(side='right',padx=6)
+    return win
 
 def theme(window,art):
     """Only Tk widgets are styled here. All actions still call the installed CLI."""
@@ -99,7 +260,6 @@ def overview(parent,rows,current,states,tr,select):
     headline.pack(fill='x')
     ttk.Label(headline,text='●  '+tr(states[row['state']]),style='Status.TLabel').pack(side='right',padx=(10,0))
     ttk.Label(headline,text=name,style='Name.TLabel').pack(side='left',fill='x',expand=True)
-    import time
     change=row.get('lastChange')
     meta=tr('文件数')+'  '+str(row['files'])+'    ·    '+tr('私有同步' if row['sync'] else '仅本地')
     if change:meta+='    ·    '+tr('最近留档')+'  '+time.strftime('%m-%d %H:%M',time.localtime(change))
@@ -154,17 +314,14 @@ def add_panel(parent,root,projects,choices,recommended,scope,run,cli,tr,select):
     ttk.Label(box,text=tr('仅记录所选内容。项目钩子需单独勾选，默认关闭。'),wraplength=500).pack(anchor='w',pady=4)
     area=ttk.Frame(box)
     area.pack(fill='both',expand=True)
-    listing=tk.Listbox(area,selectmode='multiple',exportselection=False,height=9)
+    listing=tk.Listbox(area,selectmode='multiple',exportselection=False,height=7)
     scroll=ttk.Scrollbar(area,command=listing.yview)
     listing.configure(yscrollcommand=scroll.set)
     scroll.pack(side='right',fill='y')
     listing.pack(side='left',fill='both',expand=True)
     for item,directory in rows:listing.insert('end',item+('/' if directory else ''))
     for i in recommended(rows):listing.selection_set(i)
-    opts={}
-    for key,client in [('codex','Codex'),('claude','Claude Code'),('gemini','Gemini CLI'),('antigravity','Antigravity')]:
-        opts[key]=tk.BooleanVar()
-        ttk.Checkbutton(box,text=tr('接入 '+client+'，记录筛查后的提示词和工具事件'),variable=opts[key]).pack(anchor='w')
+    opts=client_choices(box,tr,'optionalClients' in projects.get('default',{}))
     def submit():
         project=name.get().strip()
         if not re.fullmatch('[a-z][a-z0-9_-]{0,31}',project) or project in projects:
@@ -175,7 +332,7 @@ def add_panel(parent,root,projects,choices,recommended,scope,run,cli,tr,select):
         detail=project+'\n'+str(root)+'\n\n'+tr('记录范围')+' · '+str(len(picked))+'\n'
         detail+=', '.join(n+('/' if directory else '') for n,directory in picked[:12])
         if len(picked)>12:detail+=' …'
-        detail+='\n'+tr('项目钩子')+' · '+(', '.join(flags) or '—')+'\n'+tr('仅本地')
+        detail+='\n'+tr('项目客户端')+' · '+(', '.join(flags) or '—')+'\n'+tr('仅本地')
         if not messagebox.askyesno(tr('确认添加项目'),detail,parent=win,default='no'):return
         stamp=scope.selection_stamp(root,picked,[stat.st_dev,stat.st_ino])
         submit_button.configure(state='disabled')
@@ -186,7 +343,7 @@ def add_panel(parent,root,projects,choices,recommended,scope,run,cli,tr,select):
         finally:submit_button.configure(state='normal')
         win.destroy()
         select(project)
-        if flags:messagebox.showinfo(tr('客户端接入'),tr('请在客户端审阅项目钩子，按提示授权并重新打开项目。'))
+        client_notice(flags,tr)
     submit_button=ttk.Button(box,text=tr('确认添加项目'),command=submit)
     submit_button.pack(fill='x',pady=6)
 
@@ -268,7 +425,10 @@ def originals_panel(parent,row,run,cli,tr):
         turn=choices[i][1]
         info=query('originals',turn,'--verify','--show-path')
         if info['round']!=turn:raise ValueError('Unexpected round')
-        status.configure(text=info['client']+'  ·  '+tr(labels[info['status']]))
+        status_label=labels[info['status']]
+        if info['client']=='deepseek' and info['status']=='file_only':
+            status_label='仅确认文件存在，未核对会话内容'
+        status.configure(text=info['client']+'  ·  '+tr(status_label))
         if info.get('path'):
             location.configure(state='normal')
             location.insert(0,info['path'])

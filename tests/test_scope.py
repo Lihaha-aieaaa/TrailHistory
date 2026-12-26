@@ -14,6 +14,10 @@ class Scope(unittest.TestCase):
         self.other.mkdir()
         self.selected=r.ROOT/'pair-lab'
 
+    def reader(self,home=None):
+        (r.HOME/'sources.enabled').touch()
+        return sources.Reader(r,home or r.HOME/'clients')
+
     def test_outside_hook_does_no_work(self):
         with patch.object(r,'scan',wraps=r.scan) as scan,patch.object(r,'inventory',wraps=r.inventory) as inventory:
             for d in (self.other,self.selected/'private',self.selected/'.hidden',self.selected/'node_modules'):
@@ -36,7 +40,7 @@ class Scope(unittest.TestCase):
         self.assertFalse((r.HOME/'links').exists())
 
     def test_unselected_kimi_session_is_never_opened(self):
-        reader=sources.Reader(r,r.HOME/'clients')
+        reader=self.reader()
         base=reader.paths['kimi-cli']
         session=base/'sessions'/'not-ours'
         wire=session/'agents/main/wire.jsonl'
@@ -125,7 +129,7 @@ class Scope(unittest.TestCase):
             self.assertEqual(scan.call_count,2)
         self.assertEqual(r.git('rev-list','--count','main'),'3')
     def test_swapped_file_in_kimi_index(self):
-        reader=sources.Reader(r,r.HOME/'clients')
+        reader=self.reader()
         base=reader.paths['kimi-cli']
         session=base/'sessions'/'sample'
         wire=session/'agents/main/wire.jsonl'
@@ -180,7 +184,7 @@ class Scope(unittest.TestCase):
         for kind in ('index','session','database','sidecar'):
             with self.subTest(kind=kind):
                 client=r.HOME/('clients-'+kind)
-                reader=sources.Reader(r,client)
+                reader=self.reader(client)
                 base=reader.paths['kimi-cli']
                 session=base/'sessions'/'demo'
                 wire=session/'agents/main/wire.jsonl'
@@ -213,7 +217,7 @@ class Scope(unittest.TestCase):
                 self.assertEqual(r.head(),self.case.base)
 
     def test_linked_agent_is_skipped_before_probing_its_children(self):
-        reader=sources.Reader(r,r.HOME/'clients')
+        reader=self.reader()
         base=reader.paths['kimi-cli']
         folder=base/'sessions'/'sample'
         agent=folder/'agents'/'main'
@@ -237,7 +241,7 @@ class Scope(unittest.TestCase):
         with self.assertRaises(ValueError):sources.database_stamp(r,db)
 
     def test_unselected_session_paths_and_unchanged_indexes_are_not_read(self):
-        reader=sources.Reader(r,r.HOME/'clients')
+        reader=self.reader()
         base=reader.paths['kimi-cli']
         folder=base/'sessions'/'sample'
         base.mkdir(parents=True)
@@ -249,7 +253,7 @@ class Scope(unittest.TestCase):
         self.assertEqual(self.case.base,r.head())
 
     def test_kimi_pending_never_retains_outside_path(self):
-        reader=sources.Reader(r,r.HOME/'clients')
+        reader=self.reader()
         base=reader.paths['kimi-cli']
         session=base/'sessions'/'example'
         wire=session/'agents/main/wire.jsonl'

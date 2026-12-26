@@ -152,7 +152,7 @@ def register(r,*,restoring=False):
     if cfg['manual'] and not cfg.get('autostart'):print('Start in background:',binary,'start','\nRun in foreground:',binary,'watch')
     if cfg.get('claude'):print('Review .claude/settings.local.json and restart Claude Code.')
     if cfg['codex']:print('Inspect and trust the three project hooks in Codex.')
-    print('Optional DeepSeek Harness plugin file:',base/'bridge.mjs')
+    if r.extension('adapters').enabled('deepseek',cfg):print('Register this DeepSeek Harness plugin:',base/'bridge.mjs')
 def install(a):
     root=Path(a.project).expanduser().resolve(strict=True)
     require(root.is_dir() and root!=home and root.parent!=root and not base.is_relative_to(root) and not root.is_relative_to(base),'Choose a project folder')
@@ -162,7 +162,8 @@ def install(a):
         require(host.scope_ok(root,item),'Invalid top-level scope: '+item)
     cfg=dict(root=str(root),scope=sorted(set(a.scope)),scope_types=scope.selected(root,a.scope,a.selection_check),identity=[root.stat().st_dev,root.stat().st_ino],
         gh='',git=host.git_exe(),repo=a.github,repo_id=None,scanner=host.find_tool(a.scanner),python=sys.executable,
-        manual=a.no_start or not host.MAC,codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity)
+        manual=a.no_start or not host.MAC,codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity,
+        deepseek=a.deepseek)
     scope.exclusions(cfg,a.exclude_file)
     if a.autostart:
         require(not host.MAC and not a.no_start,'Autostart is for Windows and Linux desktop installations')
@@ -174,7 +175,7 @@ def install(a):
         with contextlib.ExitStack() as tx:
             r=install_files(cfg,tx)
             tx.pop_all()
-        if a.sources:(base/'sources.enabled').touch()
+        r.extension('adapters').initial_readers(r,a)
         items=r.inventory()
         scope.validate_initial(r,items)
         print('Eligible files:',len(items))
@@ -275,6 +276,9 @@ def main():
     p.add_argument('--exclude-file',action='append',help='Exclude an exact file under a selected folder, e.g. src/local.py')
     p.add_argument('--scanner',default='gitleaks')
     p.add_argument('--sources',action='store_true',help='Read future project prompts and tool metadata from Kimi Code and ZCode')
+    p.add_argument('--kimi',action='store_true',help='Read future project events from Kimi Code CLI and the desktop app')
+    p.add_argument('--zcode',action='store_true',help='Read future project events from ZCode')
+    p.add_argument('--deepseek',action='store_true',help='Accept project events from a registered DeepSeek Harness bridge')
     p.add_argument('--github',default='',help='Auto-sync to an empty private OWNER/REPO')
     p.add_argument('--no-start',action='store_true')
     p.add_argument('--autostart',action='store_true',help='Start now and at desktop login (Windows / Linux XDG)')

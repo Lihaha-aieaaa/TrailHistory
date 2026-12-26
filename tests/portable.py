@@ -80,6 +80,34 @@ def run(root):
         process.terminate()
         process.wait(timeout=15)
     before=head()
+    # The real platform entrypoint must return only the selected file names, never a prompt or a URL.
+    raw=cmd(*cli,'timeline','archive')
+    nodes=json.loads(raw)['rows']
+    assert marker not in raw and [node['label'] for node in nodes]==['V01','V00']
+    args=['--source','archive','--base',nodes[1]['id'],'--id',nodes[0]['id']]
+    assert len(json.loads(cmd(*cli,'timeline','compare',*args))['files'])==3
+    diff=json.loads(cmd(*cli,'timeline','patch',*args,'--file','src/地图 [1].py'))['text']
+    assert '+n=2' in diff and '-n=1' in diff
+    assert json.loads(cmd(*cli,'timeline','patch',*args,'--file','src/local.py'))['text']==''
+    assert json.loads(cmd(*cli,'timeline','git'))['available'] is False
+    # Use only local commits and ordinary files. Configuration and other paths must never appear.
+    repo=[shutil.which('git'),'-c','user.name=Example','-c','user.email=test@localhost','-c','core.autocrlf=false']
+    cmd(*repo,'init','-qb','main')
+    for n in (1,2):
+        (src/'branch.py').write_bytes(f'val={n}\n'.encode())
+        cmd(*repo,'add','--','src/branch.py','src/local.py','outside.py')
+        cmd(*repo,'commit','-qm',marker.decode())
+    cmd(*repo,'branch','release/test','HEAD~1')
+    observed=cmd(*cli,'timeline','git')
+    assert all(k not in observed for k in [marker,b'outside.py',b'local.py'])
+    graph=json.loads(observed)
+    assert graph['refs']==['main','release/test'] and len(graph['rows'])==2,graph
+    git_args=['--source','git','--id',graph['rows'][0]['id'],'--base',graph['rows'][1]['id']]
+    assert json.loads(cmd(*cli,'timeline','compare',*git_args))['files']==['M\tsrc/branch.py']
+    assert '+val=2' in json.loads(cmd(*cli,'timeline','patch',*git_args,'--file','src/branch.py'))['text']
+    (src/'branch.py').unlink()
+    assert head()==before
+    print('Scope-safe native timeline, local branches, tree comparison and file patches OK')
     cfg=read('settings.json')
     cmd(*setup,'upgrade')
     cmd(*setup,'check')
@@ -118,7 +146,7 @@ def run(root):
     other.mkdir()
     sample=other/'second.py'
     sample.write_bytes(b'baseline')
-    cmd(*cli,'projects','add','second',other,'--scope','second.py')
+    cmd(*cli,'projects','add','second',other,'--scope','second.py','--deepseek')
     # Explicitly bind one parent session to a third, isolated project. The other two remain untouched.
     import datetime
     nested=root/'nested sample'

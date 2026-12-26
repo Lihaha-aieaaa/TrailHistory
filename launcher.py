@@ -10,7 +10,8 @@ WIN=os.name=='nt'
 MAC=sys.platform=='darwin'
 PY=Path('python/python.exe' if WIN else 'python/bin/python3.13')
 SCAN=Path('scanner/gitleaks.exe' if WIN else 'scanner/gitleaks')
-VERSION=json.loads((SRC/'manifest.json').read_bytes())['version']
+PACKAGE=json.loads((SRC/'manifest.json').read_bytes())
+VERSION=PACKAGE['version']
 MINGIT='https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip'
 GIT_SHA='e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28'
 
@@ -105,12 +106,18 @@ def scope_panel(window,row,tr):
     def label(text):
         ttk.Label(body,text=text,wraplength=480).pack(anchor='w',pady=3)
     label(row['root'])
-    label(tr('私有同步' if row['sync'] else '仅本地')+'  ·  '+tr('已开启可选客户端读取' if row['sources'] else '已关闭可选客户端读取'))
+    scope_status=tr('私有同步' if row['sync'] else '仅本地')
+    if 'optionalClients' in row:
+        names=[dashboard.HOOKS.get(key,key) for key in row.get('hooks',[])]
+        names.extend(tr(title) for key,title in dashboard.OPTIONAL.items() if key in row['optionalClients'])
+        label(scope_status+'  ·  '+tr('允许记录')+'    '+(', '.join(names) or tr('未启用')))
+    else:
+        label(scope_status+'  ·  '+tr('已开启可选客户端读取' if row['sources'] else '已关闭可选客户端读取'))
     if row.get('hooks'):
         seen=row.get('clientEvents',{})
         for hook in row['hooks']:
             when=seen.get(hook)
-            label(hook.title()+'    '+(tr('最近事件')+'  '+time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(when))
+            label(dashboard.CLIENTS.get(hook,hook)+'    '+(tr('最近事件')+'  '+time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(when))
                                        if when else tr('尚无事件')))
         if set(row['hooks'])-seen.keys():label(tr('请直接打开项目文件夹并检查客户端钩子授权。'))
     label(tr('记录范围')+'  ·  '+tr('文件数')+' '+str(row['files']))
@@ -248,14 +255,35 @@ def main():
         else:b.pack(fill='x',pady=3)
         return b
     current=tk.StringVar(value=sys.argv[3] if panel and len(sys.argv)>3 else 'default')
+    timelines={}
     def open_page():
         name=current.get()
+        if not (STORE/'version_view.py').is_file():
+            messagebox.showinfo(tr('需要更新'),tr('请先点击「检查并安装更新」。'))
+            return
+        existing=timelines.get(name)
+        if existing and existing.winfo_exists():
+            existing.deiconify()
+            existing.lift()
+            existing.focus_set()
+            existing.reload()
+            return
+        language=code()
+        exe=config()['python']
+        def load(*args):
+            result=subprocess.run([exe,'-IB',STORE/'recorder.py','--project',name,'timeline','--lang',language,*args],
+                stdin=subprocess.DEVNULL,cwd=STORE,capture_output=True,check=True,timeout=55)
+            return json.loads(result.stdout)
+        timelines[name]=local_module('desktop_timeline').open_window(
+            window,project_titles.get(name,name),language,load,lambda:open_report(name,language))
+    project_titles={}
+    def open_report(name,language):
         home=STORE if name=='default' else STORE/'projects'/name
         page=home/'latest.html'
         if not page.is_file():
             messagebox.showinfo('TrailHistory',tr('时间线正在生成，请稍后再打开。'))
             return
-        webbrowser.open(page.as_uri()+('#lang='+code() if code()!='zh' else ''))
+        webbrowser.open(page.as_uri()+('#lang='+language if language!='zh' else ''))
     def replay(mode='final'):
         folder=filedialog.askdirectory(parent=window,title=tr('选择包含 timeline.json 的独立报告文件夹'))
         if not folder:return
@@ -312,11 +340,12 @@ def main():
             return
         cli=STORE/'recorder.py'
         installed=updater.version(cfg['version'])
-        newer=updater.version(VERSION)>installed
+        newer=updater.newer_bundle(STORE,SRC,cfg['version'])
+        target=VERSION+('  ·  build '+str(PACKAGE['build']) if cfg['version']==VERSION and newer else '')
         def upgrade():
             if newer:
                 title=tr('从当前安装包升级')
-                text='v'+cfg['version']+'  →  v'+VERSION+'\n\n'+tr('保留本地历史、项目选择和配置。安装测试版后，自动更新将跟随测试版渠道。' if '-' in VERSION else '保留本地历史、项目选择和配置。')
+                text='v'+cfg['version']+'  →  v'+target+'\n\n'+tr('保留本地历史、项目选择和配置。安装测试版后，自动更新将跟随测试版渠道。' if '-' in VERSION else '保留本地历史、项目选择和配置。')
                 if not messagebox.askyesno(title,text,parent=window,default='no'):return
                 run(SRC/'update.py','--from-package')
                 messagebox.showinfo(tr('升级完成'),'TrailHistory v'+config()['version'])
@@ -325,7 +354,7 @@ def main():
         if newer and not custom:
             banner=ttk.Frame(frame,padding=(16,6))
             banner.pack(fill='x')
-            ttk.Label(banner,text='v'+cfg['version']+'   →   v'+VERSION).pack(side='left',padx=10)
+            ttk.Label(banner,text='v'+cfg['version']+'   →   v'+target).pack(side='left',padx=10)
             ttk.Button(banner,text=tr('从当前安装包升级'),command=upgrade,style='Primary.TButton').pack(side='right')
         modern=installed>=updater.version('0.7.0-beta.5')
         managed=installed>=updater.version('0.8.0')
@@ -335,6 +364,7 @@ def main():
             rows={'default':dict(name='default',root=cfg['root'],state='legacy',files='—',sync=bool(cfg.get('repo')))}
         if current.get() not in rows:current.set('default')
         row=rows[current.get()]
+        project_titles.update({k:Path(v['root']).name for k,v in rows.items()})
         state={'legacy':'需要更新','attention':'需要检查','archived':'已归档','running':'后台运行中','offline':'后台未响应','paused':'已暂停'}
         def select(name):
             current.set(name)
@@ -366,13 +396,15 @@ def main():
         if modern:
             scope_row=line(details)
             action(scope_row,'范围与活动…',lambda:scope_panel(window,row,tr))
+            if not archived and (STORE/'client_check.py').is_file():
+                action(scope_row,'验证接入…',lambda:dashboard.verify_clients(window,row,run,cli,tr))
             if managed and not archived:action(scope_row,'GitHub Actions…',lambda:dashboard.actions_panel(window,row,run,cli,tr))
         if modern and not archived:
             seen=row.get('clientEvents',{})
-            def hook_state(kind):
-                when=seen.get(kind)
-                return kind.title()+' '+(time.strftime('%m-%d %H:%M',time.localtime(when)) if when else tr('尚无事件'))
-            note(details,tr('最近事件')+'    '+('  ·  '.join(hook_state(v) for v in row.get('hooks',[])) or '—')+
+            latest=max(seen,key=seen.get,default=None)
+            event=(dashboard.CLIENTS.get(latest,latest)+'  '+time.strftime('%m-%d %H:%M',time.localtime(seen[latest]))
+                   if latest else tr('尚无事件'))
+            note(details,tr('最近事件')+'    '+event+
                  ('    /    '+tr('已关联一个对话') if row.get('associated') else ''))
             session=line(details)
             if installed>=updater.version('0.9.0'):
@@ -394,7 +426,10 @@ def main():
                 finally:
                     if restart:run(STORE/'recorder.py','start')
             r.extension('connections').open_panel(window,r,change,manage)
-        if not custom and current.get()=='default':action(line(details),'客户端、GitHub 与 CommonTraces…',connect)
+        if not archived:
+            clients=line(details)
+            action(clients,'Kimi、ZCode、DeepSeek…',lambda:dashboard.clients_panel(window,row,run,cli,tr,manage))
+            if not custom and current.get()=='default':action(clients,'项目钩子与分享…',connect)
         def export():
             if not messagebox.askyesno(tr('导出独立报告'),tr('包含已留档的基线源码、补丁和事件。请先检查隐私与分享权限。')):return
             target=filedialog.askdirectory(parent=window,title=tr('选择本地导出目录'))
@@ -498,14 +533,7 @@ def main():
             info_login.pack(side='left',padx=(5,12))
         else:option(login,'autostart','登录桌面时启动留档',side='left',padx=(0,12))
         option(login,'updates','允许自动更新（每天最多检查一次）',side='left')
-        consent='可选接入 · 记录所选客户端筛查后的提示词和工具事件'
-        intro=ttk.Label(options,text=tr(consent),style='Small.TLabel')
-        intro.original=consent
-        intro.pack(anchor='w',padx=5,pady=(8,2))
-        clients=ttk.Frame(options)
-        clients.pack(fill='x')
-        for flag,text in [('codex','Codex'),('claude','Claude Code'),('gemini','Gemini CLI'),('antigravity','Antigravity')]:
-            option(clients,flag,text,side='left',padx=(0,8))
+        flags.update(dashboard.client_choices(options,tr))
         def begin():
             if not listing.curselection():raise ValueError(tr('请至少选择一个源码目录或文件'))
             root,rows,identity=selected
@@ -518,7 +546,7 @@ def main():
             window.update_idletasks()
             try:install(root,scope,opts)
             finally:start.config(state='normal',text=tr('安装并打开时间线'))
-            if set(opts)&{'--codex','--claude','--gemini','--antigravity'}:messagebox.showinfo(tr('客户端接入'),tr('请在客户端审阅项目钩子，按提示授权并重新打开项目。'))
+            dashboard.client_notice([key for key,value in flags.items() if value.get()],tr)
             manage()
             open_page()
         start=button('安装并打开时间线',begin)

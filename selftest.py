@@ -25,7 +25,7 @@ def run(root,scanner):
             args=[sys.executable,'-IB',store/'recorder.py',*args[1:]]
         return subprocess.run(args,cwd=project,env=env|(extra or {}),timeout=60,check=True,
             stdout=subprocess.PIPE,encoding="utf-8",input=json.dumps(event) if event else '').stdout
-    cmd(*setup,'install',project,'--scope','src','--scanner',scanner,'--codex','--claude','--no-start')
+    cmd(*setup,'install',project,'--scope','src','--scanner',scanner,'--codex','--claude','--deepseek','--no-start')
     cmd(*setup,'check')
     print('临时安装、Git 基线和敏感信息扫描通过')
     prompt=dict(cwd=str(project),session_id='sample-upstream',turn_id='1',

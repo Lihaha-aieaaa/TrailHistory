@@ -47,6 +47,18 @@ class Updates(unittest.TestCase):
                 with self.assertRaises(ValueError):update.bundled(self.path,self.path)
             run.assert_not_called()
 
+    def test_upgrade_only_newer_explicit_build_of_same_candidate(self):
+        new=self.path/'new'
+        new.mkdir()
+        for current,tag,number,want in [('1.0.0-rc.5','1.0.0-rc.5',2,True),
+                                        ('1.0.0-rc.5','1.0.0-rc.5',1,False),
+                                        ('1.0.0-rc.5','1.0.0-rc.5','3',False),
+                                        ('1.0.0','1.0.0',2,False),('1.0.0','1.0.0-rc.5',3,False)]:
+            (self.path/'manifest.json').write_text(json.dumps(dict(version=current)))
+            (new/'manifest.json').write_text(json.dumps(dict(version=tag,build=number)))
+            self.assertEqual(update.newer_bundle(self.path,new,current),want)
+            if tag==current:self.assertFalse(update.newer_bundle(new,self.path,tag))
+
     def test_new_installer_stops_legacy_watch_without_old_lock_code(self):
         from unittest.mock import Mock
         host=Mock()

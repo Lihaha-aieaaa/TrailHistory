@@ -28,6 +28,25 @@ def main(bundle):
         def cli(*args):return run(exe,'-IB',store/'recorder.py',*args)
         cli('projects','add','second',second,'--scope','demo.py','--codex')
         cli('--project','second','pause')
+        # Record a real detour and a return. Build a separate local Git chain without networking.
+        def commit():
+            run('/usr/bin/git','-C',primary,'add','--','main.js')
+            run('/usr/bin/git','-C',primary,'-c','user.name=Example','-c','user.email=test@localhost',
+                'commit','-qm','Fixture')
+        run('/usr/bin/git','-C',primary,'init','-qb','main')
+        commit()
+        for value in (13,14,13,15):
+            (primary/'main.js').write_text(f'const value = {value};')
+            cli('--project','default','capture')
+            commit()
+        run('/usr/bin/git','-C',primary,'branch','experiment','HEAD~2')
+        result=run(entry,'--check-ui','--timeline','--exercise','--patch')
+        assert 'nodes 5 lanes 2' in result and 'compared true patch true ok true' in result,result
+        result=run(entry,'--check-ui','--timeline','--switch','--exercise','--patch')
+        assert 'Graph git nodes 5' in result and 'compared true patch true ok true' in result,result
+        env['TRAIL_TEST_PROJECT']='second'
+        assert 'nodes 0' in run(entry,'--check-ui','--timeline','--git','--check-empty')
+        env.pop('TRAIL_TEST_PROJECT')
         for lang in ('en','zh-Hant','zh'):
             (store.parent/'trail-history-language').write_text(lang)
             if os.environ.get('TRAIL_PREVIEWS'):
@@ -38,6 +57,8 @@ def main(bundle):
             env['TRAIL_THEME']='dark' if lang=='en' else 'light'
             compact=run(entry,'--check-ui','--compact')
             assert '630 x 378' in compact and 'layout true' in compact,compact
+            graph=run(entry,'--check-ui','--timeline','--compact')
+            assert 'Graph archive nodes 5 lanes 2' in graph and 'ok true' in graph,graph
         env.pop('TRAIL_UI_PREVIEW',None)
         run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'second','--check-panel')
         cli('projects','archive','second')

@@ -119,6 +119,58 @@ class Originals(unittest.TestCase):
             self.assertEqual(self.run_cli(row,'--verify')['status'],'file_only')
             ref['identity']=[0,0]
             self.assertNotIn('path',self.run_cli(row,'--verify','--show-path'))
+    def test_deepseek_v4_checks_only_the_selected_file_without_reading_it(self):
+        cwd=r.ROOT/'pair-lab'/'示例 📁'
+        cwd.mkdir()
+        data=dict(cwd=str(cwd),session_id='session-'+self.sid,turn_id=1,hook_event_name='UserPromptSubmit',
+                  prompt='Check the fixture',transcript_path=str(self.home/'untrusted.jsonl'))
+        with patch.object(r.extension('originals'),'roots',side_effect=AssertionError):
+            r.record('deepseek',data)
+        link=r.relationship(r.event('deepseek',data)[1])
+        self.assertEqual(link.get('original'),dict(kind='deepseek',cwd='pair-lab/示例 📁'))
+        self.assertNotIn(str(r.ROOT),json.dumps(link))
+        self.turn=link['round']
+        file=self.home/'.dsh/sessions'/originals.deepseek_project_key(str(cwd))/link['session']/'session.v4.jsonl.zstd'
+        self.store(file,dict(text='private reply'))
+        with patch.object(r.host,'regular_file',side_effect=AssertionError):
+            self.assertEqual(self.run_cli(link)['status'],'indexed')
+            with patch.dict(r.CFG,deepseek=False):
+                self.assertEqual(self.run_cli(link,'--verify','--show-path')['status'],'disabled')
+        with patch.object(Path,'iterdir',side_effect=AssertionError),\
+             patch.object(r.host,'open_source',wraps=r.host.open_source) as opened:
+            self.assertEqual(self.run_cli(link,'--verify')['status'],'file_only')
+            self.assertEqual(self.run_cli(link,'--verify','--show-path')['path'],str(file))
+            self.assertTrue(all(call.args[0]==r.BASE/'settings.json' for call in opened.call_args_list))
+        file.write_bytes(b'')
+        self.assertNotIn('path',self.run_cli(link,'--verify','--show-path'))
+        file.unlink()
+        self.assertEqual(self.run_cli(link,'--verify')['status'],'missing')
+    def test_deepseek_v4_project_key_matches_harness_utf16_escaping(self):
+        self.assertEqual(originals.deepseek_project_key('C:\\work\\A ~名😀'), '--C-work-A~0020~007E~540D~D83D~DE00--')
+        self.assertEqual(originals.deepseek_project_key('/'+'a'*254),'--'+'a'*251+'--')
+    def test_deepseek_v4_rejects_untrusted_pointers_and_linked_files(self):
+        row=dict(agent='deepseek',session=self.sid,round=self.turn)
+        self.assertEqual(self.run_cli(row,'--verify')['status'],'unknown')
+        data=dict(cwd=str(r.ROOT),session_id=self.sid)
+        for cwd in (str(self.home),str(r.ROOT/'..'/'game'),'relative'):
+            self.assertEqual(originals.reference(r,'deepseek',dict(data,cwd=cwd)),{})
+        ref=originals.reference(r,'deepseek',data)
+        self.assertEqual(ref,dict(original=dict(kind='deepseek',cwd='.')))
+        file=self.home/'.dsh/sessions'/originals.deepseek_project_key(str(r.ROOT))/self.sid/'session.v4.jsonl.zstd'
+        self.store(file,dict(text='private reply'))
+        for bad in ('../game',str(r.ROOT),'pair-lab/../','pair-lab\\.','excluded','',None):
+            forged=dict(row,original=dict(kind='deepseek',cwd=bad))
+            self.assertNotIn('path',self.run_cli(forged,'--verify','--show-path'))
+        for attack in (dict(kind='deepseek',cwd='.',relative=str(file)),dict(kind='kimi-cli',cwd='.')):
+            self.assertNotIn('path',self.run_cli(dict(row,original=attack),'--verify','--show-path'))
+        other=self.home/'other'
+        file.rename(other)
+        os.link(other,file)
+        self.assertNotIn('path',self.run_cli(row|ref,'--verify','--show-path'))
+        if os.name!='nt':
+            file.unlink()
+            file.symlink_to(other)
+            self.assertNotIn('path',self.run_cli(row|ref,'--verify','--show-path'))
     def test_indexed_sqlite_lookup_for_zcode_and_deepseek(self):
         (r.HOME/'sources.enabled').touch()
         for agent,rel,table,sid,cwd in [('zcode','.zcode/cli/db/db.sqlite','session','id','directory'),
@@ -135,13 +187,21 @@ class Originals(unittest.TestCase):
                 db.commit()
                 names=set(path.parent.iterdir())
                 self.assertEqual(self.run_cli(row,'--verify')['status'],'matched')
+                if agent=='deepseek':
+                    row['original']=dict(kind='deepseek',cwd='.')
+                    stale=path.parent.parent/originals.deepseek_project_key(str(r.ROOT))/self.sid/'session.v4.jsonl.zstd'
+                    self.store(stale,dict(text='old generation'))
+                    self.assertEqual(self.run_cli(row,'--verify','--show-path')['path'],str(path))
                 self.assertEqual(names,set(path.parent.iterdir()))
                 db.execute(f'UPDATE {table} SET {cwd}=?',(str(r.ROOT.parent),));db.commit()
                 self.assertNotIn('path',self.run_cli(row,'--verify','--show-path'))
             if agent=='deepseek':
                 self.store(marker,dict(id=self.sid,database=str(self.home/'another.sqlite')))
                 with patch.object(sqlite3,'connect',side_effect=AssertionError):
-                    self.assertNotEqual(self.run_cli(row,'--verify')['status'],'matched')
+                    self.assertEqual(self.run_cli(row,'--verify','--show-path')['status'],'mismatch')
+                self.store(marker,dict(id=self.sid,database=str(path)))
+                path.unlink()
+                self.assertEqual(self.run_cli(row,'--verify','--show-path')['status'],'missing')
 
     def test_no_duplicate_read_when_tool_already_supplies_exit(self):
         data=dict(session_id=self.sid,turn_id='abc',tool_use_id='run',transcript_path=str(self.codex),

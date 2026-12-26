@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 VERSION='1.0.0-rc.5'
-RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py')
+RUNTIME=('recorder.py','adapters.py','client_check.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -499,8 +499,10 @@ def record(kind,data,metadata_only=False):
                     closed['reply_observed']=True
                     write(HOME/'graph.json',dict(revision=time.time_ns()))
                 write(HOME/'links'/(e[1]+'.json'),closed)
-        if not (metadata_only and e[2]=='edit'):
-            write(HOME/(kind+'.seen'),dict(time=int(time.time()),action=e[2]))
+        # Readers record their own source timestamp and Kimi surface once in Reader.emit.
+        if not metadata_only:
+            now=time.time()
+            write(HOME/(kind+'.seen'),dict(time=now,occurred=now,action=e[2],mode=(link or {}).get('mode')))
         if metadata_only:
             if e[2]=='test':snapshot(*e,label=link_label(link),metadata_only=True)
             # The polling adapter tracks its own heartbeat, even for batched edits.
@@ -531,10 +533,12 @@ def main():
 
 def command(argv):
     if argv[:1] in (['adapters'],['ingest']):return extension('protocol').main(context(),argv)
+    if argv[:1]==['clients']:return extension('adapters').clients(context(),argv[1:])
+    if argv[:1]==['timeline']:return extension('version_view').main(context(),argv[1:])
     if argv[:1]==['analyze']:return extension('versions').main(context(),argv[1:])
     if argv[:1] in (['share'],['storage'],['cleanup'],['actions'],['tasks'],['quality'],['originals'],['associations']):return extension(argv[0]).main(context(),argv[1:])
     parser=argparse.ArgumentParser(description='项目源码历史')
-    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage','analyze','cleanup','actions','tasks','quality','originals','adapters','ingest','associations'])
+    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage','analyze','cleanup','actions','tasks','quality','originals','adapters','ingest','associations','timeline'])
     parser.add_argument('sha',nargs='?')
     parser.add_argument('--out')
     parser.add_argument('--standalone',action='store_true',help='include all tracked baseline sources for offline verification')
@@ -560,7 +564,6 @@ def command(argv):
                 write(HOME/'resumed.json',{'since':int(time.time()*1000)})
                 (HOME/'paused').unlink(missing_ok=True)
         print(args.action+'d')
-    elif args.action=='clients':extension('adapters').status(context())
     elif args.action=='status':
         last=read(HOME/'last.json',{})
         print('TrailHistory',VERSION,'build',build_id())

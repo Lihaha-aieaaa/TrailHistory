@@ -7,6 +7,7 @@ let shared = home.appendingPathComponent(".local/share", isDirectory: true)
 let resources = Bundle.main.resourceURL!.appendingPathComponent("TrailHistory", isDirectory: true)
 let python = resources.appendingPathComponent("python/bin/python3.13")
 let appVersion = Bundle.main.infoDictionary?["TrailHistoryVersion"] as? String ?? ""
+let appBuild = Bundle.main.infoDictionary?["TrailHistoryBuild"] as? Int ?? 1
 let checking = CommandLine.arguments.dropFirst().first == "--check-ui"
 let accent = NSColor(srgbRed:0.16,green:0.32,blue:0.66,alpha:1)
 let ink = NSColor(name:nil) { style in
@@ -78,6 +79,7 @@ struct Project: Decodable {
     let files: Int
     let sync: Bool
     let hooks: [String]
+    let optionalClients: [String]?
     let clientEvents: [String: Double]?
     let lastChange: Double?
     let associated: Bool?
@@ -173,6 +175,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     var window: NSWindow!
     var status: NSStatusItem!
     var projects = [Project]()
+    var timelines = [String:HistoryWindow]()
     var panel: Process?
     var busy = false
     var issue = false
@@ -262,7 +265,13 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     }
     @objc func manage() { openManager("default") }
     @objc func quit() { NSApp.terminate(nil) }
-    @objc func reload() { refresh() }
+    @objc func reload() {
+        if let timeline = timelines.values.first(where:{ $0.window.isKeyWindow }) { timeline.reload() }
+        else { refresh() }
+    }
+    @objc func findInGraph() {
+        timelines.values.first(where:{ $0.window.isKeyWindow })?.focusSearch()
+    }
     @objc func openFromMenu(_ item: NSMenuItem) {
         if let project = item.representedObject as? Project { openTimeline(project) }
     }
@@ -291,6 +300,14 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         app.addItem(withTitle:t("隐藏 TrailHistory","Hide TrailHistory","隱藏 TrailHistory"),
                     action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
         app.addItem(item(quitTitle,#selector(quit),key:"q"))
+        let edit = NSMenu(title:t("编辑","Edit","編輯"))
+        main.addItem(withTitle:edit.title,action:nil,keyEquivalent:"").submenu = edit
+        edit.addItem(withTitle:t("剪切","Cut","剪下"),action:#selector(NSText.cut(_:)),keyEquivalent:"x")
+        edit.addItem(withTitle:t("复制","Copy","拷貝"),action:#selector(NSText.copy(_:)),keyEquivalent:"c")
+        edit.addItem(withTitle:t("粘贴","Paste","貼上"),action:#selector(NSText.paste(_:)),keyEquivalent:"v")
+        edit.addItem(withTitle:t("全选","Select All","全選"),action:#selector(NSText.selectAll(_:)),keyEquivalent:"a")
+        edit.addItem(.separator())
+        edit.addItem(item(t("查找版本","Find version","尋找版本"),#selector(findInGraph),key:"f"))
         let windows = NSMenu(title:t("窗口","Window","視窗"))
         main.addItem(withTitle:windows.title,action:nil,keyEquivalent:"").submenu = windows
         windows.addItem(withTitle:t("关闭窗口","Close Window","關閉視窗"),
@@ -349,6 +366,24 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         catch { alert(t("无法启动管理窗口。","Unable to start manager.","無法啟動管理視窗。")) }
     }
     func openTimeline(_ project: Project) {
+        guard store != nil,project.valid else { return }
+        let key = project.name
+        if let existing = timelines[key] {
+            if existing.projectRoot == project.root && existing.language == language {
+                existing.show()
+                return
+            }
+            existing.window.close()
+        }
+        let graph = HistoryWindow(project:project,language:language,request:{ [weak self] args,done in
+            self?.invoke(["--project",key,"timeline","--lang",self?.language ?? "zh"]+args,done)
+        },report:{ [weak self] in self?.openReport(project) },closed:{ [weak self] in
+            self?.timelines[key] = nil
+        })
+        timelines[key] = graph
+        graph.show()
+    }
+    func openReport(_ project: Project) {
         guard let store, project.valid else { return }
         let folder = project.name == "default" ? store : store.appendingPathComponent("projects/"+project.name)
         let page = folder.appendingPathComponent("latest.html")
@@ -469,15 +504,23 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         actions.addArrangedSubview(spacer())
         actions.addArrangedSubview(Click(t("项目设置…","Settings…","專案設定…"),symbol:"slider.horizontal.3") { [weak self] in self?.openManager(project.name) })
         var lines: [NSView] = [headline,summary]
-        if !project.hooks.isEmpty, let events = project.clientEvents {
+        let enabled = project.hooks + (project.optionalClients ?? [])
+        if !enabled.isEmpty {
+            let names = ["codex":"Codex","claude":"Claude Code","gemini":"Gemini CLI",
+                         "antigravity":"Antigravity","kimi":"Kimi Code","zcode":"ZCode","deepseek":"DeepSeek"]
+            let events = project.clientEvents ?? [:]
             let formatter = DateFormatter()
             formatter.dateFormat = "MM-dd HH:mm"
-            let status = project.hooks.map { name in
-                let stamp = events[name].map { formatter.string(from:Date(timeIntervalSince1970:$0)) }
-                return name.capitalized + "  " + (stamp ?? t("尚无事件","No events yet","尚無事件"))
-            }.joined(separator:"    ·    ")
-            let line = label(t("最近事件","Last event","最近事件")+"    "+status,12,.regular,secondary)
-            line.toolTip = status+"\n"+t("请直接打开项目目录并核对钩子授权。","Open the project folder directly and check hook permissions.","請直接開啟專案目錄並核對鉤子授權。")
+            let legend = enabled.map { name in
+                let time = name=="kimi" ? [events["kimi-app"],events["kimi-cli"]].compactMap{$0}.max() : events[name]
+                let timeText = time.map { formatter.string(from:Date(timeIntervalSince1970:$0)) }
+                return (names[name] ?? name)+"  "+(timeText ?? t("尚无事件","No events yet","尚無事件"))
+            }
+            let status = enabled.count<3 ? legend.joined(separator:"    ·    ") :
+                         enabled.map { names[$0] ?? $0 }.joined(separator:"   ·   ")
+            let prefix = enabled.count<3 ? t("最近事件","Last event","最近事件") : t("允许记录","Enabled","允許記錄")
+            let line = label(prefix+"    "+status,12,.regular,secondary)
+            line.toolTip = legend.joined(separator:"\n")+"\n"+t("项目设置中可核对接入状态。","Check client details in Settings.","請在專案設定中核對用戶端狀態。")
             lines.append(line)
         }
         let box = stack(lines+[actions],vertical:true,spacing:7)
@@ -517,7 +560,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             Click(manageTitle,symbol:"gearshape") { [weak self] in self?.manage() }])
         header.appearance = NSAppearance(named:.darkAqua)
         let footer = stack([label(t("关闭窗口后，仍可从菜单栏打开。","Close the window and reopen it from the menu bar.","關閉視窗後，仍可從選單列打開。"),12,.regular,secondary),
-                            spacer(),label("v"+appVersion,12,.regular,secondary)])
+                            spacer(),label("v"+appVersion+"  ·  build "+String(appBuild),12,.regular,secondary)])
         let y = scroll?.contentView.bounds.origin.y ?? 0
         let list = NSScrollView()
         scroll = list
@@ -575,6 +618,12 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
                 && actions.allSatisfy({ $0.submenu?.items.count == 2 })
             print("Native window",Int(content.bounds.width),"x",Int(content.bounds.height),
                   "projects", projects.count, "submenus", actions.count, "layout",sizesOK, "ok", enabled)
+            if enabled && CommandLine.arguments.contains("--timeline") {
+                let name = ProcessInfo.processInfo.environment["TRAIL_TEST_PROJECT"] ?? "default"
+                guard let project = projects.first(where:{ $0.name==name }) else { exit(1) }
+                openTimeline(project)
+                return
+            }
             if let filename = ProcessInfo.processInfo.environment["TRAIL_UI_PREVIEW"],
                let rep = content.bitmapImageRepForCachingDisplay(in:content.bounds) {
                 content.cacheDisplay(in:content.bounds,to:rep)
@@ -587,8 +636,12 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
 final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
-let app = NSApplication.shared
-let manager = Trail()
-app.setActivationPolicy(checking ? .accessory : .regular)
-app.delegate = manager
-app.run()
+@main enum TrailDesktop {
+    static func main() {
+        let app = NSApplication.shared
+        let manager = Trail()
+        app.setActivationPolicy(checking ? .accessory : .regular)
+        app.delegate = manager
+        withExtendedLifetime(manager) { app.run() }
+    }
+}
