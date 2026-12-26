@@ -1,5 +1,5 @@
 """Build only allowlisted public code and verified portable dependencies."""
-import argparse,hashlib,json,shutil,tarfile,tempfile,urllib.request,zipfile
+import argparse,copy,hashlib,json,posixpath,shutil,tarfile,tempfile,urllib.request,zipfile
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent
@@ -34,9 +34,9 @@ def package(platform,cache,out):
         folder=Path(tmp)/'TrailHistory'
         folder.mkdir()
         for f in FILES+['selftest.py','README.md','launcher.py']:shutil.copyfile(ROOT/f,folder/f)
-        with tarfile.open(py) as archive:archive.extractall(folder,filter='data')
         # Ship the scanner binary and its license only, never credential examples from docs.
         if platform=='windows':
+            with tarfile.open(py) as archive:archive.extractall(folder,filter='data')
             with zipfile.ZipFile(leak) as z:z.extractall(folder/'scanner',members=['LICENSE','gitleaks.exe'])
             (folder/'TrailHistory.cmd').write_bytes(b'@echo off\r\ncd /d "%~dp0"\r\n"python\\python.exe" -IB launcher.py\r\nif errorlevel 1 pause\r\n')
             shutil.make_archive(str(out/('TrailHistory-'+name)),'zip',tmp,'TrailHistory')
@@ -53,6 +53,20 @@ def package(platform,cache,out):
                 return info
             with tarfile.open(out/('TrailHistory-'+name+'.tar.gz'),'w:gz') as archive:
                 archive.add(folder,arcname='TrailHistory',filter=metadata)
+                # Keep Linux terminfo names distinct even on case-insensitive hosts.
+                # Stream the pinned runtime into the target tarball without staging files.
+                with tarfile.open(py) as source:
+                    for original in source:
+                        item=copy.copy(original)
+                        if (not (item.isfile() or item.issym()) or not item.name.startswith('python/')
+                                or posixpath.normpath(item.name)!=item.name):
+                            raise ValueError('Unexpected Python package entry')
+                        if item.issym():
+                            target=posixpath.normpath(posixpath.join(posixpath.dirname(item.name),item.linkname))
+                            if not target.startswith('python/'):raise ValueError('Unexpected Python symlink')
+                        item.name='TrailHistory/'+item.name
+                        item.mode&=0o777 if item.issym() else 0o755
+                        archive.addfile(metadata(item),source.extractfile(original) if item.isfile() else None)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()

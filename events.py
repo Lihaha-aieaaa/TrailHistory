@@ -12,7 +12,7 @@ def test_result(value,depth=0):
         for key in ('exit_code','exitCode'):
             if key in value:
                 code=str(value[key])
-                return [code if re.fullmatch(r'-?\d{1,4}',code) else '?'],str(value.get('output',''))
+                return [code if re.fullmatch(r'-?[0-9]{1,4}',code) else '?'],str(value.get('output',''))
         for key in ('content','text'):
             if key in value:return test_result(value[key],depth+1)
         return [],str(value.get('output',''))
@@ -48,19 +48,60 @@ def command_status(data,sessions):
     return None
 
 
+# Keep only recognized executables and project-relative test references.
+# This small grammar never executes hook input or expands shell arguments.
+TOKENS=re.compile(r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s'";&|]+)|[;&|\n]+""")
+TEST_PATH=re.compile(r'(?:[A-Za-z0-9_-]+/){0,3}(?:test|tests)/[a-zA-Z0-9_.*-]{1,65}\.(?:cjs|mjs|js|ts|gd|py)')
+LABELS=('node --test','node --check','package test','build','pytest','unittest','test_suite.py',
+        'Godot test','cargo test','go test','dotnet test')
+EXIT=re.compile(r'(?:^|\s)exit=(-?[0-9]{1,4}|\?)(?=\s|$)')
+
+def command_name(words):
+    name=re.split(r'[/\\]',words[0])[-1].lower().removesuffix('.exe').removesuffix('.cmd')
+    args=words[1:]
+    first=args[0] if args else ''
+    if name=='node' and first in ('--test','--check'):return 'node '+first
+    if name in ('npm','pnpm','yarn'):
+        sub=args[1] if first=='run' and len(args)>1 else first
+        return {'test':'package test','build':'build'}.get(sub)
+    if name in ('cargo','go','dotnet') and first=='test':return name+' test'
+    if name in ('pytest','py.test'):return 'pytest'
+    if re.fullmatch(r'(?:python[0-9.]*|py)',name):
+        while args and re.fullmatch(r'-(?:[IBuE]+|[23](?:\.\d+)?)',args[0]):args=args[1:]
+        if args[:2] in (['-m','pytest'],['-m','unittest']):return args[1]
+        if args and args[0].replace('\\','/').removeprefix('./')=='test_suite.py':return 'test_suite.py'
+    if name in ('godot','godot4','$godot_bin','$'+'{godot_bin}'):
+        for i,v in enumerate(args[:-1]):
+            if v in ('-s','--script') and re.search(r'(?:^|[/\\])tests?[/\\]',args[i+1]):return 'Godot test'
+
 def classify(cmd,valid):
-    checks=[]
-    if isinstance(cmd,str) and not re.match(r'^\s*(?:\S*/)?(?:dsh|kimi|codex|zcode|claude|gemini|agy)\s',cmd):
-        for pattern,label in [(r'\bnode\s+--test\b','node --test'),(r'\b(?:npm|pnpm|yarn) (?:run )?test\b','package test'),
-                (r'\bpytest\b','pytest'),
-                (r'(?:^|[;&|\n])\s*(?:\S*/)?python[0-9.]*\s+(?:-[IB]+\s+)*(?:\./)?test_suite\.py(?:\s|$)','test_suite.py'),
-                (r'\b(?:[Gg]odot|GODOT_BIN)\b[^\n]*?\s-s\s+[^\s]*test/','Godot test'),
-                (r'\bnode --check\b','node --check'),(r'\b(?:npm|pnpm) run build\b','build')]:
-            if re.search(pattern,cmd):
-                checks.append(label)
-        for f in re.findall(r'(?<![\w./-])((?:[A-Za-z0-9_-]+/){0,3}(?:test|tests)/[a-zA-Z0-9_.*-]{1,65}\.(?:cjs|mjs|js|ts|gd|py))\b',cmd):
-            if checks and valid(f) and f not in checks: checks.append(f)
-    return checks[:7]
+    if not isinstance(cmd,str) or len(cmd)>16384:return []
+    cmd=cmd.strip()
+    if cmd.startswith('& '):cmd=cmd[1:].lstrip()  # PowerShell call operator
+    checks=[];words=[];compound=False
+    for token in TOKENS.findall(cmd)+['']:
+        if token and token[0] not in ';&|\n':
+            words.append(token[1:-1] if token[0] in ('"',"'") else token)
+            continue
+        if token:compound=True
+        if not words:continue
+        label=command_name(words)
+        if label:
+            if label not in checks:checks.append(label)
+            for raw in words[1:]:
+                f=raw.replace('\\','/')
+                if len(checks)<7 and TEST_PATH.fullmatch(f) and f not in checks and valid(f):checks.append(f)
+        words=[]
+    return checks[:7]+(['scope=compound'] if checks and compound else [])
+
+def safe_result(detail,allowed):
+    """Reconstruct a bounded summary, including for older commits with free text."""
+    names=[s for s in LABELS if re.search(r'(?:^|\s)'+re.escape(s)+r'(?=\s|$)',detail)]
+    paths=[s for s in detail.split() if TEST_PATH.fullmatch(s) and allowed(s)]
+    codes=EXIT.findall(detail)
+    code=codes[0] if len(codes)==1 else '?'
+    fields=re.findall(r'(?:^|\s)((?:tests|pass|fail|skipped)=[0-9]{1,6}|tool_error=[01]|scope=compound)(?=\s|$)',detail)
+    return ' '.join((names+paths)[:7]+['exit='+code]+fields[:7])
 
 def describe(kind,data,valid,sessions):
     name=str(data.get('tool_name','')).lower()
@@ -83,10 +124,11 @@ def describe(kind,data,valid,sessions):
             code=command_status(data,sessions)
             if code is not None:codes=[code]
         summary=re.findall(r'(?:ℹ|#) (tests|pass|fail|skipped) (\d{1,6})\b',raw)
-        details=' '.join(checks[:7])+' exit='+ (codes[0] if len(codes)==1 else '?')
+        details=' '.join([v for v in checks if v!='scope=compound'][:7])+' exit='+ (codes[0] if len(codes)==1 else '?')
         if isinstance(result,dict) and codes in ([],['?']):
             error=result.get('tool_error')
             if error is True or (kind in ('kimi','claude') and error is False):
                 details+=' tool_error='+str(int(error))
         details+=''.join(' '+k+'='+v for k,v in summary[-4:])
+        if 'scope=compound' in checks:details+=' scope=compound'
     return action,details

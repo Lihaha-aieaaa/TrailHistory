@@ -1,8 +1,8 @@
-# TrailHistory v0.7.0-beta.5 · 开发版
+# TrailHistory v0.7.0-beta.6 · 开发版
 
 **TrailHistory 按项目记录源码变化，把相关的 AI 编程会话编号、工具调用和测试结果放在同一条离线时间线上。** 默认只在本机留档。
 
-## beta.5 升级与范围检查
+## 升级与范围检查
 
 - **已有安装**　完整解压对应系统的新桌面包，打开表格中的启动文件，点击「从当前安装包升级」，核对前后版本再确认。取消会保留旧版本。升级后请使用新包的启动文件，原项目、历史、扫描规则、钩子及各项目暂停状态保留。程序更新不会下载新的 Python、Git 或扫描器。开发分支不会自动推送到已安装的客户端。
 - **检查一个项目**　在上方选择项目，点「范围与活动…」查看目录、单文件、可选会话读取、同步状态及最近一次后台计数。暂停、继续、时间线、导出和清空按所选项目操作。下方「所有项目」的启停、升级和卸载作用于整个安装。归档项目只能查看和导出。
@@ -10,13 +10,20 @@
 - **固定范围**　单独选择的文件即使变成同名目录也不会扩展采集。老安装首次迁移时核对最早保留的 Git 树和最近清单，类型冲突或无法确定就中止，保留原安装。压缩或重置之前已经丢失的基线无法推断。遇到冲突应先暂停记录、核对原选项与备份，避免继续用旧版采集异常目录。
 - **会话边界**　钩子只接受项目根目录或所选目录中的工作目录，并检查明确提供的编辑目标。可选读取器按项目筛选会话，Kimi 索引中跨范围的同一会话将跳过。根目录下启动的对话仍可能包含其他主题，程序无法从任意 shell 命令、提示词或原始会话推断全部文件归属。只需源码时不要启用会话接入。完整会话在分享前仍需逐行审阅。
 
+## 版本证据与协作
+
+- 时间线按客户端、源码树、工具类型和文件名筛选。点击轮次和测试摘要可跳到原步骤。父子关系区分原生、调用凭证和明确接力。仅靠时间、同名文件或相似命令得到的线索显示为候选，缺少父轮或证据时保持未确认。并列的客户端活动不能用来认定作者。
+- `checks.csv` 和 `versions.json` 分开列出本地命令摘要、退出码、证据类型和 GitHub Actions 运行结果。命令只显示允许的工具名、选项和范围内的已识别路径，省略任意参数、环境变量与输出。复合命令的整体退出码不能证明某个测试通过。检测到同时写入、延迟上报或无法启动时单列，不能据此断言最终版本通过。
+- **可选的联网核对**　先在 GitHub CLI 中登录，再运行 `trail-history --project default actions --refresh OWNER/REPO`，指定开发项目仓库。每次只请求最近 100 条运行摘要，不下载日志，不发送本地树 ID、源码、提示词或会话。仅匹配同仓库已完成的 push、workflow_dispatch 和 schedule 运行，要求完整 Git tree ID 一致。选中的源码只是仓库子集时通常不会匹配。工作流成功也不能说明某项测试一定执行过。
+- `trail-history --project default actions` 只查看本机缓存，最多保留 500 次运行尝试。换仓库前执行 `actions --forget`。已导出的文件不受影响。报告只含代号和结论，同一源码树出现在多段时共用一份 CI 证据。启动、后台监听和分析不会自动查询 Actions。
+
 ## 本地版本分析
 
-新版启动器可以切换中文和 English，覆盖选项目和主要管理按钮。连接、报告和部分对话框仍使用中文。会预选符合源码规则的顶层文件与常用源码目录，预览只列一级条目和已选数量，不遍历未选目录。下载表仍指向已发布的 beta.3。
+新版启动器可以切换中文和 English，覆盖选项目和主要管理按钮。连接、报告和部分对话框仍使用中文。会预选符合源码规则的顶层文件与常用源码目录，预览只列一级条目和已选数量，不遍历未选目录。下载表仍指向已发布的 beta.5。
 
 - 打开时间线，选择源码版本段，或勾选「只看源码改动」隐藏测试和对话事件。每个连续相同的 Git tree 算一段，回滚到同一份代码会新开一段。跨客户端活动可以用来对照工作，不能证明由谁编写、实际模型、父子关系或测试全程使用了这版源码。
 - 项目外的父目录收到明确指向项目文件的编辑钩子时，只触发该项目的源码检查，不导入外层对话。没有钩子时依靠文件监听。仅靠文件系统无法还原原始 trace。补录的会话不列入 CommonTraces 清洗候选。
-- 命令行运行 `trail-history analyze` 看统计，加 `--json` 可供脚本读取。导出报告含 `versions.json`、JSON Schema 2020-12 格式的 `versions.schema.json` 与 `versions.csv`。这是本项目定义的 trailhistory.versions/1 格式。first 和 last 是对应 timeline.json 中的步骤编号，从 1 开始，含首尾。commit 为段首留档提交，tree 是受监控的源码树。concurrent_change 表示测试与源码变化同时被采集。changes_without_result 统计缺少独立明确退出结果的改动段。被标为其他任务的步骤不计入测试和客户端汇总。
+- 命令行运行 `trail-history analyze` 看统计，加 `--json` 可供脚本读取。导出报告含 `versions.json`、JSON Schema 2020-12 格式的 `versions.schema.json` 与 `versions.csv`。这是本项目定义的 trailhistory.versions/2 格式。first 和 last 是对应 timeline.json 中的步骤编号，从 1 开始，含首尾。commit 为段首留档提交，tree 是受监控的源码树。concurrent_change 表示测试与源码变化同时被采集。changes_without_result 统计缺少独立明确退出结果的改动段。被标为其他任务的步骤不计入测试和客户端汇总。
 - 在可信的独立报告目录内运行 `python3 -I replay.py --step 7 --out restored-7`，先核对全链再将第 7 步源码写入新目录。0 为基线，省略 --step 得到最终版。不会执行项目代码。
 
 ## 清空与撤销
@@ -27,13 +34,13 @@
 
 ## 下载和安装
 
-[下载测试版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.7.0-beta.3) · [macOS v0.6.1 正式版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.6.1) · [许可](LICENSE)
+[下载测试版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.7.0-beta.5) · [macOS v0.6.1 正式版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.6.1) · [许可](LICENSE)
 
 | 系统 | 下载后完整解压 | 打开 |
 | --- | --- | --- |
-| Windows x64 | [Windows ZIP](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.3/TrailHistory-Windows-x64.zip) | 双击 `TrailHistory.cmd` |
-| Ubuntu 等 Linux x64 桌面 | [Linux 压缩包](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.3/TrailHistory-Linux-x64.tar.gz) | 运行 `TrailHistory.sh` 或在解压目录执行 `bash TrailHistory.sh` |
-| Apple Silicon Mac | [macOS 压缩包](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.3/TrailHistory-macOS-arm64.tar.gz) | 双击 `TrailHistory.command` |
+| Windows x64 | [Windows ZIP](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.5/TrailHistory-Windows-x64.zip) | 双击 `TrailHistory.cmd` |
+| Ubuntu 等 Linux x64 桌面 | [Linux 压缩包](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.5/TrailHistory-Linux-x64.tar.gz) | 运行 `TrailHistory.sh` 或在解压目录执行 `bash TrailHistory.sh` |
+| Apple Silicon Mac | [macOS 压缩包](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.5/TrailHistory-macOS-arm64.tar.gz) | 双击 `TrailHistory.command` |
 
 1. 选择具体项目，核对自动勾选的源码范围。建议先选一个没有私人数据的小项目。
 2. 点击**安装并打开时间线**。保存一次源码修改，约 15 秒后刷新页面。下次打开同一个启动文件即可管理留档，建议保留解压目录。
@@ -115,13 +122,16 @@ tool="$HOME/.local/bin/trail-history"
 
 | 版本 | 主要变化 |
 | --- | --- |
-| **v0.7.0-beta.3** | Windows 私有同步、图形化登录和建库、无图草稿复核、Gemini CLI 与 Antigravity 项目钩子。 |
+| **v0.7.0-beta.6** | 测试证据、按源码树核对 Actions、离线协作图与三端包逐文件核对。 |
+| v0.7.0-beta.5 | 离线升级、扫描计数、固定单文件范围、暂停与清空恢复。 |
+| v0.7.0-beta.4 | 源码版本段分析、独立重放至指定步骤、本地记录管理。 |
+| v0.7.0-beta.3 | Windows 私有同步、图形化登录和建库、无图草稿复核、Gemini CLI 与 Antigravity 项目钩子。 |
 | v0.7.0-beta.2 | 新增图形化安装、登录启动、更新检查和跨系统导出还原。 |
 | v0.7.0-beta.1 | Windows 和 Linux 支持本地留档、后台启停、多项目、导出及重放。 |
 | v0.6.1 | 时间线和新导出的报告显示生成版本，补充使用示例和升级说明。可从 v0.6.0 直接升级。 |
 | v0.6.0 | 新增 Claude Code 项目级钩子、原生子代理识别，以及 Codex 和 DeepSeek Harness 调用 Claude Code 的关联。 |
 
-本分支已在 Windows 和 Ubuntu 的 GitHub 托管运行器上验证本地功能。Windows 和 Ubuntu 上的 Codex CLI 0.167.0、Claude Code 2.1.358、Gemini CLI 0.74.1 使用真实客户端和本机固定模型回复。Intel Mac 未验证。
+此前的 beta.5 已在 Windows 和 Ubuntu 的 GitHub 托管运行器上验证本地功能。Windows 和 Ubuntu 上的 Codex CLI 0.167.0、Claude Code 2.1.358、Gemini CLI 0.74.1 使用真实客户端和本机固定模型回复。Intel Mac 未验证。
 
 安装后运行 `~/.local/bin/trail-history status` 查看当前版本和构建编号。反馈问题时请附上工具版本、操作系统版本、所用客户端版本和最小复现步骤，避免粘贴私人路径、提示词或完整日志。
 
@@ -296,12 +306,12 @@ Claude Code、Codex、DeepSeek、Kimi 和 ZCode 共用 adapters.py 的事件入�
 
 ## 安装与升级
 
-在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0、0.6.1、0.7.0-beta.1、0.7.0-beta.2、0.7.0-beta.3、0.7.0-beta.4 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
+在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0、0.6.1、0.7.0-beta.1、0.7.0-beta.2、0.7.0-beta.3、0.7.0-beta.4、0.7.0-beta.5 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
 
 本分支为跨平台测试版。manifest.json 为版本与运行文件清单。仅在可信来源取得的包上运行安装器。
 
 ## 开发和许可
 
-从 GitHub 克隆的源码目录可执行 `python3 -IB test_suite.py`。测试在临时目录使用合成事件和本地 Git 远端，需要 macOS、Python 3.10+、命令行 Git 及 Gitleaks。桌面包附带自检，开发测试请用源码。双平台 CI 在 Windows 和 Ubuntu 运行安装、批量修改、登录自启、离线重放、客户端与桌面测试。`tests/upgrades.py` 从 Git 历史提取固定的 beta.3 和 beta.4 程序，在临时用户目录用合成会话测试旧更新器与本地安装包。更新源用本地数据模拟，不需要发布新版本。
+从 GitHub 克隆的源码目录可执行 `python3 -IB test_suite.py`。测试在临时目录使用合成事件和本地 Git 远端，需要 macOS、Python 3.10+、命令行 Git 及 Gitleaks。桌面包附带自检，开发测试请用源码。双平台 CI 在 Windows 和 Ubuntu 运行安装、批量修改、登录自启、离线重放、客户端与桌面测试。`tests/upgrades.py` 从 Git 历史提取固定的 beta.3、beta.4、beta.5 程序，在临时用户目录用合成会话测试旧更新器与本地安装包。更新源用本地数据模拟，不需要发布新版本。
 
 本项目按 [MIT + No Capture License 1.1](LICENSE) 公开源码，标识为 `LicenseRef-MITNC-1.1`。该许可依据行为规定排除范围，不符合 OSI 开源定义。使用、修改及分发前请阅读完整条款和[上游说明](https://github.com/the-shop/mitnc/tree/v1.1)。独立重放包内的 LICENSE-TrailHistory 随 replay.py 提供，项目自身的源码和数据仍需单独确认分享权限。

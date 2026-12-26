@@ -116,10 +116,10 @@ jobs:
         run: python -IB tests/desktop.py packages/trial/TrailHistory
       - if: runner.os == 'Linux'
         run: xvfb-run -a python -IB tests/desktop.py packages/trial/TrailHistory
-      - name: Upgrade beta.3 and beta.4 on Windows
+      - name: Upgrade beta.3 through beta.5 on Windows
         if: runner.os == 'Windows'
         run: python -IB tests/upgrades.py packages/trial/TrailHistory
-      - name: Upgrade beta.3 and beta.4 on Linux
+      - name: Upgrade beta.3 through beta.5 on Linux
         if: runner.os == 'Linux'
         run: xvfb-run -a python -IB tests/upgrades.py packages/trial/TrailHistory
       - name: Retain the tested desktop package

@@ -72,7 +72,12 @@ def run(root):
     report=next((store/'reports').glob('*-source'))
     assert not any(marker in f.read_bytes() for f in report.rglob('*') if f.is_file())
     assert read('settings.json')['repo']==''
-    assert json.loads(cmd(*cli,'analyze','--json'))==json.loads((report/'versions.json').read_bytes())
+    analysis=json.loads(cmd(*cli,'analyze','--json'))
+    assert analysis==json.loads((report/'versions.json').read_bytes())
+    assert analysis['format']=='trailhistory.versions/2' and not analysis['actions']
+    assert not analysis['collaboration']['rounds'] and (report/'checks.csv').is_file()
+    assert json.loads(cmd(*cli,'actions'))=={} and not (store/'actions.json').exists()
+    assert b'Content-Security-Policy' in (report/'index.html').read_bytes()
     assert not (store/'share').exists() and not (store/'sync.json').exists()
     if os.environ.get('GITHUB_ACTIONS')=='true':shutil.copytree(report,SRC/'exchange')
     out=root/'重放 demo'
