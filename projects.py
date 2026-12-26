@@ -161,7 +161,7 @@ class Workers:
         self.next=0
     def tick(self):
         if (self.r.HOME/'uninstalled').exists() or (self.r.HOME/'stop.request').exists():return False
-        if time.monotonic()<self.next or (self.r.HOME/'maintenance').exists() or (self.r.HOME/'uninstalled').exists():return True
+        if time.monotonic()<self.next or (self.r.HOME/'maintenance').exists():return True
         self.next=time.monotonic()+3
         r=self.r
         try:
@@ -177,7 +177,13 @@ class Workers:
         except (OSError,ValueError,KeyError) as exc:r.notice('projects',exc)
         return True
     def close(self):
+        # A cooperative stop is visible to all project workers. Keep watch.lock
+        # until their current writes finish. The controller bounds its own wait.
+        draining=(self.r.HOME/'stop.request').exists()
         for child in self.children.values():
+            if draining:
+                child.wait()
+                continue
             try:child.wait(timeout=4)
             except subprocess.TimeoutExpired:
                 child.terminate()

@@ -328,8 +328,7 @@ def main():
             sys.modules[spec.name]=r
             spec.loader.exec_module(r)
             def change(*args):
-                restart=cfg['manual'] and not cfg.get('autostart') and r.host.running(STORE)
-                if restart:run(STORE/'recorder.py','stop')
+                restart=cfg['manual'] and not cfg.get('autostart') and updater.platform_host().stop_watcher(STORE,for_upgrade=True)
                 try:
                     run(STORE/'setup.py','upgrade',*args)
                 finally:
@@ -376,7 +375,10 @@ def main():
             scheduled=True
             subprocess.Popen([cfg['python'],'-IB',STORE/'update.py','--scheduled'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def error(typ,exc,tb):
-        messagebox.showerror('TrailHistory',tr(str(exc)),parent=window)
+        message=str(exc)
+        if 'Busy: watch.lock' in message:
+            message='后台仍在完成写入。请稍后重试。如果正在升级，请从同一安装包重试。'
+        messagebox.showerror('TrailHistory',tr(message),parent=window)
     window.report_callback_exception=error
     if (STORE/'settings.json').exists():
         manage()

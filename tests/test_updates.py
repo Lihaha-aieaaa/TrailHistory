@@ -7,7 +7,7 @@ class Updates(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.path=Path(tmp.name)
+        self.path=Path(tmp.name).resolve()
         self.version='0.7.0-beta.5'
         self.release=dict(tag_name='v'+self.version,draft=False,prerelease=False,
             assets=[dict(name=update.ASSET,size=42,digest='sha256:'+'a'*64,
@@ -55,7 +55,7 @@ class Updates(unittest.TestCase):
             host.stop_watcher.return_value=active
             with patch.object(update.subprocess,'run') as run:
                 update.install(base,self.path,dict(manual=True,python='python'),host)
-                host.stop_watcher.assert_called_once_with(base)
+                host.stop_watcher.assert_called_once_with(base,for_upgrade=True)
                 calls=[entry.args[0][-1] for entry in run.call_args_list]
                 self.assertEqual(calls,['upgrade','start'] if active else ['upgrade'])
             host.reset_mock()
@@ -68,3 +68,33 @@ class Updates(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'failed upgrade'):
                 update.install(self.path,self.path,dict(manual=True,python='python'),host)
         self.assertEqual([entry.args[0][-1] for entry in run.call_args_list],['upgrade','start'])
+
+    def test_busy_upgrade_retries_restart_only_for_temporary_stop(self):
+        host=update.platform_host()
+        cfg=dict(manual=True,python='python')
+        for explicit in (False,True):
+            with self.subTest(explicit=explicit),patch.object(update.subprocess,'run') as run:
+                with host.locked(self.path/'watch.lock'):
+                    # Real file contention, fake elapsed time. No installer may run yet.
+                    with patch.object(host.time,'monotonic',side_effect=range(0,10000,1000)):
+                        with self.assertRaises(TimeoutError):update.install(self.path,self.path,cfg,host)
+                run.assert_not_called()
+                self.assertTrue((self.path/'stop.request').exists())
+                if explicit:host.stop_watcher(self.path)
+                update.install(self.path,self.path,cfg,host)
+                calls=[call.args[0][-1] for call in run.call_args_list]
+                self.assertEqual(calls,['upgrade'] if explicit else ['upgrade','start'])
+                self.assertFalse((self.path/'stop.request').exists())
+
+    def test_upgrade_respects_prior_stop_and_rejects_link(self):
+        host=update.platform_host()
+        stop=self.path/'stop.request'
+        stop.touch()
+        with patch.object(host,'running',return_value=True):
+            self.assertFalse(host.stop_watcher(self.path,for_upgrade=True))
+        target=self.path/'unrelated'
+        target.write_bytes(b'private')
+        stop.symlink_to(target)
+        with self.assertRaises(ValueError):host.stop_watcher(self.path,for_upgrade=True)
+        self.assertEqual(target.read_bytes(),b'private')
+        self.assertTrue(stop.is_symlink())

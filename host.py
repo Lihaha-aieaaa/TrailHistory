@@ -121,16 +121,27 @@ def running(folder):
         with locked(folder/'watch.lock',timeout=0):return False
     except TimeoutError:return True
 
-def stop_watcher(folder):
-    """Cooperate with old and new watchers using their shared stop file and lock."""
+def stop_watcher(folder,*,for_upgrade=False):
+    """Only a temporary stop may restart recording on an upgrade retry."""
     with locked(folder/'control.lock',timeout=20):
         stop=folder/'stop.request'
         active=running(folder)
+        # Older workers check only for existence. Keep the reason until the
+        # worker drains, even if this controller times out or exits early.
+        intent=b'upgrade\n'
+        try:
+            with open_source(stop) as f:resume=for_upgrade and f.read(len(intent)+1)==intent
+        except FileNotFoundError:
+            resume=for_upgrade and active
         if active:
-            stop.touch()
-            with locked(folder/'watch.lock',timeout=20):pass
+            if not for_upgrade:stop.unlink(missing_ok=True)
+            if not stop.exists():
+                with stop.open('xb') as f:
+                    if resume:f.write(intent)
+            # An in-flight capture, report or private sync can exceed 20s.
+            with locked(folder/'watch.lock',timeout=240):pass
         stop.unlink(missing_ok=True)
-        return active
+        return resume if for_upgrade else active
 
 def background(r,action):
     """Manual installs use a detached watcher for this login, never signal a PID from disk."""
@@ -142,7 +153,10 @@ def background(r,action):
         return
     with locked(r.HOME/'control.lock',timeout=20):
         stop=r.HOME/'stop.request'
-        if running(r.HOME):
+        if stop.exists():
+            # A timed-out stop can still be draining. It is not a live start.
+            with locked(r.HOME/'watch.lock',timeout=20):pass
+        elif running(r.HOME):
             print('Watcher already running')
             return
         stop.unlink(missing_ok=True)
@@ -154,7 +168,7 @@ def background(r,action):
         # Readiness includes the first inventory. On slow disks it may outlast
         # process initialization. Never accept an old heartbeat after PID reuse.
         try:
-            until=time.monotonic()+60
+            until=time.monotonic()+120
             while time.monotonic()<until and proc.poll() is None:
                 beat=r.read(r.HOME/'heartbeat.json',{})
                 if beat.get('pid')==proc.pid and beat.get('time',0)>=since:

@@ -35,7 +35,7 @@ class Watch(unittest.TestCase):
                 proc=Mock(pid=321)
                 proc.poll.return_value=None
                 def beat(path,default):
-                    return dict(pid=321,build='current',time=time.time() if healthy and now[0]>=26 else 0)
+                    return dict(pid=321,build='current',time=time.time() if healthy and now[0]>=72 else 0)
                 def wait(timeout):
                     self.assertTrue((r.HOME/'stop.request').is_file())
                     return 0
@@ -52,6 +52,34 @@ class Watch(unittest.TestCase):
                         proc.wait.assert_called_once()
                 proc.terminate.assert_not_called()
                 self.assertFalse((r.HOME/'stop.request').exists())
+
+    def test_explicit_start_during_drain_does_not_claim_a_live_worker(self):
+        from unittest.mock import patch
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp,patch.object(r,'HOME',Path(tmp).resolve()),patch.dict(r.CFG,manual=True):
+            stop=r.HOME/'stop.request'
+            stop.touch()
+            with r.host.locked(r.HOME/'watch.lock'),patch('subprocess.Popen') as launch,patch.object(
+                    r.host.time,'monotonic',side_effect=range(0,10000,1000)):
+                with self.assertRaises(TimeoutError):r.host.background(r,'start')
+                launch.assert_not_called()
+            self.assertTrue(stop.is_file())
+
+    def test_requested_shutdown_waits_for_active_project_writes(self):
+        from unittest.mock import Mock,patch
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp,patch.object(r,'HOME',Path(tmp).resolve()):
+            (r.HOME/'stop.request').touch()
+            workers=r.extension('projects').Workers(r)
+            worker=Mock()
+            def slow_scan(timeout=None):
+                if timeout is not None and timeout<35:raise subprocess.TimeoutExpired('scan',timeout)
+                return 0
+            worker.wait.side_effect=slow_scan
+            workers.children['second']=worker
+            workers.close()
+            worker.terminate.assert_not_called()
+            worker.wait.assert_called_once()
 
     def test_missing_ready_signal_reaps_only_the_launched_process(self):
         from unittest.mock import patch,Mock

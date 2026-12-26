@@ -55,7 +55,7 @@ def platform_host():
     return host
 
 def install(base,folder,cfg,host):
-    restart=cfg['manual'] and not cfg.get('autostart') and host.stop_watcher(base)
+    restart=cfg['manual'] and not cfg.get('autostart') and host.stop_watcher(base,for_upgrade=True)
     try:subprocess.run([cfg['python'],'-IB',folder/'setup.py','upgrade'],cwd=folder,check=True)
     finally:
         if restart:subprocess.run([cfg['python'],'-IB',base/'recorder.py','start'],cwd=base,check=True)

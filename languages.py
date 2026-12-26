@@ -73,6 +73,7 @@ DESKTOP={
     '客户端、GitHub 与 CommonTraces…':('Clients, GitHub and CommonTraces…', '用戶端、GitHub 與 CommonTraces…'),
     '导出独立报告':('Export standalone report', '匯出獨立報告'),
     '从独立报告还原源码':('Restore source from a standalone report', '從獨立報告還原原始碼'),
+    '后台仍在完成写入。请稍后重试。如果正在升级，请从同一安装包重试。':('Background writes are still in progress. Please try again later. For an upgrade, reopen the same installer.', '背景仍在完成寫入。請稍後再試。如果正在升級，請從同一安裝包重試。'),
     '启动后台留档':('Start recording', '啟動背景記錄'),
     '停止后台留档':('Stop recording', '停止背景記錄'),
     '检查并安装更新':('Check for updates', '檢查並安裝更新'),
