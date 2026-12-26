@@ -5,8 +5,8 @@ import subprocess, sys, tempfile, time
 import importlib.util
 from pathlib import Path
 
-VERSION='0.8.0'
-RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py')
+VERSION='0.9.0'
+RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -174,7 +174,7 @@ def fingerprint(value):
 SESSIONS=Path.home()/'.codex/sessions'
 
 def command_status(data):
-    return extension('events').command_status(data,SESSIONS)
+    return extension('events').command_status(data,open_rollout)
 
 PRIVATE_PROMPT=re.compile(r'(?i)密码|口令|密钥|隐私|学号|身份证|心理课|手机号|私人|邮箱|验证码|住址|银行卡|护照|do not (?:record|log)|不要留档|别记录|不留档|\b(?:token|password|secret|cookie|authorization|ssh-rsa)\b|https?://\S*[?&#]|<[/!]?(?:system|developer|environment_context|app-context|image|attachment|instructions)\b|# AGENTS\.md|\[Image #|data:.*base64|\b\d{12,}\b|[\x00-\x08\x0b-\x1f\x7f]')
 
@@ -190,11 +190,26 @@ def prompt_text(text):
     except (RuntimeError,OSError,subprocess.TimeoutExpired):return ''
     return text
 
-def origin(path):
+@contextlib.contextmanager
+def open_rollout(path,sid=None):
+    path=Path(path)
+    check=extension('originals')
+    if not path.is_relative_to(SESSIONS) or not check.relative_path(path.relative_to(SESSIONS).as_posix()):
+        raise ValueError('Invalid session path')
+    if sid and (not check.ID.fullmatch(sid) or not check.valid('codex',path,sid)):raise ValueError('Session mismatch')
+    identity=check.safe(context(),path)
+    with host.open_source(path) as f:
+        s=os.fstat(f.fileno())
+        if identity!=(s.st_dev,s.st_ino) or s.st_nlink!=1:raise ValueError('Session file changed')
+        yield f
+
+def origin(path,sid=None):
     try:
-        if not path or not Path(path).resolve().is_relative_to(SESSIONS):return 'unknown',''
-        with Path(path).open('rb') as f:
+        if not path:return 'unknown',''
+        with open_rollout(path,sid) as f:
             meta=json.loads(f.readline(2*1024**2))['payload']
+        if not isinstance(meta,dict) or (sid and meta.get('id',sid)!=sid):return 'unknown',''
+        if 'cwd' in meta and not accepts_directory(meta['cwd']):return 'unknown',''
         src=meta.get('source')
         if isinstance(src,dict) and 'subagent' in src:
             return 'subagent',src['subagent']['thread_spawn']['parent_thread_id']
@@ -220,7 +235,7 @@ def round_link(kind,task,data,start):
     if existing and not start:return existing
     adapters=extension('adapters')
     spec=adapters.CLIENTS[kind]
-    mode,parent=adapters.identity(kind,data,origin)
+    mode,parent=adapters.identity(kind,data,lambda path:origin(path,sid))
     native=mode=='subagent'
     raw=data.get('prompt') if isinstance(data.get('prompt'),str) else ''
     handoff=re.match(r'^\[接力[:：]([0-9a-f]{10})\]',raw.strip())
@@ -250,10 +265,7 @@ def round_link(kind,task,data,start):
                                              matched,group,not (raw and not text),upstream,data.get('_native_round'))
         link=dict(agent=kind,session=sid,role=role,round=task,time=int(time.time()),**relation)
         edge=link['edge']
-        if spec.rollout and data.get('transcript_path'):
-            rollout=Path(data['transcript_path']).resolve()
-            if rollout.is_relative_to(SESSIONS) and rollout.name.endswith('-'+sid+'.jsonl'):
-                link['rollout']=str(rollout.relative_to(SESSIONS))
+        link.update(extension('originals').reference(context(),kind,data))
         calls=extension('calls')
         cid=''
         if start and not child and mode not in ('side','rewind'):
@@ -285,7 +297,7 @@ def relationship(task,cache=None):
 
 def tree(key=None):return extension('views').tree(context(),key)
 def collaboration(key=None):return extension('views').collaboration(context(),key)
-def list_traces(group=None):return extension('views').list_traces(context(),group)
+def list_traces(group=None,external=False):return extension('views').list_traces(context(),group,external)
 
 def link_label(link):
     if not link:return ''
@@ -305,7 +317,7 @@ def event(kind,data):
     if sid:
         previous=read(HOME/'links'/(task+'.json'),{})
         if previous.get('agent',kind)!=kind:task=fingerprint(kind+'|'+token)
-    action,details=extension('events').describe(kind,data,valid_test_path,SESSIONS)
+    action,details=extension('events').describe(kind,data,valid_test_path,open_rollout)
     return kind,task,action,details
 
 def valid_test_path(path):
@@ -432,7 +444,12 @@ def record(kind,data,metadata_only=False):
             return
         if link and e[2]=='stop':
             with lock('capture.lock'):
-                write(HOME/'links'/(e[1]+'.json'),dict(relationship(e[1]),closed=True))
+                closed=dict(relationship(e[1]),closed=True)
+                reply=data.get('last_assistant_message')
+                if (data.get('_reply_observed') is True or (kind=='codex' and isinstance(reply,str) and reply.strip())) and not closed.get('reply_observed'):
+                    closed['reply_observed']=True
+                    write(HOME/'graph.json',dict(revision=time.time_ns()))
+                write(HOME/'links'/(e[1]+'.json'),closed)
         if metadata_only:
             if e[2]=='test':snapshot(*e,label=link_label(link),metadata_only=True)
         elif e[2]=='start':snapshot('filesystem','local','change')
@@ -457,14 +474,16 @@ def main():
 
 def command(argv):
     if argv[:1]==['analyze']:return extension('versions').main(context(),argv[1:])
-    if argv[:1] in (['share'],['storage'],['cleanup'],['actions'],['tasks']):return extension(argv[0]).main(context(),argv[1:])
+    if argv[:1] in (['share'],['storage'],['cleanup'],['actions'],['tasks'],['quality'],['originals']):return extension(argv[0]).main(context(),argv[1:])
     parser=argparse.ArgumentParser(description='项目源码历史')
-    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage','analyze','cleanup','actions','tasks'])
+    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage','analyze','cleanup','actions','tasks','quality','originals'])
     parser.add_argument('sha',nargs='?')
     parser.add_argument('--out')
     parser.add_argument('--standalone',action='store_true',help='include all tracked baseline sources for offline verification')
+    parser.add_argument('--commontraces',action='store_true',help='look up Codex numbers for registered sessions only')
     parser.add_argument('--task',help='report only the selected task ID from tasks')
     args=parser.parse_args(argv)
+    if args.commontraces and args.action!='traces':parser.error('--commontraces requires traces')
     if args.task is not None and (args.action!='report' or not args.task):parser.error('--task requires report and a task ID')
     if args.standalone and args.action!='report':parser.error('--standalone requires report')
     if args.action in ('start','stop'):
@@ -494,7 +513,7 @@ def command(argv):
             val=read(HOME/f)
             if val: print(f, time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(val['time'])),{k:v for k,v in val.items() if k!='time'})
     elif args.action=='log':print(git('-c','core.quotepath=false','log','-20','--format=%h %as %s','--stat','main'))
-    elif args.action=='traces':list_traces(args.sha)
+    elif args.action=='traces':list_traces(args.sha,args.commontraces)
     elif args.action=='report':extension('report').build(sys.modules[__name__],args.sha,Path(args.out) if args.out else HOME/'reports',standalone=args.standalone,task_id=args.task)
     elif args.action=='tree':print(tree(args.sha))
     elif args.action=='collab':print(collaboration(args.sha))

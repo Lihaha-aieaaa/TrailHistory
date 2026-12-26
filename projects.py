@@ -239,7 +239,7 @@ def dispatch(r,args):
         raise ValueError('Outside the selected folders. Use --project default or --project NAME.')
     if (target.HOME/'reset.json').exists():
         with target.lock('capture.lock'):pass
-    if target.CFG.get('archived') and args[:1] not in ([],['status'],['tree'],['collab'],['log'],['report'],['diff'],['analyze'],['tasks']):
+    if target.CFG.get('archived') and args[:1] not in ([],['status'],['tree'],['collab'],['log'],['report'],['diff'],['analyze'],['tasks'],['quality']):
         raise ValueError('Archived project')
     if args[:1]==['watch-worker']:
         if name=='default' or len(args)!=2 or os.getppid()!=int(args[1]):return

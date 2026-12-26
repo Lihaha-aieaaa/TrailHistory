@@ -304,6 +304,8 @@ def main():
             show(cfg['root'])
         pages=row_box()
         button('打开时间线',open_page,pages)
+        if updater.version(cfg['version'])>=updater.version('0.9.0') and row['state']!='archived':
+            button('原始会话…',lambda:dashboard.originals_panel(window,row,run,cli,tr),pages)
         def connect():
             if not (STORE/'connections.py').exists():
                 messagebox.showinfo(tr('需要更新'),tr('请先点击「检查并安装更新」。'))

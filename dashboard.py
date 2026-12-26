@@ -143,3 +143,46 @@ def actions_panel(parent,row,run,cli,tr):
     go.pack(fill='x',pady=4)
     clear=ttk.Button(box,text=tr('清除匹配缓存'),command=forget)
     clear.pack(fill='x',pady=4)
+
+def originals_panel(parent,row,run,cli,tr):
+    """Do not look for any client files until the user selects and checks a round."""
+    from tkinter import ttk
+    def query(*args):return json.loads(run(cli,'--project',row['name'],*args,'--json'))
+    tasks=query('tasks')['tasks']
+    choices=[(f'T{i:02}   ·   {" / ".join(task["clients"])}   ·   {turn}',turn)
+             for i,task in enumerate(tasks,1) if task['kind']!='imported' for turn in task['rounds']]
+    win,box=modal(parent,tr('原始会话…'))
+    ttk.Label(box,text=row['name'],wraplength=480).pack(anchor='w')
+    ttk.Label(box,text=tr('仅核验所选轮次对应的本机文件或数据库索引。匹配后显示本机路径。不会上传或确定内容完整性。'),
+              wraplength=480).pack(anchor='w',pady=10)
+    picker=ttk.Combobox(box,state='readonly',width=48,values=[label for label,_ in choices])
+    picker.pack(fill='x',pady=5)
+    status=ttk.Label(box,wraplength=480)
+    location=ttk.Entry(box,state='readonly')
+    labels=dict(unknown='证据不足或格式不支持',matched='会话和项目匹配',file_only='仅文件身份匹配，会话内容未核对',
+                missing='找不到登记的原文件',mismatch='会话或项目不匹配',disabled='此项目未启用该来源',busy='数据库正在写入，请稍后再试')
+    def reset(*_):
+        status.configure(text=tr('尚未核验' if choices else '此项目没有可选轮次'))
+        location.configure(state='normal')
+        location.delete(0,'end')
+        location.configure(state='readonly')
+    def check():
+        reset()
+        i=picker.current()
+        if not 0<=i<len(choices):return
+        turn=choices[i][1]
+        info=query('originals',turn,'--verify','--show-path')
+        if info['round']!=turn:raise ValueError('Unexpected round')
+        status.configure(text=info['client']+'  ·  '+tr(labels[info['status']]))
+        if info.get('path'):
+            location.configure(state='normal')
+            location.insert(0,info['path'])
+            location.configure(state='readonly')
+    go=ttk.Button(box,text=tr('核验本轮'),command=check)
+    go.pack(anchor='w',pady=5)
+    status.pack(anchor='w',pady=8)
+    location.pack(fill='x',pady=5)
+    if choices:picker.current(0)
+    else:go.configure(state='disabled')
+    reset()
+    picker.bind('<<ComboboxSelected>>',reset)

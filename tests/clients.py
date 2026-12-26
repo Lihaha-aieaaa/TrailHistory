@@ -115,6 +115,17 @@ trust_level="trusted"
     cmd(client('gemini'),'-p','Verify Gemini fixture','-m','gemini-2.5-flash')
     assert 'Verify Gemini fixture' in history(),history()
     print('Gemini CLI prompt recorded')
+    checked=set()
+    for file in (store/'links').glob('*.json'):
+        link=json.loads(file.read_bytes())
+        kind=link['agent']
+        if kind not in ('claude','gemini','codex') or link.get('mode')=='subagent':continue
+        query=cmd(sys.executable,'-IB',store/'recorder.py','originals',file.stem,'--verify','--json')
+        info=json.loads(query)
+        assert info==dict(round=file.stem,client=kind,status='matched'),(kind,info.get('status'),list(link))
+        if link.get('reply_observed'):checked.add(kind)
+    assert checked=={'codex','claude','gemini'},checked
+    print('Three clients matched session and project, response presence only')
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp,http.server.ThreadingHTTPServer(('127.0.0.1',0),Local) as server:

@@ -42,7 +42,8 @@ def kimi(base,r,state,emit,mode,cache,classify):
             if st.st_size==cursor['offset']:continue
             session=sid if aid=='main' else 'branch-'+key(sid+aid)
             def send(turn,kind,**kwargs):
-                emit('kimi',session,turn,kind,mode if aid=='main' else 'subagent',sid if aid!='main' else '',**kwargs)
+                emit('kimi',session,turn,kind,mode if aid=='main' else 'subagent',sid if aid!='main' else '',
+                     original=dict(kind=mode,relative=path.relative_to(base).as_posix(),identity=[st.st_dev,st.st_ino]),**kwargs)
             with path.open('rb') as f:
                 f.seek(cursor['offset'])
                 for _ in range(10000):
@@ -151,12 +152,15 @@ def zcode(path,r,state,emit,classify):
                 recent[key(ident)]=ts;seen['time']=max(ts,seen.get('time',0))
             seen['recent']={k:v for k,v in recent.items() if v>=seen.get('time',0)-60000}
 
+def locations(home):
+    return {'kimi-cli':home/'.kimi-code','kimi-app':home/'Library/Application Support/kimi-desktop/daimon-share/daimon/runtime/kimi-code/home',
+                    'zcode':home/'.zcode/cli/db/db.sqlite'}
+
 class Reader:
     def __init__(self,r,home=None):
         self.r=r
         home=home or Path.home()
-        self.paths={'kimi-cli':home/'.kimi-code','kimi-app':home/'Library/Application Support/kimi-desktop/daimon-share/daimon/runtime/kimi-code/home',
-                    'zcode':home/'.zcode/cli/db/db.sqlite'}
+        self.paths=locations(home)
         self.path=r.HOME/'sources.json'
         with r.lock('readers.lock'):self.reload()
 
@@ -202,11 +206,12 @@ class Reader:
         def classify(command):
             return r.extension('events').classify(command,r.valid_test_path)
         for label,path in self.paths.items():
-            def emit(agent,sid,turn,kind,mode,parent,prompt='',command='',code=None,output='',file='',event_ms=None,tool_error=None):
+            def emit(agent,sid,turn,kind,mode,parent,prompt='',command='',code=None,output='',file='',event_ms=None,tool_error=None,original=None):
                 nonlocal dirty
                 if not re.fullmatch('[A-Za-z0-9_-]{1,100}',str(sid)):return
                 data=r.extension('adapters').pulled(r.ROOT,sid,turn,kind,mode,parent,prompt,
                     command if isinstance(command,list) else classify(command),code,output,event_ms,tool_error)
+                if original:data['_original']=original
                 if kind=='activity' and file and r.allowed(file):
                     self.active[file]=(time.monotonic(),agent,data)
                 if kind in ('start','test'):r.record(agent,data,metadata_only=True)

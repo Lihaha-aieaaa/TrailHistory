@@ -1,5 +1,5 @@
 {
-  "version": "0.8.0",
+  "version": "0.9.0",
   "runtime": [
     "recorder.py",
     "adapters.py",
@@ -32,6 +32,8 @@
     "timeline.py",
     "languages.py",
     "tasks.py",
-    "dashboard.py"
+    "dashboard.py",
+    "quality.py",
+    "originals.py"
   ]
 }

@@ -57,12 +57,11 @@ def complete(r,link,data):
     turn=data.get('turn_id')
     if not turn:return
     try:
-        path=(r.SESSIONS/rollout).resolve()
-        if not path.is_relative_to(r.SESSIONS) or not path.name.endswith('-'+sid+'.jsonl'):return
+        path=r.SESSIONS/rollout
         waiting={k for k,v in r.read(r.HOME/'calls.json',{}).items()
                  if v.get('child') and v.get('launcher')==r.fingerprint(sid) and not v.get('blocked') and not v.get('done') and not v.get('parent')}
         if not waiting:return
-        with path.open('rb') as f:
+        with r.open_rollout(path,sid) as f:
             f.seek(max(0,path.stat().st_size-4194304))
             if f.tell():f.readline()
             for line in f:
@@ -78,4 +77,4 @@ def complete(r,link,data):
                         waiting.remove(cid)
                         if not waiting:return
                 except (ValueError,TypeError,AttributeError,KeyError):continue
-    except (OSError,ValueError,TypeError,AttributeError):return
+    except (OSError,ValueError,TypeError,AttributeError,RuntimeError):return

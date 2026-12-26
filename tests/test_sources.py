@@ -51,6 +51,11 @@ class Apps(unittest.TestCase):
         self.assertIn('z1',msg)
         self.assertIn('kimi-app',msg)
         self.assertIn('kimi-cli',msg)
+        for name in ('kimi-cli','kimi-app'):
+            ref=r.relationship(r.fingerprint('session-'+name+'|a'))['original']
+            self.assertEqual(ref['kind'],name)
+            self.assertFalse(Path(ref['relative']).is_absolute())
+            self.assertTrue(ref['relative'].endswith('/agents/main/wire.jsonl'))
         self.assertIn('exit=1',msg)
         before=r.head()
         reader.poll()

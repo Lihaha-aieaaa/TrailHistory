@@ -31,11 +31,11 @@ def codex_launches(r,at):
         if not re.fullmatch('[a-f0-9]{10}',key or ''):continue
         link=r.read(r.HOME/'links'/(key+'.json'),{})
         if link.get('agent')!='codex' or not link.get('rollout'):continue
-        path=(r.SESSIONS/link['rollout']).resolve()
+        path=r.SESSIONS/link['rollout']
         if not path.is_relative_to(r.SESSIONS) or not path.name.endswith('-'+link['session']+'.jsonl'):continue
         try:
             if path.stat().st_mtime<at-90:continue
-            with path.open('rb') as f:
+            with r.open_rollout(path,link['session']) as f:
                 f.seek(max(0,os.fstat(f.fileno()).st_size-1024*1024))
                 if f.tell():f.readline()
                 turn=None
@@ -45,7 +45,7 @@ def codex_launches(r,at):
                         obj=json.loads(line)
                         data=obj['payload']
                         if obj.get('type')=='turn_context':
-                            turn=r.fingerprint(link['session']+'|'+data['turn_id']) if Path(data['cwd']).resolve().is_relative_to(r.ROOT) else None
+                            turn=r.fingerprint(link['session']+'|'+data['turn_id']) if r.accepts_directory(data['cwd']) else None
                             continue
                         if turn!=key or obj.get('type')!='response_item':continue
                         ts=datetime.datetime.fromisoformat(obj['timestamp'].replace('Z','+00:00')).timestamp()
@@ -64,7 +64,7 @@ def codex_launches(r,at):
                         pair=launch_key(cmd)
                         if pair:yield pair,key
                     except (KeyError,ValueError,TypeError,AttributeError):continue
-        except OSError:continue
+        except (OSError,ValueError,RuntimeError):continue
 
 def launch_parent(r,kind,raw,stamp):
     """Return a unique round for literal prompt matches. Ambiguity is not a link."""

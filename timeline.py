@@ -130,6 +130,34 @@ def task_controls(data):
     select='<select id="task" aria-label="任务">'+''.join(items)+'</select>'
     return select,''.join(summary)
 
+def diagnostics(data):
+    gaps=dict(request_missing='没有留存需求',reply_unverified='部分回复未知',reference_missing='缺少原件索引',
+              uncertain_link='关联待核对',reconstructed='补录',interleaved='有交错步骤',
+              check_missing='缺少明确退出码',check_uncertain='有不确定结果',changed_after_check='验证后又修改了源码')
+    flags=dict(prompt='需求原文',source='源码和补丁',other_tasks='其他任务',unassigned='未关联步骤',reconstructed='补录来源')
+    rows=data['tasks']
+    patterns=sum(len(t['feedback']['rechecks']) for t in rows)
+    pending=sum(bool(t['evidence']['gaps']) for t in rows)
+    def block(key,a,b,c):
+        return (f'<div class="dimensions" data-quality="{esc(key)}"'+(' hidden' if key else '')+'>'
+                f'<div><b>反馈线索</b>{a}</div><div><b>证据完整度</b>{b}</div>'
+                f'<div><b>隐私复核</b>{c}</div></div>')
+    panels=[block('',f'{patterns} 组失败后复测','有待核对项的任务 · '+str(pending),
+                  '需人工检查原会话与附件')]
+    for task in rows:
+        info=task['feedback'];ev=task['evidence']
+        checks=''.join(f'<code>#{n["failed"]} → #{n["changed"]} → #{n["passed"]}</code>' for n in info['rechecks'])
+        counts=f'非零退出 {len(info["nonzero"])} · 零退出 {len(info["zero"])} · 待核对 {len(info["unclear"])}'
+        evidence=f'需求记录 {len(ev["requests"])} · 回复信号 {len(ev["replies"])} · 原件索引 {len(ev["references"])}'
+        gaps_text=' · '.join(gaps[k] for k in ev['gaps']) or '已有各项信号，内容待核对'
+        review=' · '.join(flags[k] for k in task['privacy']['flags'] if k in flags)
+        panels.append(block(task['id'],counts+checks,evidence+f'<small>{gaps_text}</small>',
+                            f'需人工检查原会话与附件<small>{review}</small>'))
+    return ('<section class="panel" id="quality"><h2>会话诊断</h2>'
+            '<p class="muted">仅随任务选择变化。复测指同标签命令非零退出、源码变化、再零退出，参数和修复效果仍需核对。</p>'
+            +''.join(panels)+'<p id="no-quality" hidden>没有可归组的会话证据</p>'
+            '<small>回复只记录是否收到信号。未读取原会话，未判定可以公开。</small></section>')
+
 def articles(events,data,task_data):
     selected={n:t['id'] for t in task_data['tasks'] for n in t['steps']}
     turns={t['round']:t for t in data['collaboration']['rounds']}
@@ -226,6 +254,10 @@ button,summary,select{cursor:pointer}button:hover,summary:hover{background:#e2f2
 .empty{margin-top:12px}.steps-head{padding:10px 3px 12px}article{display:grid;grid-template-columns:minmax(185px,30%) minmax(0,1fr);gap:12px;overflow-wrap:anywhere;padding:16px 20px;border-left:4px solid #d6e2dc;margin-bottom:8px}
 article[data-change]{border-left-color:#1f816f}article small{font:12px/1.65 ui-monospace,monospace}article h3{margin:4px 0}.role{font-size:13px;font-weight:450}article code{font-size:13px}article p{margin-top:4px}
 summary{background:#dcebe2;padding:12px;border-radius:9px;margin-bottom:9px}footer{margin-top:20px;overflow-wrap:anywhere}
+.dimensions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:9px;margin-top:12px}
+.dimensions>div{padding:14px 16px;border-radius:9px;background:#f3f7f5;font-size:14px;overflow-wrap:anywhere}
+.dimensions>div:last-child{background:#fff7e7}.dimensions b{display:block;margin-bottom:5px}
+.dimensions code{display:block;margin-top:4px}
 [hidden]{display:none!important}
 @media(max-width:780px){.toolbar{position:static}.metrics{grid-template-columns:1fr 1fr}main{padding:12px 10px 60px}.panel,header,article{padding:15px}article{display:block}article>div+div{margin-top:10px}#version{width:100%;max-width:100%}.toolbar select{max-width:100%}.toolbar #client{flex:1}header a{margin:0 10px 0 0}html{scroll-padding:14px}.matrix{grid-template-columns:94px repeat(var(--steps),29px)}}
 """
@@ -296,6 +328,8 @@ function update(){
     group.querySelector('h3').hidden=Boolean(v&&group.dataset.v!==v);
     group.hidden=!group.querySelector('.check:not([hidden])');
   }
+  for(const panel of elements('[data-quality]'))panel.hidden=panel.dataset.quality!==task;
+  $('no-quality').hidden=!task||!!document.querySelector('[data-quality]:not([hidden])');
   for(const btn of elements('[data-task-select]'))btn.setAttribute('aria-pressed',String(btn.dataset.taskSelect===task));
   for(const bar of versions)bar.setAttribute('aria-pressed',String(bar.dataset.select===v));
   $('checks').scrollTop=0;
@@ -337,7 +371,7 @@ document.addEventListener('click',e=>{
 applyLanguage();
 """
 
-def document(path,obj,group,auto,data,languages,task_data):
+def document(path,obj,group,auto,data,languages,task_data,assessment):
     events=obj['steps'];stats=data['summary']
     actors=list(dict.fromkeys(e['source'] for e in events if not e.get('unconfirmed')))
     title=esc(group or '项目修改历史')
@@ -347,7 +381,7 @@ def document(path,obj,group,auto,data,languages,task_data):
     links=''
     if not auto:
         links='<div>'+''.join(f'<a href="{name}">{tag}</a>' for name,tag in [
-            ('timeline.json','步骤 JSON'),('tasks.json','任务 JSON'),('versions.json','版本 JSON'),('versions.schema.json','Schema'),
+            ('timeline.json','步骤 JSON'),('tasks.json','任务 JSON'),('quality.json','诊断 JSON'),('versions.json','版本 JSON'),('versions.schema.json','Schema'),
             ('versions.csv','版本 CSV'),('checks.csv','验证 CSV')])+'</div>'
     notice='仅含记录范围内的事件索引和变动信息。分享前请检查路径与补丁。'
     if obj.get('source_replay'):
@@ -384,6 +418,7 @@ def document(path,obj,group,auto,data,languages,task_data):
 <section class="panel"><div class="row"><h2>源码版本</h2><span id="overview" class="muted" aria-live="polite"></span></div>
 <p class="muted">相邻且源码树相同的步骤归为一版。点击版本可联动筛选，再次点击取消。</p>{strip}
 <div class="legend"><span class="ok">有成功记录</span><span class="bad">有失败记录</span><span class="warn">待核对</span><span class="blank">无结果</span></div></section>
+{diagnostics(assessment)}
 <section class="panel" id="activity"><div class="row"><h2>协作轨迹</h2><div class="legend"><span class="shape" style="color:#0c7361">■ 源码改动</span><span class="shape" style="color:#6552a5">◆ 验证</span><span class="blank">其他事件</span></div></div>
 <p class="muted">点来源筛选，点标记跳到对应步骤。先后顺序和同文件活动不证明委派关系或实际作者。</p>
 {activity(events,data)}</section>

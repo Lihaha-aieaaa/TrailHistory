@@ -4,6 +4,7 @@ from pathlib import Path
 
 def history(r):
     signals=r.extension('events')
+    originals=r.extension('originals')
     legacy={}
     corrections=r.read(r.HOME/'verified-results.json',{})
     rows=r.git('-c','core.quotepath=false','log','--reverse','--format=%x1e%H %P%x09%T%x09%at%x09%s%x1d','--name-status','--no-renames','main').split('\x1e')
@@ -27,6 +28,9 @@ def history(r):
                 call_id=link.get('call_id'),confidence=link.get('confidence'),candidate_parent_round=link.get('candidate_parent_round'),
                 candidate_parent_session=link.get('candidate_parent_session'),task=label,trace=link.get('trace'),edge=link.get('edge'),depth=link.get('depth',0),
                 parent_agent=link.get('parent_agent') or None,parent_round=link.get('parent_round') or None,action=action,files=[f for f in files if re.match(r"^[AMD]\t",f)] if parent else [])
+        if link.get('reply_observed') is True:metadata['reply_observed']=True
+        if originals.indexed(link):metadata['original_indexed']=True
+        if link.get('retrospective'):metadata['retrospective']=True
         if action=='test':
             detail=details.split(' | ')[0].strip()
             if 'exit=' not in detail:legacy[sha]=metadata
@@ -117,6 +121,8 @@ def build(r,group,out,auto=False,standalone=False,task_id=None):
         versions=r.extension('versions')
         data=versions.analyze(events,r.extension('adapters').CLIENTS,evidence)
         task_data=tasks.analyze(events,data['collaboration'])
+        quality=r.extension('quality')
+        assessment=quality.assess(events,data,task_data)
         info=dict(build=r.build_id(),analysis=data['summary'])
         if auto:
             with tempfile.TemporaryDirectory(dir=r.HOME) as tmp:
@@ -124,7 +130,7 @@ def build(r,group,out,auto=False,standalone=False,task_id=None):
                 obj=dict(trailhistory_version=r.VERSION,steps=events,base=events[0]['parent'] if events else None,head=r.head(),
                          complete_range=not (r.HOME/'history.git/shallow').exists())
                 obj.update(info)
-                r.extension('timeline').document(path,obj,None,True,data,r.extension('languages'),task_data)
+                r.extension('timeline').document(path,obj,None,True,data,r.extension('languages'),task_data,assessment)
                 r.scan(path)
                 os.replace(path/'index.html',r.HOME/'latest.html')
                 return obj['head']
@@ -153,9 +159,10 @@ def build(r,group,out,auto=False,standalone=False,task_id=None):
             obj.update(info)
             versions.export(path,data)
             tasks.export(path,task_data)
+            quality.export(path,assessment)
             if standalone:baseline(r,path,obj)
             (path/'timeline.json').write_text(json.dumps(obj,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
-            r.extension('timeline').document(path,obj,group,False,data,r.extension('languages'),task_data)
+            r.extension('timeline').document(path,obj,group,False,data,r.extension('languages'),task_data,assessment)
             if standalone:
                 replay=r.extension('replay')
                 checks={f.name:replay.digest(f) for f in path.iterdir()}

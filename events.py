@@ -1,6 +1,5 @@
 """Tools are data. Classify tests and decode result envelopes without executing them."""
 import re,json,os
-from pathlib import Path
 
 def test_result(value,depth=0):
     """Read status from the tool envelope, never infer it from a passing test count."""
@@ -23,16 +22,14 @@ def test_result(value,depth=0):
         except json.JSONDecodeError:pass
     return [],value
 
-def command_status(data,sessions):
+def command_status(data,open_rollout):
     """Only match the exact Codex event in this project's current session."""
     sid=data.get('session_id','')
     turn=data.get('turn_id')
     call=data.get('tool_use_id')
     if not (sid and turn and call and data.get('transcript_path')):return None
     try:
-        path=Path(data['transcript_path']).resolve()
-        if not path.is_relative_to(sessions) or not path.name.endswith('-'+sid+'.jsonl') or not path.is_file():return None
-        with path.open('rb') as f:
+        with open_rollout(data['transcript_path'],sid) as f:
             size=os.fstat(f.fileno()).st_size
             f.seek(max(0,size-4*1024*1024))
             if f.tell():f.readline()
@@ -44,7 +41,7 @@ def command_status(data,sessions):
                     i.get('type')=='CommandExecution' and i.get('id')==call):
                     n=i.get('exit_code')
                     if type(n) is int and -9999<=n<=9999:return str(n)
-    except (ValueError,OSError,TypeError):pass
+    except (ValueError,OSError,TypeError,AttributeError,RuntimeError):pass
     return None
 
 
@@ -103,7 +100,7 @@ def safe_result(detail,allowed):
     fields=re.findall(r'(?:^|\s)((?:tests|pass|fail|skipped)=[0-9]{1,6}|tool_error=[01]|scope=compound)(?=\s|$)',detail)
     return ' '.join((names+paths)[:7]+['exit='+code]+fields[:7])
 
-def describe(kind,data,valid,sessions):
+def describe(kind,data,valid,open_rollout):
     name=str(data.get('tool_name','')).lower()
     arg=data.get('tool_input') or {}
     cmd=str(arg.get('command','')) if isinstance(arg,dict) else ''
@@ -120,8 +117,8 @@ def describe(kind,data,valid,sessions):
     if checks:
         action='test'
         codes,raw=test_result(result)
-        if kind=='codex' and name=='bash':
-            code=command_status(data,sessions)
+        if kind=='codex' and name=='bash' and codes in ([],['?']):
+            code=command_status(data,open_rollout)
             if code is not None:codes=[code]
         summary=re.findall(r'(?:ℹ|#) (tests|pass|fail|skipped) (\d{1,6})\b',raw)
         details=' '.join([v for v in checks if v!='scope=compound'][:7])+' exit='+ (codes[0] if len(codes)==1 else '?')

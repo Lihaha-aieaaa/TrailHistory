@@ -1,10 +1,18 @@
-# TrailHistory v0.8.0 · 开发版
+# TrailHistory v0.9.0 · 开发版
 
 **TrailHistory 按项目记录源码变化，把相关的 AI 编程会话编号、工具调用和测试结果放在同一条离线时间线上。** 默认只在本机留档。
 
 **English**　Extract the entire desktop package, open the launcher and select English. Choose one project and review its files and folders. Source history stays local until you enable a separate connection. To upgrade, launch the new package and select “Upgrade from this package”. Never send a standalone report without inspecting its baseline and patches.
 
 **繁體中文**　完整解壓縮桌面安裝包，開啟啟動器並選擇繁體中文。確認單一專案與記錄範圍。預設只在本機記錄。升級請從新安裝包選「從目前的安裝包升級」。獨立報告含基準原始碼與修補程式，分享前請先檢查。
+
+## 会话诊断与原件定位
+
+- 在时间线选任务，分别看反馈线索、证据缺口和隐私复核。`trail-history quality --json` 与导出文件 `quality.json` 使用 `trailhistory.quality/1`。`quality.schema.json` 随报告提供。无需登录、搜索原始对话或扫描当前源码。报告里只记录是否收到非空回复的信号与是否有本地索引，不保存回复内容。旧版记录、补录、显示成功但缺少可靠退出码的工具事件都会保留缺口。
+- 复测线索要求同一任务、同一精简命令标签，先非零退出，中间有可见源码改动，后在不同的树上零退出。夹杂其他任务、并行改动、延迟入库、复合命令或含糊结果时不配对。参数可能被简化。线索不能证明修复或作者。覆盖度和分享权限需逐项核对，没有综合分数和自动放行。
+- 从项目面板打开「原始会话…」，仅在点「核验本轮」后查该轮的本机来源。也可用 `trail-history tasks --json` 取轮次，运行 `trail-history originals 0123456789 --verify`，需要在本机看匹配路径时加 `--show-path`。省略 `--verify` 只看索引。`traces` 也默认只读留档，显式加 `--commontraces` 才用其本地 CLI 交叉查询已登记的 Codex 编号。
+- Codex、Claude Code 主会话、Gemini CLI 使用客户端提供的相对路径，按会话标识和项目核对有限文件头。DeepSeek 默认 SQLite 分段库和 ZCode 默认库只按登记 ID 查索引，存在非空写入日志、库迁移或缺索引时可返回忙或未知。Kimi 仅核对原先登记的文件位置和设备、文件号，不读取正文。Kimi、ZCode 需事先启用可选读取器。Antigravity、未支持的子会话和自定义位置不猜测。匹配只表明本机来源相符，不能证明内容完整、单一项目或适合分享。完整原件及路径不会写入报告。
+- 原始会话可以跨目录与任务。显式发送草稿仅适用于下文所述 Codex 流程，所有来源都需人工复核。原始对话与代码复现包相互独立。
 
 ## 多项目和任务时间线
 
@@ -134,7 +142,8 @@ tool="$HOME/.local/bin/trail-history"
 
 | 版本 | 主要变化 |
 | --- | --- |
-| **v0.8.0** | 图形化多项目管理、基于证据的任务时间线、任务导出与缺口保护。 |
+| **v0.9.0** | 会话分项诊断、按轮次核验本机原始会话、默认不查询 CommonTraces。 |
+| v0.8.0 | 图形化多项目管理、基于证据的任务时间线、任务导出与缺口保护。 |
 | v0.7.0 | 三语桌面与离线时间线、旧版补录范围迁移、跨版本安装校验。 |
 | v0.7.0-beta.6 | 测试证据、按源码树核对 Actions、离线协作图与三端包逐文件核对。 |
 | v0.7.0-beta.5 | 离线升级、扫描计数、固定单文件范围、暂停与清空恢复。 |
@@ -180,6 +189,8 @@ python3 setup.py check
 - 对 Bash 测试优先使用结构化退出码。失败事件也识别客户端错误首行的数字退出码。未提供数值时显示 `exit=?`，`tool_error=0` 仅表示工具未报告错误。CommonTraces 分享入口仍只支持 Codex。
 
 ## 实测范围
+
+0.9 另用临时账户和本机模型替身，在 Apple Silicon 上复核 Codex CLI、Claude Code 和 Gemini CLI 的原始会话对应关系。DeepSeek、ZCode 数据库和 Kimi 文件身份通过合成测试。下表为此前各版本的验证记录。
 
 在一台 Apple Silicon Mac、macOS 14.4.1、Python 3.13、Gitleaks 8.30.1 上用临时项目验证。模型响应由本机固定返回，客户端、终端命令和读写的会话格式均来自实机。没有评估云端模型能力、账号登录或完整桌面点击流程。
 

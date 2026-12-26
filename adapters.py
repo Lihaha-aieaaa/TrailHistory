@@ -32,6 +32,10 @@ def hook(kind,data,env):
     if kind in ('gemini','antigravity'):return google_hook(kind,data,env)
     if kind=='claude':return claude_hook(data,env)
     # Never accept parent evidence injected via the serialized tool arguments.
+    data={k:v for k,v in data.items() if not k.startswith('_')}
+    if kind=='codex':
+        signal(data,data,'last_assistant_message')
+        data.pop('last_assistant_message',None)
     return dict(data,_upstream=spec.launcher,_launcher=env.get(spec.parent_env,''),_call=env.get(spec.call_env,''))
 
 def identity(kind,data,origin):
@@ -89,6 +93,11 @@ def locations(args):
     if 'Cwd' in args:result['workdir']=args['Cwd']
     return result
 
+def signal(row,data,key):
+    if isinstance(data.get('transcript_path'),str):row['transcript_path']=data['transcript_path']
+    reply=data.get(key)
+    if row.get('hook_event_name')=='Stop' and isinstance(reply,str) and reply.strip():row['_reply_observed']=True
+
 def claude_hook(data,env):
     """Normalize Claude Code hooks without passing transcripts or agent replies through."""
     import hashlib
@@ -100,6 +109,7 @@ def claude_hook(data,env):
         raise ValueError('Missing Claude Code identity')
     if event in ('SubagentStart','SubagentStop') and not agent:raise ValueError('Missing agent id')
     row=dict(cwd=data.get('cwd'),session_id=sid,turn_id=turn,hook_event_name=event)
+    if not agent:signal(row,data,'last_assistant_message')
     if agent:
         if not isinstance(agent,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',agent):raise ValueError('Invalid agent id')
         branch=hashlib.sha256((sid+'|'+agent).encode()).hexdigest()[:24]
@@ -141,6 +151,7 @@ def google_hook(kind,data,env):
     name=dict(PreInvocation='UserPromptSubmit',PostToolUse='PostToolUse',Stop='Stop') if ag else dict(
         BeforeAgent='UserPromptSubmit',AfterTool='PostToolUse',AfterAgent='Stop')
     row=dict(cwd=data.get('cwd'),session_id=sid,hook_event_name=name[event])
+    if not ag:signal(row,data,'prompt_response')
     if ag:
         if len(data.get('workspacePaths') or [])>1:raise ValueError('Multiple workspaces')
         root=data.get('rootConversationId')

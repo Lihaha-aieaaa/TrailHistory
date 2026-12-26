@@ -146,10 +146,11 @@ class Pilot(unittest.TestCase):
         self.assertIn(r.fingerprint('two|1')+'/codex/map-01',output.getvalue())
         self.assertIn('role=gpt task=map-01',r.git('log','--format=%s','main'))
         self.assertIn('role=codex task=map-01',r.git('log','--format=%s','main'))
-        path=r.HOME/'rollout-foo.jsonl'
+        path=r.HOME/'rollout-three.jsonl'
         path.write_text(json.dumps({'payload':{'source':{'subagent':{'thread_spawn':{'parent_thread_id':'root'}}}}}))
         with patch.object(r,'SESSIONS',r.HOME):
             self.assertEqual(r.origin(path),('subagent','root'))
+            self.assertEqual(r.origin(path,'other'),('unknown',''))
             before=r.head()
             r.record('codex',dict(cwd=str(r.ROOT),session_id='three',turn_id=1,hook_event_name='UserPromptSubmit',
                                  transcript_path=str(path),prompt='not-user'))

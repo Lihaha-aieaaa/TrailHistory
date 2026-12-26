@@ -120,6 +120,23 @@ def test(src,root):
         table=next(w for w in walk(window) if isinstance(w,ttk.Treeview))
         assert set(table.get_children())=={'second','default'}
         assert table.selection()==('second',)
+        press('Session sources…')
+        panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        probe=next(w for w in walk(panel) if isinstance(w,ttk.Button) and w.cget('text')=='Check this round')
+        assert probe.instate(['disabled'])
+        panel.destroy()
+        # A task from the selected project, with no raw client log or real model.
+        def simulate(*args):
+            if args[-2:]==('tasks','--json'):
+                return json.dumps(dict(tasks=[dict(kind='session',id='session-'+'d'*16,clients=['codex'],rounds=['f'*10])]))
+            assert args[1:]==('--project','second','originals','f'*10,'--verify','--show-path','--json'),args
+            return json.dumps(dict(status='missing',client='codex',round='f'*10))
+        app.dashboard.originals_panel(window,dict(name='second'),simulate,app.STORE/'recorder.py',
+                                      lambda text:app.languages.translate('en',text))
+        panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        press('Check this round')
+        assert any(isinstance(w,ttk.Label) and 'file is missing' in w.cget('text') for w in walk(panel))
+        panel.destroy()
         press('GitHub Actions…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
         field=next(w for w in walk(panel) if isinstance(w,ttk.Entry))

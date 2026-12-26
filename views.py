@@ -2,10 +2,11 @@
 import json,re,subprocess,time
 from pathlib import Path
 
-def list_traces(r,group=None):
+def list_traces(r,group=None,external=False):
     from collections import Counter
     sessions={}
-    if r.extension('share').executable():
+    numbers={};cache={}
+    if external and r.extension('share').executable():
         try:
             rows=list(r.extension('share').rows(r))
         except (RuntimeError,OSError,ValueError,subprocess.TimeoutExpired):
@@ -17,12 +18,12 @@ def list_traces(r,group=None):
             if not path.resolve().is_relative_to(r.SESSIONS):continue
             sid=path.stem[-36:]
             if not re.fullmatch('[a-f0-9-]{36}',sid):continue
-            mode,parent=r.origin(path)
-            sessions['codex',sid]=dict(mode=mode,parent=parent,n=row['n'],agent='codex',links=[])
+            numbers[sid]=row['n'] if sid not in numbers else '-'
     for file in sorted((r.HOME/'links').glob('*.json')):
-        link=r.relationship(file.stem)
+        link=r.relationship(file.stem,cache=cache)
+        if not link or not link.get('session'):continue
         sid=link['session']
-        entry=sessions.setdefault((link['agent'],sid),dict(mode=link.get('mode','harness' if link['agent']=='deepseek' else 'unknown'),parent=link.get('parent',''),n='-',agent=link['agent'],links=[]))
+        entry=sessions.setdefault((link['agent'],sid),dict(mode=link.get('mode','harness' if link['agent']=='deepseek' else 'unknown'),parent=link.get('parent',''),n=numbers.get(sid,'-') if link['agent']=='codex' else '-',agent=link['agent'],links=[]))
         if link.get('parent'):
             entry.update(mode=link['mode'],parent=link['parent'])
         entry['links'].append((file.stem,link))
