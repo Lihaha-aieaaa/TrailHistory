@@ -35,17 +35,24 @@ def token(r,agent,sid):
     if not isinstance(sid,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',sid):return None
     return hashlib.sha256(json.dumps([str(r.ROOT),agent,sid]).encode()).hexdigest()[:12]
 
+def file_key(sha,name):
+    return sha+':'+hashlib.sha256(name.encode()).hexdigest()[:16]
+
 def record(r,changes):
-    """Caller holds capture.lock. Conflicting candidates do not overwrite one another."""
+    """Caller holds capture.lock. A competing hint invalidates only the same file."""
     if not changes:return
     links=local(r,INDEX)
     before=links.copy()
-    for sha,agent,sid,why in changes:
-        if not sid or not SHA.fullmatch(sha):continue
+    for sha,agent,sid,why,name,role,origin in changes:
+        if not sid or not SHA.fullmatch(sha) or not r.allowed(name):continue
+        key=file_key(sha,name)
         candidate=dict(client=agent,session=sid,evidence=why)
-        if sha not in links:links[sha]=candidate
-        elif links[sha] and (links[sha]['session']!=sid or links[sha]['client']!=agent):links[sha]=None
-        elif links[sha] and EVIDENCE.index(why)<EVIDENCE.index(links[sha]['evidence']):links[sha]=candidate
+        if agent=='codex' and role in ('cli','subagent'):
+            candidate['role']=role
+            if role=='cli' and origin=='antigravity':candidate['launcher']=origin
+        if key not in links:links[key]=candidate
+        elif links[key] and (links[key]['session']!=sid or links[key]['client']!=agent):links[key]=None
+        elif links[key] and EVIDENCE.index(why)<EVIDENCE.index(links[key]['evidence']):links[key]=candidate
     if before!=links:
         r.write(r.HOME/INDEX,dict(list(links.items())[-LIMIT:]))
         r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
@@ -54,18 +61,37 @@ def decorate(r,events):
     if not (r.HOME/INDEX).exists():return
     links=local(r,INDEX)
     for e in events:
-        if e.get('round')!='local' or e.get('unconfirmed') or e['commit'] not in links:continue
-        ref=links[e['commit']]
-        if ref is None:e['candidate_conflict']=True
-        elif (isinstance(ref,dict) and ref.get('client') in r.extension('adapters').CLIENTS
-              and isinstance(ref.get('session'),str) and ID.fullmatch(ref['session'])
-              and ref.get('evidence') in EVIDENCE):
-            e['candidate_session']={k:ref[k] for k in ('client','session','evidence')}
+        if e.get('round')!='local' or e.get('unconfirmed'):continue
+        hints={}
+        for change in e['files']:
+            name=change.partition('\t')[2]
+            key=file_key(e['commit'],name)
+            if key not in links or not r.allowed(name):continue
+            ref=links[key]
+            if ref is None:
+                hints[name]=None
+                continue
+            if not (isinstance(ref,dict) and ref.get('client') in r.extension('adapters').CLIENTS
+                    and isinstance(ref.get('session'),str) and ID.fullmatch(ref['session'])
+                    and ref.get('evidence') in EVIDENCE):continue
+            info={k:ref[k] for k in ('client','session','evidence')}
+            if info['client']=='codex' and ref.get('role') in ('cli','subagent'):
+                info['role']=ref['role']
+                if ref['role']=='cli' and ref.get('launcher')=='antigravity':info['launcher']='antigravity'
+            hints[name]=info
+        if not hints:continue
+        if len(e['files'])>1:e['candidate_files']=hints
+        elif info:=next(iter(hints.values())):
+            e['candidate_session']=info
+            if 'role' in info:e['local_role']=info['role']
+            if 'launcher' in info:e['local_launcher']=info['launcher']
+        else:e['candidate_conflict']=True
 
 def status(r):
     data=local(r,INDEX)
-    return dict(linked=(r.HOME/BINDING).is_file(),checked=local(r,BINDING).get('checked',0),candidates=sum(bool(x) for x in data.values()),
-                conflicts=sum(x is None for x in data.values()))
+    return dict(linked=(r.HOME/BINDING).is_file(),checked=local(r,BINDING).get('checked',0),
+                candidates=len({k[:40] for k,v in data.items() if v}),
+                conflicts=len({k[:40] for k,v in data.items() if v is None}))
 
 def forget(r):
     with r.lock('readers.lock'),r.lock('capture.lock'):
@@ -129,7 +155,7 @@ def hook(r,agent,event,*,outer=False):
         if len(names)!=1 or not r.allowed(names[0]):return
         changed=r.ROOT/names[0]
         if (why=='file' and changed!=file) or (why=='directory' and changed.parent!=file):return
-        record(r,[(sha,agent,sid,why)])
+        record(r,[(sha,agent,sid,why,names[0],'','')])
 
 def bind(r,path,history=False):
     if not active(r) or not r.extension('adapters').enabled('codex',r.CFG):raise ValueError('Codex unavailable')
@@ -183,4 +209,6 @@ def main(r,argv):
         decorate(r,events)
         result['matches']=[dict(step=i,commit=e['commit'],**e['candidate_session'])
                            for i,e in enumerate(events,1) if e.get('candidate_session')]
+        result['matches'].extend(dict(step=i,commit=e['commit'],file=name,**info)
+            for i,e in enumerate(events,1) for name,info in e.get('candidate_files',{}).items() if info)
     print(json.dumps(result))

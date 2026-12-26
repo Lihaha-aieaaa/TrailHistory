@@ -23,7 +23,9 @@ def describe(r,path):
     if (not cwd.is_absolute() or cwd==Path.home() or not cwd.name or cwd.resolve()!=cwd or
             not (r.ROOT.is_relative_to(cwd) or r.accepts_directory(cwd))):
         raise ValueError('Unrelated session')
-    return dict(file=path.relative_to(r.SESSIONS).as_posix(),alias=alias,identity=[st.st_dev,st.st_ino],size=st.st_size)
+    src=meta.get('source')
+    role='cli' if src in ('cli','exec') else 'subagent' if isinstance(src,dict) and 'subagent' in src else ''
+    return dict(file=path.relative_to(r.SESSIONS).as_posix(),alias=alias,identity=[st.st_dev,st.st_ino],size=st.st_size,role=role)
 
 def timestamp(prefix):
     m=STAMP.match(prefix)
@@ -117,7 +119,7 @@ def patches(r,after,head):
             if len(additions)>=2 and sum(map(len,additions))>=80:files[name]=additions
         yield int(stamp),sha,files
 
-def overlap(text,files,root):
+def matching_files(text,files,root):
     # Normalize just the path comparison. Added code must still match verbatim.
     paths=re.sub(r'\\+','/',text) if '\\' in text else text
     windows=root.drive.endswith(':')
@@ -133,8 +135,12 @@ def overlap(text,files,root):
         for line in lines:
             if line in text:
                 hits+=1;chars+=len(line)
-                if hits>=2 and chars>=80:return True
-    return False
+                if hits>=2 and chars>=80:
+                    yield name
+                    break
+
+def overlap(text,files,root):
+    return any(matching_files(text,files,root))
 
 def match(r,cfg,head):
     rows=sorted(patches(r,cfg['after'],head))
@@ -160,6 +166,7 @@ def match(r,cfg,head):
             start=bisect.bisect_left(times,int(stamp))
             stop=bisect.bisect_right(times,stamp+WINDOW)
             for sha,files in items[start:stop]:
-                if sha not in matches and overlap(text,files,r.ROOT):matches.add(sha)
+                matches.update((sha,name) for name in matching_files(text,files,r.ROOT))
         offset=f.tell()
-    return [(sha,'codex',cfg['alias'],'patch') for sha,_ in items if sha in matches],offset,len(rows)
+    return [(sha,'codex',cfg['alias'],'patch',name,cfg.get('role',''),'')
+            for sha,files in items for name in files if (sha,name) in matches],offset,len(rows)

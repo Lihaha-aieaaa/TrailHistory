@@ -38,6 +38,7 @@
     "protocol.py",
     "associations.py",
     "patch_match.py",
+    "process_origin.py",
     "launcher.py",
     "artwork.py"
   ]

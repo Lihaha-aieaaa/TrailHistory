@@ -57,6 +57,33 @@ class AssociationTests(unittest.TestCase):
             self.assertNotIn(key,(r.HOME/'candidates.json').read_text())
         self.lineage.forget(r)
         self.assertEqual(self.lineage.status(r)['candidates'],0)
+    def test_batch_shows_separate_hints_and_conflicts_per_file(self):
+        other='pair-lab/maker.gd'
+        (r.ROOT/other).write_text('different source')
+        self.tool()
+        sha=self.change()
+        self.lineage.bind(r,self.path,history=True)
+        rows=r.extension('report').history(r)
+        self.lineage.decorate(r,rows)
+        self.assertNotIn('candidate_session',rows[-1])
+        self.assertEqual(list(rows[-1]['candidate_files']),['model.js'])
+        alias='a'*12
+        self.lineage.record(r,[(sha,'codex',alias,'patch',other,'subagent','')])
+        rows=r.extension('report').history(r)
+        self.lineage.decorate(r,rows)
+        self.assertEqual(rows[-1]['candidate_files'][other]['role'],'subagent')
+        self.assertEqual(rows[-1]['candidate_files'][other]['session'],alias)
+        self.assertNotIn(other,(r.HOME/'candidates.json').read_text())
+        r.extension('report').build(r,None,r.HOME,True)
+        self.assertIn(alias,(r.HOME/'latest.html').read_text())
+        self.assertNotIn('candidate_files',r.extension('report').history(r)[-1])
+        self.lineage.record(r,[(sha,'codex','b'*12,'patch',other,'cli','antigravity')])
+        rows=r.extension('report').history(r)
+        self.lineage.decorate(r,rows)
+        self.assertIsNone(rows[-1]['candidate_files'][other])
+        self.assertTrue(rows[-1]['candidate_files']['model.js'])
+        self.assertEqual(self.lineage.status(r)['conflicts'],1)
+        self.assertEqual(r.head(),sha)
     def test_reject_unrelated_or_mixed_content(self):
         self.append('response_item',dict(type='message',role='user',content=[dict(type='input_text',text=self.call)]))
         self.append('response_item',dict(type='function_call_output',output=self.call))
@@ -138,6 +165,29 @@ class AssociationTests(unittest.TestCase):
         self.assertEqual(r.head(),before)
         self.assertNotIn('discarded example',r.git('log','--format=%B'))
         self.assertFalse(list((r.HOME/'links').glob('*')))
+    def test_cli_launcher_requires_both_hooks_and_remains_local(self):
+        origin=r.extension('process_origin')
+        data=dict(cwd=str(r.ROOT),hook_event_name='UserPromptSubmit',session_id=self.sid,
+                  turn_id='one',prompt='test ordinary start',transcript_path=str(self.path))
+        with patch.object(r,'origin',return_value=('cli','')),patch.dict(r.CFG,codex=True,antigravity=True),patch.object(
+                origin,'launcher',return_value='antigravity') as detect:
+            r.record('codex',data)
+            r.record('codex',data)
+            r.record('codex',dict(data,hook_event_name='PostToolUse',tool_name='shell'))
+            with patch.dict(r.CFG,antigravity=False):
+                r.record('codex',dict(data,turn_id='two'))
+            self.assertEqual(detect.call_count,1)
+        report=r.extension('report')
+        events=report.history(r)
+        self.assertNotIn('local_launcher',events[0])
+        self.assertNotIn('antigravity',r.git('log','--format=%B','main'))
+        self.assertNotIn('antigravity',json.dumps(events))
+        events=report.history(r,local=True)
+        self.assertEqual(events[0]['local_launcher'],'antigravity')
+        self.assertEqual(events[0]['local_role'],'cli')
+        self.assertNotIn('local_launcher',events[-1])
+        self.assertFalse(events[0].get('parent_round'))
+        self.assertEqual(events[0]['edge'],'root')
     def test_reject_unrecognized_filename_before_reading(self):
         with patch.object(r,'open_rollout',side_effect=AssertionError):
             with self.assertRaises(ValueError):self.lineage.bind(r,self.logs/'other.jsonl')

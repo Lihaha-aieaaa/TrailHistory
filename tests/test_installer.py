@@ -22,6 +22,17 @@ class Installer(unittest.TestCase):
         self.hook.write_bytes(self.old)
         (project/'model.js').write_text('let a=42;')
         self.args=['setup.py','install',str(project),'--scope','model.js','--codex','--scanner',str(recorder.SCANNER)]
+    def test_initial_empty_scope(self):
+        app=self.app
+        base=self.root/'game'
+        (base/'src').mkdir()
+        args=self.args[:4]+['src','--no-start','--scanner',str(recorder.SCANNER)]
+        with patch.object(sys,'argv',args):app.main()
+        r=app.loader()
+        self.assertEqual(r.read(r.HOME/'files.json'),{})
+        self.assertEqual(r.git('rev-list','--count','main'),'1')
+        self.assertTrue((r.HOME/'latest.html').is_file())
+        self.assertIsNone(r.snapshot('filesystem','local','change'))
     def test_bad_bootstrap(self):
         a=self.app
         with patch.object(a,'active',return_value=False),patch.object(a,'launch',side_effect=RuntimeError('fault')),patch.object(sys,'argv',self.args):

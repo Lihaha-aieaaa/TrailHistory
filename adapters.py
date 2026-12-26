@@ -1,5 +1,6 @@
 """Client boundaries. The recorder consumes the same event fields for push and pull clients."""
 import re
+from pathlib import Path
 from typing import NamedTuple
 
 class Adapter(NamedTuple):
@@ -151,6 +152,29 @@ def claude_hook(data,env):
                 output=stdout[-3000:] if isinstance(stdout,str) else '')
     return row
 
+def google_path(value):
+    if not isinstance(value,str) or not value.strip() or '\0' in value:
+        raise ValueError('Invalid hook path')
+    path=Path(value)
+    if '..' in path.parts:raise ValueError('Parent traversal')
+    return path
+
+def google_locations(args,ag,cwd,workspace):
+    """Check aliases before discarding tool arguments. Never infer paths from commands."""
+    if not isinstance(args,dict):raise ValueError('Invalid tool arguments')
+    files=('Path','TargetFile','file_path','path') if ag else ('file_path','path','TargetFile')
+    dirs=('Cwd','workdir') if ag else ('dir_path','workdir','Cwd')
+    result={}
+    for field,keys in [('file_path',files),('workdir',dirs)]:
+        values=[args[k] for k in keys if k in args]
+        if not values:continue
+        base=google_path(cwd)
+        target=base/google_path(values[0])
+        if result or any(base/google_path(v)!=target for v in values[1:]):raise ValueError('Ambiguous tool location')
+        if workspace and not target.is_relative_to(workspace):raise ValueError('Outside workspace')
+        result[field]=values[0]
+    return result
+
 def google_hook(kind,data,env):
     """Normalize the two distinct Google schemas. Discard responses and transcripts."""
     ag=kind=='antigravity'
@@ -161,8 +185,15 @@ def google_hook(kind,data,env):
         BeforeAgent='UserPromptSubmit',AfterTool='PostToolUse',AfterAgent='Stop')
     row=dict(cwd=data.get('cwd'),session_id=sid,hook_event_name=name[event])
     if not ag:signal(row,data,'prompt_response')
+    workspace=None
     if ag:
-        if len(data.get('workspacePaths') or [])>1:raise ValueError('Multiple workspaces')
+        if 'workspacePaths' in data:
+            paths=data['workspacePaths']
+            if not isinstance(paths,list) or len(paths)!=1:raise ValueError('Expected one workspace')
+            workspace=google_path(paths[0])
+            cwd=google_path(row['cwd'])
+            if not workspace.is_absolute() or not cwd.is_relative_to(workspace):raise ValueError('Outside workspace')
+            if cwd!=workspace:row['_workspace']=str(workspace)
         root=data.get('rootConversationId')
         if root and root!=sid:row.update(session_origin='subagent',parent_session=root)
     if name[event]=='UserPromptSubmit':
@@ -172,10 +203,17 @@ def google_hook(kind,data,env):
                if s.call_env and env.get(s.call_env) and env.get(s.parent_env)]
         if len(pairs)==1:row['_upstream'],row['_launcher'],row['_call']=pairs[0]
     elif name[event]=='PostToolUse':
-        call=(data.get('toolCall') or {}) if ag else data
+        call=data.get('toolCall') if ag else data
+        if not isinstance(call,dict):raise ValueError('Invalid tool call')
         tool=call.get('name' if ag else 'tool_name')
-        args=call.get('args' if ag else 'tool_input') or {}
-        row.update(tool_name=tool,tool_input=locations(args))
+        if not isinstance(tool,str) or not tool.strip():raise ValueError('Missing tool name')
+        args=call.get('args' if ag else 'tool_input',{})
+        row.update(tool_name=tool,tool_input=google_locations(args,ag,row['cwd'],workspace))
+        edits=(('write_file','edit_file','write_to_file','replace_file_content','multi_replace_file_content')
+               if ag else ('write_file','replace'))
+        if tool in edits:
+            if 'file_path' not in row['tool_input']:raise ValueError('Missing edit target')
+            row['tool_name']='edit'
         if tool==('run_command' if ag else 'run_shell_command'):
             code=None
             if ag:
@@ -189,6 +227,9 @@ def google_hook(kind,data,env):
 def google_round(r,kind,event):
     # Neither protocol provides a stable turn id. Reuse only the same open session.
     import uuid
+    if '_workspace' in event:
+        if not r.accepts_directory(event['_workspace']):return None
+        del event['_workspace']
     sid=event['session_id']
     current=r.read(r.HOME/'current'/r.fingerprint(kind+'|'+sid),{})
     active=r.relationship(current.get('round',''))

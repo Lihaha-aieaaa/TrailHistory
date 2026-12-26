@@ -1,5 +1,5 @@
 """One source selection for file discovery, hook routing and optional client readers."""
-import hashlib,json,os,stat
+import hashlib,json,os,stat,unicodedata
 from pathlib import Path
 
 def selection_stamp(root,rows,identity=None):
@@ -71,6 +71,36 @@ def eligible(r,part):
     return (part not in ('','.','..') and not part.startswith('.') and not r.BADNAME.search(part)
             and part.lower() not in r.SKIP and not part.lower().endswith(('.app','.bundle','.framework')))
 
+def excluded(cfg,path):
+    # Treat Unicode and case aliases as the same exclusion across filesystems.
+    def key(item):return unicodedata.normalize('NFC',Path(item).as_posix()).casefold()
+    target=key(path)
+    return any(target==part or target.startswith(part+'/') for part in map(key,cfg['excluded_files']))
+
+def exclusions(cfg,names):
+    if not names:return
+    selected=set()
+    for name in names:
+        p=Path(name)
+        if (p.anchor or len(p.parts)<2 or '..' in p.parts or name.endswith(('/','\\')) or '\\' in name and os.name!='nt'
+                or cfg['scope_types'].get(p.parts[0])!='directory'):
+            raise ValueError('Exclude a project-relative file inside a selected directory')
+        target=Path(cfg['root'])/p
+        if target.resolve()!=target or target.is_dir():raise ValueError('Expected an unlinked file, not a folder')
+        selected.add(p.as_posix())
+    cfg['excluded_files']=sorted(selected)
+
+def validate_initial(r,items):
+    """Allow a project before its first edit, without accepting ignored-only selections."""
+    if not r.SCOPE:raise ValueError('Select source files or directories')
+    for name in r.SCOPE-{Path(p).parts[0] for p in items}:
+        path=r.ROOT/name
+        if (r.CFG['scope_types'][name]=='directory' and eligible(r,name)
+                and not r.host.linked(path) and path.is_dir()):
+            with os.scandir(path) as entries:
+                if next(entries,None) is None:continue
+        raise ValueError('Choose an empty source directory or one with eligible files')
+
 def directory(r,folder):
     if not isinstance(folder,(str,Path)) or not folder:return False
     path=Path(folder)
@@ -80,6 +110,7 @@ def directory(r,folder):
         name=rel.parts[0]
         if name not in r.SCOPE or r.CFG.get('scope_types',{}).get(name,'directory')!='directory':return False
         if not all(eligible(r,part) for part in rel.parts):return False
+        if r.CFG.get('excluded_files') and excluded(r.CFG,rel):return False
     return path.resolve()==path
 
 def accepts(r,event):
@@ -130,5 +161,6 @@ def folders(r):
         else:
             for folder,dirs,files in os.walk(path,onerror=fail,followlinks=False):
                 current=Path(folder)
-                dirs[:]=[d for d in dirs if eligible(r,d) and not r.host.linked(current/d)]
+                dirs[:]=[d for d in dirs if eligible(r,d) and not r.host.linked(current/d)
+                         and not (r.CFG.get('excluded_files') and excluded(r.CFG,(current/d).relative_to(root)))]
                 yield current,files

@@ -30,6 +30,33 @@ class Projects(unittest.TestCase):
         return result.stdout
     def add(self):
         self.cmd('projects','add','second',self.second,'--scope','src','--codex')
+    def test_new_empty_directory_records_only_future_source(self):
+        scripts=self.second/'scripts'
+        scripts.mkdir()
+        self.cmd('projects','add','second',self.second,'--scope','scripts','--codex','--antigravity')
+        archive=self.other/'history.git'
+        self.assertEqual(r.read(self.other/'files.json'),{})
+        self.assertEqual(r.git('ls-tree','main',repo=archive),'')
+        self.assertTrue((self.second/'.agents/hooks.json').is_file())
+        self.assertTrue((self.second/'.codex/hooks.json').is_file())
+        (scripts/'intro.py').write_text('duration=25')
+        self.cmd('--project','second','capture')
+        self.assertEqual(r.git('ls-tree','-r','--name-only','main',repo=archive),'scripts/intro.py')
+        self.assertEqual(r.git('rev-list','--count','main',repo=archive),'2')
+    def test_empty_scope_cannot_bypass_exclusions(self):
+        for name,contents in [('private',False),('.hidden',False),('junk',True)]:
+            scope=self.second/name
+            scope.mkdir()
+            if contents:(scope/'draft.txt').write_text('unsupported')
+            self.cmd('projects','add','second',self.second,'--scope','src','--scope',name,'--codex',fail=True)
+            self.assertFalse(self.other.exists() or (self.second/'.codex/hooks.json').exists())
+    def test_excluded_file_is_exact(self):
+        (self.second/'src/folder').mkdir()
+        for name in ['src/folder','src/next/','src/../other','../outside.py','other/notes.py']:
+            self.cmd('projects','add','second',self.second,'--scope','src','--exclude-file',name,fail=True)
+            self.assertFalse(self.other.exists())
+        self.cmd('projects','add','second',self.second,'--scope','src','--exclude-file','src/private-local.py')
+        self.assertEqual(json.loads(self.cmd('projects','list','--json'))[1]['exclusions'],['src/private-local.py'])
     def event(self,root,kind,sid,**extra):
         env=extra.pop('env',{})
         data=dict(cwd=str(root/'src'),session_id=sid,turn_id='one',prompt='check sample code',
@@ -195,6 +222,8 @@ class Projects(unittest.TestCase):
 
     def test_cached_overview(self):
         self.add()
+        r.write(self.other/'codex.seen',dict(time=1234567890,action='start',extra='not copied'))
+        r.write(self.other/'antigravity.seen',dict(time=1234567888))
         self.cmd('pause',cwd=self.second)
         self.second.rename(self.root/'moved')
         rows=json.loads(self.cmd('projects','list','--json'))
@@ -202,6 +231,9 @@ class Projects(unittest.TestCase):
         self.assertEqual(rows[1]['state'],'paused')
         self.assertEqual(rows[1]['scope'],{'src':'directory'})
         self.assertEqual(rows[1]['files'],1)
+        self.assertEqual(rows[1]['clientEvents'],{'codex':1234567890})
+        self.assertNotIn('not copied',json.dumps(rows))
+        self.assertEqual(rows[0]['clientEvents'],{})
         self.assertFalse(rows[1]['sync'])
         self.assertNotIn('history.git',json.dumps(rows))
 

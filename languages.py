@@ -27,6 +27,10 @@ def translate(code,key):
     return key
 
 DESKTOP={
+    '已排除':('Excluded','已排除'),
+    '尚无事件':('No events yet','尚無事件'),
+    '最近事件':('Last event','最近事件'),
+    '请直接打开项目文件夹并检查客户端钩子授权。':('Open the project folder directly and check hook permissions in the client.','請直接開啟專案資料夾並檢查用戶端鉤子授權。'),
     '最近留档':('Last snapshot','最近留檔'),
     '项目与会话':('Project & sessions','專案與對話'),
     '导出与还原':('Export & restore','匯出與還原'),
@@ -238,6 +242,20 @@ DESKTOP={
 }
 
 WEB={
+    '进程来源':('Process origin','程序來源'),
+    '轮次未确认':('Round unconfirmed','回合未確認'),
+    '原生子会话':('Native child session','原生子對話'),
+    'CLI 主会话':('Main CLI session','CLI 主對話'),
+    '候选上游':('Possible parent','候選上游'),
+    '候选会话':('Possible session','候選對話'),
+    '最近动态':('Recent activity','最近動態'),
+    '最近一步':('Latest step','最近一步'),
+    '最近改动':('Latest change','最近變更'),
+    '最近本地验证':('Latest local check','最近本機驗證'),
+    '最近非零退出':('Last nonzero exit','最近非零結束碼'),
+    '刷新本地报告':('Refresh local report','重新整理本機報告'),
+    '刷新会清空搜索、任务和版本筛选。':('Refresh clears search, task and version filters.','重新整理會清除搜尋、任務和版本篩選。'),
+    '按回车跳到最近匹配的步骤':('Press Enter to jump to the latest match','按 Enter 跳至最近符合的步驟'),
     '本地候选':('Local suggestion','本機候選'),
     '补丁内容重合':('Matching patch lines','補丁內容重合'),
     '文件路径相符':('Matching file path','檔案路徑相符'),

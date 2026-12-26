@@ -106,7 +106,13 @@ def scope_panel(window,row,tr):
         ttk.Label(body,text=text,wraplength=480).pack(anchor='w',pady=3)
     label(row['root'])
     label(tr('私有同步' if row['sync'] else '仅本地')+'  ·  '+tr('已开启可选客户端读取' if row['sources'] else '已关闭可选客户端读取'))
-    if row.get('hooks'):label(tr('项目客户端')+'  ·  '+', '.join(row['hooks']))
+    if row.get('hooks'):
+        seen=row.get('clientEvents',{})
+        for hook in row['hooks']:
+            when=seen.get(hook)
+            label(hook.title()+'    '+(tr('最近事件')+'  '+time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(when))
+                                       if when else tr('尚无事件')))
+        if set(row['hooks'])-seen.keys():label(tr('请直接打开项目文件夹并检查客户端钩子授权。'))
     label(tr('记录范围')+'  ·  '+tr('文件数')+' '+str(row['files']))
     choices=ttk.Frame(body)
     choices.pack(fill='both',expand=True,pady=5)
@@ -117,6 +123,7 @@ def scope_panel(window,row,tr):
     listing.pack(side='left',fill='both',expand=True)
     for name,kind in sorted(row['scope'].items()):
         listing.insert('end',tr({'directory':'目录','file':'文件'}.get(kind,'类型未确认'))+'    '+name)
+    for name in row.get('exclusions',[]):listing.insert('end',tr('已排除')+'    '+name)
     if row['include_top']:label(tr('合规顶层文件也会自动纳入'))
     if row['updated']:
         label(tr('上次后台响应')+'  '+time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(row['updated']))+
@@ -361,7 +368,11 @@ def main():
             action(scope_row,'范围与活动…',lambda:scope_panel(window,row,tr))
             if managed and not archived:action(scope_row,'GitHub Actions…',lambda:dashboard.actions_panel(window,row,run,cli,tr))
         if modern and not archived:
-            note(details,tr('项目客户端')+'    '+('  ·  '.join(v.title() for v in row.get('hooks',[])) or '—')+
+            seen=row.get('clientEvents',{})
+            def hook_state(kind):
+                when=seen.get(kind)
+                return kind.title()+' '+(time.strftime('%m-%d %H:%M',time.localtime(when)) if when else tr('尚无事件'))
+            note(details,tr('最近事件')+'    '+('  ·  '.join(hook_state(v) for v in row.get('hooks',[])) or '—')+
                  ('    /    '+tr('已关联一个对话') if row.get('associated') else ''))
             session=line(details)
             if installed>=updater.version('0.9.0'):

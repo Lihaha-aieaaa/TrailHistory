@@ -4,6 +4,58 @@ import subprocess,sys,time,unittest
 import recorder as r
 
 class Watch(unittest.TestCase):
+    def test_privacy_block_waits_for_source_change_and_keeps_warning(self):
+        from unittest.mock import patch
+        from contextlib import nullcontext
+        case=test_recorder.Pilot()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        monitor=r.extension('monitor')
+        case.f.write_text('password'+' = "dummy-fixture"')
+        now=[0]
+        first=[]
+        def wait(timeout):
+            now[0]+=1
+            # An unrelated project root notification must not reopen the rejected source.
+            return now[0] in (17,29,38,63)
+        def tick():
+            if now[0] in (12,25,41,59):
+                first.append((r.COUNTS['source_reads'],(r.HOME/'capture.issue').exists()))
+            if now[0]==63:case.f.write_text('ok=1')
+            return now[0]<85
+        clock=type('Clock',(),dict(monotonic=lambda:now[0],time=lambda:0))
+        with patch.object(monitor,'time',clock),patch.object(r,'REPO',''),patch.object(
+                r.extension('watch_backend'),'open_watcher',return_value=nullcontext((lambda items:True,wait,{}))):
+            monitor.run(r,tick)
+        self.assertEqual(first,[(1,True)]*4)
+        self.assertFalse((r.HOME/'capture.issue').exists())
+        self.assertEqual(r.COUNTS['source_reads'],2)
+        self.assertEqual(r.git('show','main:pair-lab/maker.gd'),'ok=1')
+
+    def test_restart_after_reverting_rejected_addition(self):
+        from unittest.mock import patch
+        from contextlib import nullcontext
+        case=test_recorder.Pilot()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        added=case.f.with_name('local.gd')
+        added.write_text('password'+' = "temporary fixture"')
+        with self.assertRaises(r.SourceBlocked):
+            r.snapshot('filesystem','local','change')
+        added.unlink()
+        self.assertTrue((r.HOME/'capture.issue').is_file())
+        monitor=r.extension('monitor')
+        now=[0]
+        def wait(timeout):now[0]+=timeout
+        clock=type('Clock',(),dict(monotonic=lambda:now[0],time=lambda:0))
+        with patch.object(monitor,'time',clock),patch.object(r,'REPO',''),patch.object(
+                r.extension('watch_backend'),'open_watcher',return_value=nullcontext((lambda items:True,wait,{}))):
+            monitor.run(r,lambda:now[0]<12)
+        self.assertFalse((r.HOME/'capture.issue').exists())
+        # Counters restart with the worker. A verified no-op only needs metadata.
+        self.assertEqual(r.COUNTS['source_reads'],0)
+        self.assertEqual(r.head(),case.base)
+
     def test_slow_listing_waits_before_next_poll(self):
         from unittest.mock import patch
         from contextlib import nullcontext

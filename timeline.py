@@ -158,7 +158,7 @@ def diagnostics(data):
             +''.join(panels)+'<p id="no-quality" hidden>没有可归组的会话证据</p>'
             '<small>回复只记录是否收到信号。未读取原会话，未判定可以公开。</small></section>')
 
-def articles(events,data,task_data):
+def articles(events,data,task_data,*,local=False):
     selected={n:t['id'] for t in task_data['tasks'] for n in t['steps']}
     turns={t['round']:t for t in data['collaboration']['rounds']}
     parts=[]
@@ -185,18 +185,32 @@ def articles(events,data,task_data):
         if e['mode']=='subagent' and mode in ('角色未确认','上游未确认'):mode='子代理 · 上游未确认'
         edge=turn['edge'] if turn else ''
         kind='test' if e['action']=='test' else ('agent' if edge in ('call','native','declared') else 'hint' if edge in ('candidate','unresolved') else 'other')
-        candidate=e.get('candidate_session')
-        if candidate or e.get('candidate_conflict'):kind='hint'
+        candidate=e.get('candidate_session') if local else None
+        conflict=local and e.get('candidate_conflict')
+        file_hints=e.get('candidate_files',{}) if local else {}
+        if candidate or conflict or file_hints:kind='hint'
         changed=' data-change' if e['files'] else ''
         source=esc(e['source'])
         task_id=esc(selected.get(n,'hidden' if e.get('unconfirmed') else 'unassigned'))
         parts.append(f'<article id="s{n}" tabindex="-1" data-step="{n}" data-task="{task_id}" data-kind="{kind}" data-version="{version}" data-source="{source}"{changed}>'
-                     f'<div><small>#{n:02} · V{version:02}　{esc(e["utc"])}</small><h3>{label(e["source"])}　<span class="role">{mode}</span></h3>')
+                     f'<div><small>#{n:02} · V{version:02}　<time>{esc(e["utc"])}</time></small><h3>{label(e["source"])}　<span class="role">{mode}</span></h3>')
         if e.get('session'):parts.append(f'<small>会话 {esc(e["session"])}</small>')
         if candidate:
             reason={'patch':'补丁内容重合','file':'文件路径相符','directory':'工作目录相符'}[candidate['evidence']]
             parts.append(f'<small class="badge candidate">本地候选 · {label(candidate["client"])} <code>{esc(candidate["session"])}</code> · {reason}</small>')
-        elif e.get('candidate_conflict'):parts.append('<small class="badge candidate">多个候选会话，未确定关联</small>')
+        elif conflict:parts.append('<small class="badge candidate">多个候选会话，未确定关联</small>')
+        possible=source=='filesystem' and candidate and candidate['client']=='codex'
+        if local and (source=='codex' or possible):
+            prefix='候选会话 · ' if possible else ''
+            role={'cli':'CLI 主会话','subagent':'原生子会话'}.get(e.get('local_role'))
+            if role:parts.append(f'<small>{prefix}{role}</small>')
+            if e.get('local_launcher')=='antigravity':
+                parts.append(f'<small class="badge candidate">{prefix}Antigravity → Codex CLI · 进程来源 · 轮次未确认</small>')
+        if local and edge=='candidate':
+            upstream=turns.get(e.get('candidate_parent_round'))
+            if upstream and upstream is not turn:
+                first=upstream['steps'][0]
+                parts.append(f'<button class="jump badge candidate" data-jump="{first}">候选上游 · {label(upstream["source"])} #{first:02} ↗</button>')
         if e.get('trace'):parts.append(f'<small>协作链 {esc(e["trace"])}</small>')
         if turn and turn['parent']:parts.append(f'<small>上级轮次 {esc(turn["parent"])}</small>')
         parts.append(f'</div><div><b{original}>{esc(action)}</b>　<code>{e["commit"][:12]} · {esc(e["round"])}</code>')
@@ -205,7 +219,19 @@ def articles(events,data,task_data):
             parts.append('<p><code>'+esc(e['result'])+'</code></p>')
             if e['files']:parts.append('<p>同时观察到源码变化，测试对应版本待核对。</p>')
         if e['files']:parts.append('<p class="muted">仅记录触发来源 · 实际修改作者未确认</p>')
-        for f in e['files']:parts.append('<p><code>'+esc(f)+'</code></p>')
+        for f in e['files']:
+            parts.append('<p><code class="file">'+esc(f)+'</code></p>')
+            name=f.partition('\t')[2]
+            if name not in file_hints:continue
+            hint=file_hints[name]
+            if hint is None:
+                parts.append('<small class="badge candidate">多个候选会话，未确定关联</small>')
+                continue
+            text=[label(hint['client']),'<code>'+esc(hint['session'])+'</code>']
+            role={'cli':'CLI 主会话','subagent':'原生子会话'}.get(hint.get('role'))
+            if role:text.append(role)
+            if hint.get('launcher')=='antigravity':text.append('Antigravity → Codex CLI · 进程来源 · 轮次未确认')
+            parts.append('<small class="badge candidate">本地候选 · '+' · '.join(text)+' · 补丁内容重合</small>')
         if e.get('patch_omitted'):parts.append('<p>与其他任务共用文件，已省略包含上下文的补丁。</p>')
         if e.get('patch'):parts.append(f'<a href="{esc(e["patch"])}">查看这一步的补丁 ↗</a>')
         parts.append('</div></article>')
@@ -232,7 +258,7 @@ header{position:relative;isolation:isolate;overflow:hidden;background:linear-gra
 header small,header code,header a{color:#d8e4fc}header nav{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:center}
 header nav>div{display:flex;flex-wrap:wrap;gap:6px 15px;min-width:0;font-size:13px}
 .kicker{display:flex;align-items:center;color:white;font-weight:650;letter-spacing:.02em}.icon{width:40px;height:40px;margin:-4px 7px -4px -5px}
-.metrics{display:grid;grid-template-columns:repeat(4,1fr);margin:16px 0 12px;border-top:1px solid #ffffff36;padding-top:14px;gap:10px}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);margin:12px 0 9px;border-top:1px solid #ffffff36;padding-top:10px;gap:10px}
 .metrics b{font-size:26px;display:block;font-weight:600;line-height:1.25;font-variant-numeric:tabular-nums}.metrics span{color:#dde6fc;font-size:13px}
 .shortcuts{display:flex;gap:6px;overflow-x:auto;padding:9px 0}
 .shortcuts a,.steps-head a,.matches{white-space:nowrap;display:block;font-size:14px;font-weight:550;padding:6px 12px;border-radius:8px;text-decoration:none}
@@ -241,7 +267,23 @@ button,select,input{font:inherit;color:inherit;background:var(--surface);border:
 button,summary,select{cursor:pointer}button:hover,summary:hover,.shortcuts a:hover,.steps-head a:hover{background:var(--selected)}
 :focus-visible,article:focus{outline:3px solid #579be4;outline-offset:2px}
 .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px;margin-bottom:14px;position:sticky;top:6px;z-index:4;box-shadow:0 4px 14px #101e3910}
-#language{color:white;background:#354e7c;border-color:#ffffff48;font-size:14px;color-scheme:dark}
+#language,#reload{color:white;background:#354e7c;border-color:#ffffff48;font-size:14px;color-scheme:dark}
+#reload{margin-left:auto}#reload:hover{background:#456093}
+#recent{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+#recent button{flex:1 1 220px;text-align:left;padding:10px 14px;border-radius:12px;box-shadow:var(--shadow);font-size:14px}
+#recent small{display:flex;align-items:center;gap:6px}#recent small:before{content:"";background:var(--tone,var(--link));width:8px;height:8px;border-radius:2px}
+#recent code{margin-left:auto;color:var(--tone,var(--link));white-space:nowrap}
+#recent b{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-top:3px;font-weight:580;font-variant-numeric:tabular-nums}
+#recent .empty{margin:0 10px}
+@media(max-width:780px){
+.metrics>div{display:flex;align-items:center;gap:8px}.metrics span{line-height:1.35}
+#recent button{padding:8px 10px;font-size:13px}
+#recent small{font-size:12px;gap:4px}#recent small:before{width:6px;height:6px;flex:none}
+}
+@media(min-width:370px) and (max-width:780px){
+#recent button{flex-basis:calc(50% - 4px)}
+#recent b{white-space:normal;overflow-wrap:anywhere;line-height:1.35;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+}
 .toolbar select,.toolbar input,.toolbar label,.toolbar button{font-size:14px}.toolbar label{white-space:nowrap;display:flex;align-items:center}
 .toolbar select{flex:1 1 120px}#version{max-width:220px}#query{flex:1.6 1 180px;min-width:130px;background:var(--rail)}
 .toolbar input[type=checkbox]{accent-color:#2458ac}.matches{background:#2952aa;color:white;min-width:94px;text-align:center}.matches:hover{background:#163d87}
@@ -292,6 +334,7 @@ const $=id=>document.getElementById(id);
 const elements=selector=>Array.from(document.querySelectorAll(selector));
 const steps=elements('article'),versions=elements('.segment'),refs=elements('[data-ref]');
 const controls=['query','changes','version','client','kind','task'];
+const checks=new Map(elements('button.check').map(el=>[el.dataset.ref,el]));
 let texts=[];
 const catalogs=__WORDS__;
 const language=$('language');
@@ -325,16 +368,72 @@ const initial=new URLSearchParams(location.hash.slice(1)).get('lang');
 if(['en','zh-Hant','zh'].includes(initial))language.value=initial;
 language.addEventListener('change',applyLanguage);
 
+// Carry only built-in choices across a manual reload of the live local report.
+// Never persist search terms, task IDs, changing version numbers or custom clients.
+if($('reload')&&location.protocol==='file:'){
+  const saved=history.state?.trailFilters;
+  if(saved){
+    try{history.replaceState(null,'')}catch{}
+    for(const key of ['language','client','kind']){
+      if(Array.from($(key).options).some(o=>o.value===saved[key]&&!o.hasAttribute('data-custom')))$(key).value=saved[key];
+    }
+    $('changes').checked=saved.changes===true;
+  }
+  $('reload').hidden=false;
+  $('reload').addEventListener('click',()=>{
+    const client=$('client').selectedOptions[0];
+    const trailFilters={language:language.value,client:client&&!client.hasAttribute('data-custom')?client.value:'',
+                        kind:$('kind').value,changes:$('changes').checked};
+    for(const key of ['query','task','version'])$(key).value='';
+    $('client').value=trailFilters.client;
+    try{history.replaceState({trailFilters},'')}catch{}
+    location.reload();
+  });
+}
+
+function showRecent(name,step,detail='',tone=''){
+  const button=$('recent-'+name);
+  button.hidden=!step;
+  if(!step){delete button.dataset.jump;return}
+  button.dataset.jump=step.dataset.step;
+  button.className=tone;
+  button.querySelector('code').textContent='#'+step.dataset.step.padStart(2,'0')+' ↗';
+  button.querySelector('b').textContent=detail;
+  button.title=detail;
+}
+function recent(latest,change,check,failure){
+  $('recent-empty').hidden=!!latest;
+  showRecent('step',latest,latest&&latest.querySelector('time').textContent+' · '+latest.querySelector('b').textContent);
+  const files=change&&change.querySelectorAll('.file');
+  showRecent('change',change,files&&files[0].textContent+(files.length>1?' +'+(files.length-1):''),'ok');
+  for(const [name,step] of [['check',check],['failure',failure!==check&&failure]]){
+    if(!step){showRecent(name,null);continue}
+    const card=checks.get(step.dataset.step);
+    const warn=card.classList.contains('warn');
+    showRecent(name,step,(warn?localize('待核对')+' · ':'')+card.querySelector('span').textContent,
+               warn?'warn':card.classList.contains('bad')?'bad':'ok');
+  }
+}
 function update(){
   const q=$('query').value.trim().toLowerCase(), v=$('version').value, c=$('client').value, k=$('kind').value;
   const task=$('task').value;
   const changed=$('changes').checked, visible=new Set(), included=new Set();
+  let latest,change,check,failure;
   steps.forEach((item,i)=>{
     const show=(!task||item.dataset.task===task)&&(!changed||item.hasAttribute('data-change'))&&(!v||item.dataset.version===v)
        &&(!c||item.dataset.source===c)&&(!q||texts[i].includes(q))&&(!k||item.dataset.kind===k);
     item.hidden=!show;
-    if(show){visible.add(item.dataset.step);included.add(item.dataset.version)}
+    if(!show)return;
+    visible.add(item.dataset.step);included.add(item.dataset.version);
+    latest=item;
+    if(item.hasAttribute('data-change'))change=item;
+    const card=checks.get(item.dataset.step);
+    if(card){
+      check=item;
+      if(card.classList.contains('bad'))failure=item;
+    }
   });
+  recent(latest,change,check,failure);
   for(const block of elements('details')){
     block.open=Boolean(task||v||q||changed||c||k);
     block.hidden=!block.querySelector('article:not([hidden])');
@@ -357,7 +456,11 @@ function update(){
   }
   for(const panel of elements('[data-quality]'))panel.hidden=panel.dataset.quality!==task;
   $('no-quality').hidden=!task||!!document.querySelector('[data-quality]:not([hidden])');
-  for(const btn of elements('[data-task-select]'))btn.setAttribute('aria-pressed',String(btn.dataset.taskSelect===task));
+  const activeTask=task||latest?.dataset.task;
+  for(const btn of elements('[data-task-select]')){
+    btn.setAttribute('aria-pressed',String(btn.dataset.taskSelect===task));
+    if(btn.dataset.taskSelect===activeTask)centerInStrip(btn);
+  }
   for(const bar of versions)bar.setAttribute('aria-pressed',String(bar.dataset.select===v));
   $('checks').scrollTop=0;
   const relations=$('relations');
@@ -367,20 +470,24 @@ function update(){
   $('total').textContent=visible.size+' / '+steps.length+' '+localize('步');
   const count=(n,key)=>n+' '+(language.value==='en'&&n===1?localize(key).replace(/s$/,''):localize(key));
   $('overview').textContent=count(included.size,'个版本')+' · '+count(visible.size,'步');
-  const selected=versions.find(el=>el.dataset.select===v);
-  if(selected){
-    const strip=selected.parentElement;
-    strip.scrollLeft=selected.offsetLeft-strip.offsetLeft-strip.clientWidth/2+selected.clientWidth/2;
-  }
-  const first=Array.from(visible)[0],matrix=document.querySelector('.matrix');
+  const selected=versions.find(el=>el.dataset.select===(v||latest?.dataset.version));
+  if(selected)centerInStrip(selected);
+  const matrix=document.querySelector('.matrix');
   if(matrix){
-    const cell=matrix.querySelector('.dot[data-ref="'+first+'"]');
-    matrix.scrollLeft=cell?Math.max(0,cell.offsetLeft-matrix.offsetLeft-142):0;
+    const cell=matrix.querySelector('.axis[data-ref="'+latest?.dataset.step+'"]');
+    matrix.scrollLeft=cell?Math.max(0,cell.offsetLeft-matrix.offsetLeft-matrix.clientWidth+58):0;
   }
+}
+function centerInStrip(item){
+  const strip=item.parentElement;
+  strip.scrollLeft=item.offsetLeft-strip.offsetLeft-strip.clientWidth/2+item.clientWidth/2;
 }
 function reset(){for(const key of controls){const el=$(key);if(el.type==='checkbox')el.checked=false;else el.value=''}update()}
 for(const key of controls)$(key).addEventListener(key==='query'?'input':'change',update);
 $('clear').addEventListener('click',reset);
+$('query').addEventListener('keydown',e=>{
+  if(e.key==='Enter'&&!e.isComposing&&!$('recent-step').hidden)$('recent-step').click();
+});
 document.addEventListener('click',e=>{
   const el=e.target.closest('button');
   if(!el)return;
@@ -417,7 +524,11 @@ def document(path,obj,group,auto,data,languages,task_data,assessment,mark):
     omissions='' if obj['complete_range'] else '<p>部分历史缺失或含其他任务，无法完整重放。</p>'
     options,strip=version_select(data)
     task_choice,task_cards=task_controls(task_data)
-    sources=''.join(f'<option value="{esc(a)}">{label(a)}</option>' for a in actors)
+    sources=''.join(f'<option value="{esc(a)}"'+('' if a in NAMES else ' data-custom')+f'>{label(a)}</option>' for a in actors)
+    reload_button='<button hidden id="reload" title="刷新会清空搜索、任务和版本筛选。">↻ 刷新本地报告</button>' if auto else ''
+    recent=''.join(f'<button hidden id="recent-{name}"><small>{title_text}<code></code></small><b></b></button>'
+                   for name,title_text in [('step','最近一步'),('change','最近改动'),('check','最近本地验证'),('failure','最近非零退出')])
+    empty='没有符合筛选条件的步骤。' if events else '尚无记录。请修改并保存一个纳入留档的源文件，稍后刷新。'
     latest_checks=stats['sandbox_unavailable']+stats['tool_error']+stats['unknown']
     # Only static application labels are script input. No paths, commands or project event data.
     words=json.dumps(languages.WEB,ensure_ascii=False,separators=(',',':')).replace('<',r'\u003c')
@@ -430,7 +541,7 @@ def document(path,obj,group,auto,data,languages,task_data,assessment,mark):
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · TrailHistory</title><style>{STYLE}</style></head><body><main>
 <header><svg class="trail" viewBox="0 0 220 155" aria-hidden="true"><path d="M12 162V120H78V86H154V36H108V-6" stroke="#aed2ff" fill="none" stroke-width="7"/><path fill="#5fe8cc" d="M68 110h20v20H68zM145 28h18v18h-18z"/><path fill="#ffc246" d="M98 0h20v12H98z"/></svg>
-<nav><span class="kicker">{mark}TrailHistory v{esc(obj["trailhistory_version"])}</span>{links}{selector}</nav>
+<nav><span class="kicker">{mark}TrailHistory v{esc(obj["trailhistory_version"])}</span>{links}{reload_button}{selector}</nav>
 <h1>{title}</h1><small>{len(events)} 个步骤　·　{code} 步源码改动　·　按采集顺序排列，时间为 UTC</small>
 <div class="metrics"><div><b>{stats['versions']}</b><span>源码版本</span></div>
 <div><b>{stats['multiple_clients']}</b><span>有多客户端活动的版本</span></div>
@@ -440,8 +551,9 @@ def document(path,obj,group,auto,data,languages,task_data,assessment,mark):
 <nav class="shortcuts"><a href="#tasks">任务时间线</a><a href="#versions">源码版本</a><a href="#quality">会话诊断</a><a href="#activity">协作轨迹</a><a href="#evidence">验证记录</a><a href="#steps">步骤明细 ↓</a></nav>
 <div class="toolbar" aria-label="筛选步骤">{task_choice}{options}<select id="client" aria-label="客户端"><option value="">全部来源</option>{sources}</select>
 <select id="kind" aria-label="事件类型"><option value="">全部事件</option><option value="test">验证</option><option value="agent">子代理与接力</option><option value="hint">待核对关系</option></select>
-<input type="search" id="query" autocomplete="off" placeholder="搜索文件、会话或命令" aria-label="筛选">
+<input type="search" id="query" autocomplete="off" placeholder="搜索文件、会话或命令" aria-label="筛选" title="按回车跳到最近匹配的步骤">
 <label><input type="checkbox" id="changes">只看改动</label><button id="clear">重置</button><a href="#steps" class="matches" aria-label="步骤明细" title="步骤明细" id="total" aria-live="polite"></a></div>
+<section id="recent" aria-label="最近动态">{recent}<p id="recent-empty" class="empty" hidden>{empty}</p></section>
 <section class="panel" id="tasks"><div class="row"><h2>任务时间线</h2><span class="muted">{len(task_data['tasks'])} 个任务 · {len(task_data['unassigned'])} 步未关联</span></div>
 <p class="muted">按同一会话的协作链、已确认接力或指定任务归组。候选单列，交错步骤不并入。筛选只改变显示，文件仍含完整报告。</p>
 <div class="task-strip">{task_cards}</div></section>
@@ -456,8 +568,8 @@ def document(path,obj,group,auto,data,languages,task_data,assessment,mark):
 <p class="muted">{stats['changes_without_result']} 个改动版本缺少单独的本地测试退出结果。退出码只反映命令结束状态。CI 单独按完整源码树匹配，无法确认运行环境或每个检查的覆盖范围。</p>
 {checks(data['versions'],data['actions'])}</section>
 <div class="row steps-head" id="steps"><h2>步骤明细</h2><a href="#tasks">↑ 任务时间线</a></div>
-<p id="no-steps" class="empty" hidden>{'没有符合筛选条件的步骤。' if events else '尚无记录。请修改并保存一个纳入留档的源文件，稍后刷新。'}</p>
-{articles(events,data,task_data)}
+<p id="no-steps" class="empty" hidden>{empty}</p>
+{articles(events,data,task_data,local=auto)}
 <footer><small>BUILD {esc(obj['build'])}　·　仅供本地核对</small>
 <small>起点 <code>{esc(obj['base'] or '本地历史已截短')}</code>　终点 <code>{esc(obj['head'])}</code></small></footer>
 </main><script>{script}</script></body></html>'''

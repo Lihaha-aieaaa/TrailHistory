@@ -42,7 +42,8 @@ def run(root):
     marker=b'OUTSIDE_SCOPE_SENTINEL_4935'
     (src/'.env').write_bytes(marker)
     (project/'outside.py').write_bytes(marker)
-    cmd(*setup,'install',project,'--scope','src','--no-start')
+    (src/'local.py').write_bytes(marker)
+    cmd(*setup,'install',project,'--scope','src','--exclude-file','src/local.py','--no-start')
     # A second handle must see real contention on precisely the same byte.
     import importlib.util
     spec=importlib.util.spec_from_file_location('platform_host',store/'host.py')
@@ -60,6 +61,7 @@ def run(root):
         assert not host.running(store)
     initial=head()
     assert len(read('files.json'))==402
+    assert 'src/local.py' not in read('files.json')
     assert b'TrailHistory' in cmd(tool,'status')
     assert b'local-only' in cmd(*cli,'status')
     process=subprocess.Popen([*cli,'watch'],env=env,cwd=project)
@@ -107,8 +109,10 @@ def run(root):
     out=root/'重放 demo'
     cmd(sys.executable,'-IB',report/'replay.py','--out',out)
     for path in src.iterdir():
-        if path.name!='.env':assert (out/'src'/path.name).read_bytes()==path.read_bytes()
-    assert not (out/'src/other.js').exists() and not (out/'src/.env').exists()
+        restored=out/'src'/path.name
+        if path.name in ('.env','local.py'):assert not restored.exists()
+        else:assert restored.read_bytes()==path.read_bytes()
+    assert not (out/'src/other.js').exists() and not (out/'outside.py').exists()
     # A separate CLI process starts the watcher, then exits. Check a second project too.
     other=root/'second'
     other.mkdir()

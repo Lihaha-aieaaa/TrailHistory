@@ -38,6 +38,9 @@ jobs:
           with open(os.environ['GITHUB_PATH'],'a') as out: print(dest,file=out)
       - run: node tests/bridge.mjs python
       - run: python -IB selftest.py
+      - name: Verify parent process lookup on this OS
+        if: runner.os != 'macOS'
+        run: python -B -m unittest discover -s tests -p test_process_origin.py -v
       - if: runner.os == 'macOS'
         run: python -IB test_suite.py
       - run: python -IB tests/portable.py

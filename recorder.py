@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 VERSION='1.0.0-rc.5'
-RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','launcher.py','artwork.py')
+RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -51,6 +51,7 @@ def repo_file(rel):
 def allowed(rel):
     p=Path(rel)
     if p.is_absolute() or not p.parts or '..' in p.parts or BADNAME.search(rel):return False
+    if CFG.get('excluded_files') and scope.excluded(CFG,p):return False
     kind=CFG.get('scope_types',{}).get(p.parts[0])
     if kind and kind!=('file' if len(p.parts)==1 else 'directory'):return False
     if p.parts[0] in SCOPE and repo_file(rel):return True
@@ -86,12 +87,23 @@ def write(path,data):
 def read(path,default=None):
     return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else default
 
+class SourceBlocked(RuntimeError):
+    """A deterministic privacy rejection. Retry only after the selection changes."""
+    inventory=None
+
+def rejection_key(items):
+    # Never persist paths or source contents from a rejected batch.
+    values=[items,CFG.get('reviewed_lines'),VERSION]
+    return hashlib.sha256(json.dumps(values,sort_keys=True).encode()).hexdigest()
+
 def execute(argv,cwd=None,timeout=60,stdin=None):
     env=host.environment()
     env.update(GIT_CONFIG_GLOBAL=os.devnull,GIT_CONFIG_NOSYSTEM='1',GIT_ATTR_NOSYSTEM='1',GIT_TERMINAL_PROMPT='0',
                GH_PROMPT_DISABLED='1',GH_NO_UPDATE_NOTIFIER='1',GH_HOST='github.com',LC_ALL='en_US.UTF-8')
     p=subprocess.run(argv,cwd=cwd or HOME,capture_output=True,input=stdin,env=env,timeout=timeout)
     if p.returncode:
+        if p.returncode==23 and argv[0]==str(SCANNER) and '--exit-code=23' in argv:
+            raise SourceBlocked('Source scanner found a sensitive pattern')
         err=p.stderr.decode(errors='replace').lower()
         info=[k for k in ('authentication','permission denied','not found','not permitted','could not resolve','failed to connect','rejected','denied','non-fast-forward','unable to access','shallow','timed out','403','401','404','certificate','lock','index','not a git') if k in err]
         raise RuntimeError(f'{Path(argv[0]).name} exit {p.returncode} '+','.join(info))
@@ -122,7 +134,7 @@ def copy_checked(out,items,names=None):
         if len(b)!=st[0] or len(b)>1024*1024:raise RuntimeError('source changed during read')
         s=b.decode('utf-8')
         if blocked_source(rel,s) or BLOCK.search(rel) or Path.home().name.lower() in (s+'\n'+rel).lower():
-            raise RuntimeError('sensitive pattern: '+rel)
+            raise SourceBlocked('sensitive pattern in selected source')
         dest=out/rel;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         dest.write_bytes(b);dest.chmod(0o700 if st[3]&0o111 else 0o600)
     if inventory()!=items:raise RuntimeError('unstable file set, retry')
@@ -130,7 +142,7 @@ def copy_checked(out,items,names=None):
     scan(out)
 
 def scan(out):
-    execute([str(SCANNER),'dir','--redact','--no-banner','--ignore-gitleaks-allow','--config',str(Path(__file__).resolve().with_name('gitleaks.toml')),str(out)],timeout=40)
+    execute([str(SCANNER),'dir','--redact','--no-banner','--exit-code=23','--ignore-gitleaks-allow','--config',str(Path(__file__).resolve().with_name('gitleaks.toml')),str(out)],timeout=40)
 
 def git(*args,repo=None,stdin=None,timeout=60):
     return execute([GIT,'--git-dir='+str(repo or HOME/'history.git'),
@@ -247,6 +259,10 @@ def round_link(kind,task,data,start):
         if existing.get('accepted_prompt')==repeat:return None
     text=prompt_text(raw) if start and not child else ''
     role,group=tags(text)
+    launcher=''
+    if (start and not child and not existing and kind=='codex' and mode=='cli'
+            and CFG.get('antigravity') and adapters.enabled('codex',CFG)):
+        launcher=extension('process_origin').launcher()
     matched=''
     if start and not child and spec.prompt_match and mode in ('kimi-cli','app-cli'):
         # Missing or malformed optional evidence must not block prompt capture.
@@ -263,6 +279,7 @@ def round_link(kind,task,data,start):
         relation=extension('lineage').resolve(HOME,kind,sid,task,mode,parent,manual,data.get('_launcher'),
                                              matched,group,not (raw and not text),upstream,data.get('_native_round'))
         link=dict(agent=kind,session=sid,role=role,round=task,time=int(time.time()),**relation)
+        if launcher:link['local_launcher']=launcher
         edge=link['edge']
         link.update(extension('originals').reference(context(),kind,data))
         calls=extension('calls')
@@ -355,15 +372,30 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
         if initial is not None and (base or kind!='baseline'):raise ValueError('Unexpected initial inventory')
         if prev is None:prev={}
         now=prev if metadata_only else (initial if initial is not None else inventory())
+        rejected=read(HOME/'capture.issue',{})
+        if rejected.get('rejected') and (metadata_only or rejected['rejected']==rejection_key(now)):
+            # All workers and hooks share this check while holding capture.lock.
+            # A passing test must not be attached to a stale, pre-rejection tree.
+            err=SourceBlocked('sensitive pattern in selected source')
+            err.inventory=now
+            raise err
         delta=[n for n,v in now.items() if prev.get(n)!=v]
         removed=prev.keys()-now.keys()
         if len(removed)>max(5,len(prev)//12):raise RuntimeError('large removal requires review')
-        refresh=bool(delta or removed)
+        # A selected but still empty source directory needs one baseline tree.
+        refresh=bool(delta or removed) or initial is not None
+        if rejected and not metadata_only and not refresh:notice('capture')
         if not refresh and action!='test':return
         extension('storage').guard(context())
         if refresh:
-            tree,paths=changed_tree(base,now,delta,removed)
-            if not paths and action!='test':
+            try:tree,paths=changed_tree(base,now,delta,removed)
+            except SourceBlocked as exc:
+                exc.inventory=now
+                with contextlib.suppress(OSError):
+                    write(HOME/'capture.issue',dict(time=int(time.time()),problem=str(exc),rejected=rejection_key(now)))
+                raise
+            if rejected:notice('capture')
+            if base and not paths and action!='test':
                 write(inventory_path,now);return
             if trigger:
                 event_info=trigger(paths)
@@ -464,6 +496,8 @@ def record(kind,data,metadata_only=False):
                     closed['reply_observed']=True
                     write(HOME/'graph.json',dict(revision=time.time_ns()))
                 write(HOME/'links'/(e[1]+'.json'),closed)
+        if not (metadata_only and e[2]=='edit'):
+            write(HOME/(kind+'.seen'),dict(time=int(time.time()),action=e[2]))
         if metadata_only:
             if e[2]=='test':snapshot(*e,label=link_label(link),metadata_only=True)
             # The polling adapter tracks its own heartbeat, even for batched edits.
@@ -474,9 +508,9 @@ def record(kind,data,metadata_only=False):
             if not fresh and e[2]=='edit':
                 try:extension('associations').hook(context(),kind,data)
                 except Exception as exc:notice('association',exc)
-        write(HOME/(kind+'.seen'),dict(time=int(time.time()),action=e[2]))
-        notice('capture')
-    except Exception as exc:notice('capture',exc)
+        notice('hook')
+    except SourceBlocked:pass  # The shared rejection is cleared only by a verified capture.
+    except Exception as exc:notice('hook',exc)
 
 def build_id():
     h=hashlib.sha256()
@@ -530,7 +564,7 @@ def command(argv):
         print('Paused' if (HOME/'paused').exists() or (HOME/'storage.issue').exists() else 'Enabled',URL)
         print('HEAD',head()[:12],'verified remote',(synced() or '-')[:12],'files',len(read(HOME/'files.json',{})))
         print('Last step',last.get('tool'),last.get('step'),last.get('count'),'changed files')
-        for f in ('heartbeat.json','claude.seen','codex.seen','deepseek.seen','kimi-cli.seen','kimi-app.seen','zcode.seen','watch.issue','projects.issue','launches.issue','storage.issue','report.issue','sources.issue','kimi-cli.issue','kimi-app.issue','zcode.issue','prompt.json','capture.issue','push.issue'):
+        for f in ('heartbeat.json','claude.seen','codex.seen','deepseek.seen','gemini.seen','antigravity.seen','kimi-cli.seen','kimi-app.seen','zcode.seen','watch.issue','projects.issue','launches.issue','storage.issue','report.issue','sources.issue','kimi-cli.issue','kimi-app.issue','zcode.issue','prompt.json','capture.issue','hook.issue','push.issue'):
             val=read(HOME/f)
             if val: print(f, time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(val['time'])),{k:v for k,v in val.items() if k!='time'})
     elif args.action=='log':print(git('-c','core.quotepath=false','log','-20','--format=%h %as %s','--stat','main'))

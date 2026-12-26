@@ -78,6 +78,7 @@ struct Project: Decodable {
     let files: Int
     let sync: Bool
     let hooks: [String]
+    let clientEvents: [String: Double]?
     let lastChange: Double?
     let associated: Bool?
     var title: String { URL(fileURLWithPath: root).lastPathComponent }
@@ -467,8 +468,20 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         }
         actions.addArrangedSubview(spacer())
         actions.addArrangedSubview(Click(t("项目设置…","Settings…","專案設定…"),symbol:"slider.horizontal.3") { [weak self] in self?.openManager(project.name) })
-        let box = stack([headline,summary,actions],vertical:true,spacing:7)
-        box.setCustomSpacing(12,after:summary)
+        var lines: [NSView] = [headline,summary]
+        if !project.hooks.isEmpty, let events = project.clientEvents {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "MM-dd HH:mm"
+            let status = project.hooks.map { name in
+                let stamp = events[name].map { formatter.string(from:Date(timeIntervalSince1970:$0)) }
+                return name.capitalized + "  " + (stamp ?? t("尚无事件","No events yet","尚無事件"))
+            }.joined(separator:"    ·    ")
+            let line = label(t("最近事件","Last event","最近事件")+"    "+status,12,.regular,secondary)
+            line.toolTip = status+"\n"+t("请直接打开项目目录并核对钩子授权。","Open the project folder directly and check hook permissions.","請直接開啟專案目錄並核對鉤子授權。")
+            lines.append(line)
+        }
+        let box = stack(lines+[actions],vertical:true,spacing:7)
+        box.setCustomSpacing(12,after:lines.last!)
         box.translatesAutoresizingMaskIntoConstraints = false
         let inside = card.contentView!
         inside.addSubview(box)
@@ -476,8 +489,8 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             box.trailingAnchor.constraint(equalTo:inside.trailingAnchor,constant:-20),
             box.topAnchor.constraint(equalTo:inside.topAnchor,constant:16),
             box.bottomAnchor.constraint(equalTo:inside.bottomAnchor,constant:-14),
-            headline.widthAnchor.constraint(equalTo:box.widthAnchor), actions.widthAnchor.constraint(equalTo:box.widthAnchor),
-            summary.widthAnchor.constraint(lessThanOrEqualTo:box.widthAnchor)])
+            headline.widthAnchor.constraint(equalTo:box.widthAnchor), actions.widthAnchor.constraint(equalTo:box.widthAnchor)]
+            + lines.dropFirst().map { $0.widthAnchor.constraint(lessThanOrEqualTo:box.widthAnchor) })
         return card
     }
     func display() {

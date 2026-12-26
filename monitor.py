@@ -24,7 +24,7 @@ def run(r,tick=None):
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as jobs, r.extension('watch_backend').open_watcher(r) as (register,wait,files):
         audit=beat=0
         interval=3
-        watching=False;observed=None;dirty_at=None;due=None
+        watching=False;observed=None;dirty_at=None;due=None;blocked=None
         while True:
             if tick and not tick():return
             now=time.monotonic()
@@ -40,12 +40,19 @@ def run(r,tick=None):
                 page=None
             if not (r.HOME/'paused').exists():
                 try:
-                    if now>=audit and (due is None or now<due):
+                    retry_blocked=blocked is not None and due is not None and now>=due
+                    if retry_blocked or (now>=audit and (due is None or now<due)):
                         items=r.inventory()
                         watching=register(items)
                         # A slow filesystem must still get the full idle interval.
                         now=time.monotonic()
-                        if (observed!=items or watching) and items!=r.read(r.HOME/'files.json',{}):
+                        if blocked==items:
+                            dirty_at=due=None
+                        elif blocked is not None or (observed is None and (r.HOME/'capture.issue').is_file()):
+                            # Includes a revert to the last committed tree. Clear the warning
+                            # only after a successful capture, including a verified no-op.
+                            if due is None:dirty_at=now;due=now+(2 if watching else 3.1)
+                        elif (observed!=items or watching) and items!=r.read(r.HOME/'files.json',{}):
                             if dirty_at is None:dirty_at=now
                             due=min(now+(2 if watching else 3.1),dirty_at+20)
                         observed=items
@@ -69,10 +76,16 @@ def run(r,tick=None):
                         watching=register(observed)
                         now=time.monotonic()
                         audit=now+(60 if watching else 3)
-                        dirty_at=due=None
-                        r.notice('capture')
+                        dirty_at=due=blocked=None
                     with r.lock('capture.lock'):last=r.reconcile()
                     r.notice('watch')
+                except r.SourceBlocked as exc:
+                    # Keep the exact rejected metadata in memory. A notification alone
+                    # must not reread a whole rejected batch every few seconds.
+                    blocked=observed=exc.inventory
+                    dirty_at=due=None
+                    audit=time.monotonic()
+                    last=None
                 except Exception as exc:
                     r.notice('watch',exc)
                     now=time.monotonic()

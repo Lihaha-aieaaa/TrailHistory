@@ -163,6 +163,7 @@ def install(a):
     cfg=dict(root=str(root),scope=sorted(set(a.scope)),scope_types=scope.selected(root,a.scope,a.selection_check),identity=[root.stat().st_dev,root.stat().st_ino],
         gh='',git=host.git_exe(),repo=a.github,repo_id=None,scanner=host.find_tool(a.scanner),python=sys.executable,
         manual=a.no_start or not host.MAC,codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity)
+    scope.exclusions(cfg,a.exclude_file)
     if a.autostart:
         require(not host.MAC and not a.no_start,'Autostart is for Windows and Linux desktop installations')
         cfg['autostart']=True
@@ -175,7 +176,7 @@ def install(a):
             tx.pop_all()
         if a.sources:(base/'sources.enabled').touch()
         items=r.inventory()
-        require(items and all(any(Path(p).parts[0]==s for p in items) for s in a.scope),'Scope contains no eligible source files')
+        scope.validate_initial(r,items)
         print('Eligible files:',len(items))
         r.snapshot('baseline','local','initial',initial=items)
         if a.github:remote.empty(r)
@@ -271,6 +272,7 @@ def main():
     p.add_argument('project')
     p.add_argument('--selection-check',help=argparse.SUPPRESS)
     p.add_argument('--scope',action='append',required=True,help='One top-level source folder or file. Repeatable.')
+    p.add_argument('--exclude-file',action='append',help='Exclude an exact file under a selected folder, e.g. src/local.py')
     p.add_argument('--scanner',default='gitleaks')
     p.add_argument('--sources',action='store_true',help='Read future project prompts and tool metadata from Kimi Code and ZCode')
     p.add_argument('--github',default='',help='Auto-sync to an empty private OWNER/REPO')

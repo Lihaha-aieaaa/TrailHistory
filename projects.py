@@ -61,13 +61,14 @@ def add(r,a):
             raise ValueError('Invalid top-level scope')
     cfg=dict(root=str(root),scope=sorted(set(a.scope)),scope_types=r.scope.selected(root,a.scope,a.selection_check),identity=[root.stat().st_dev,root.stat().st_ino],
              codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity,sources=a.sources)
+    r.scope.exclusions(cfg,a.exclude_file)
     with contextlib.ExitStack() as tx:
         store.mkdir(parents=True,mode=0o700)
         tx.callback(r.host.remove_tree,store)
         project=bind(r,a.name,cfg)
         if a.sources:(store/'sources.enabled').touch()
         items=project.inventory()
-        if not set(a.scope)<={Path(p).parts[0] for p in items}:raise ValueError('Empty or ineligible scope')
+        r.scope.validate_initial(project,items)
         project.snapshot('baseline','local','initial',initial=items)
         project.extension('report').build(project,None,store,True)
         r.extension('hooks').update(project.CFG,r.BASE/'recorder.py',tx)
@@ -90,7 +91,12 @@ def overview(r,records):
         if (home/'paused').exists():health='paused'
         if cfg.get('archived'):health='archived'
         hooks=[k for k in r.extension('hooks').PROJECT_HOOKS if cfg.get(k)]
+        seen={}
+        for hook in hooks:
+            stamp=r.read(home/(hook+'.seen'),{}).get('time')
+            if type(stamp) in (int,float) and 0<stamp<32503680000:seen[hook]=stamp
         rows.append(dict(name=name,root=cfg['root'],hooks=hooks,scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
+                         exclusions=cfg.get('excluded_files',[]),clientEvents=seen,
                          include_top=bool(cfg.get('include_top')),sync=bool(cfg.get('repo')),state=health,
                          files=len(r.read(home/'files.json',{})),mode=beat.get('mode'),
                          counts=beat.get('counts'),updated=beat.get('time'),build=beat.get('build'),
@@ -107,6 +113,7 @@ def main(r,argv):
     new.add_argument('path')
     new.add_argument('--selection-check',help=argparse.SUPPRESS)
     new.add_argument('--scope',action='append',required=True)
+    new.add_argument('--exclude-file',action='append',help='Exclude an exact file under a selected folder, e.g. src/local.py')
     new.add_argument('--claude',action='store_true')
     new.add_argument('--gemini',action='store_true')
     new.add_argument('--antigravity',action='store_true')

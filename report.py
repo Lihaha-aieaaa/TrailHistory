@@ -2,7 +2,7 @@
 import json,re,time,os,subprocess,tempfile,platform
 from pathlib import Path
 
-def history(r):
+def history(r,*,local=False):
     signals=r.extension('events')
     originals=r.extension('originals')
     legacy={}
@@ -28,6 +28,10 @@ def history(r):
                 call_id=link.get('call_id'),confidence=link.get('confidence'),candidate_parent_round=link.get('candidate_parent_round'),
                 candidate_parent_session=link.get('candidate_parent_session'),task=label,trace=link.get('trace'),edge=link.get('edge'),depth=link.get('depth',0),
                 parent_agent=link.get('parent_agent') or None,parent_round=link.get('parent_round') or None,action=action,files=[f for f in files if re.match(r"^[AMD]\t",f)] if parent else [])
+        if local and source=='codex' and link.get('agent')=='codex':
+            if link.get('mode') in ('cli','subagent'):metadata['local_role']=link['mode']
+            if link.get('mode')=='cli' and link.get('local_launcher')=='antigravity':
+                metadata['local_launcher']='antigravity'
         if link.get('reply_observed') is True:metadata['reply_observed']=True
         if originals.indexed(link):metadata['original_indexed']=True
         if link.get('retrospective'):metadata['retrospective']=True
@@ -110,7 +114,7 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
         r.extension('storage').guard(r)
         def collect():
             actions=r.extension('actions')
-            return history(r),actions.project(actions.load(r)),r.read(r.HOME/'graph.json',{}).get('revision',0)
+            return history(r,local=auto),actions.project(actions.load(r)),r.read(r.HOME/'graph.json',{}).get('revision',0)
         if auto:events,evidence,revision=collect()
         else:
             with r.lock('capture.lock'):events,evidence,revision=collect()

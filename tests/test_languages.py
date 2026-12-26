@@ -56,3 +56,64 @@ class Languages(unittest.TestCase):
         self.assertIn('prefers-color-scheme:dark',text)
         self.assertIn('class="icon"',text)
         self.assertNotIn('src="http',text)
+        self.assertIn('id="reload"',text)
+        for key in ('最近一步','最近改动','最近本地验证','最近非零退出','刷新本地报告'):
+            for word in (key,*languages.WEB[key]):self.assertIn(word,text)
+        for code in ('sessionStorage','setInterval(','fetch(','window.name','location.hash='):
+            self.assertNotIn(code,text)
+
+    def test_recent_targets_reuse_local_exit_evidence_and_escaped_files(self):
+        import base64,hashlib,quality,tasks,timeline,versions
+        event=dict(commit='a'*40,tree='b'*40,source='codex',round='local',action='test',
+                   mode='cli',utc='2026-01-01 12:34:56',files=[])
+        steps=[dict(event,action='edit',source='custom',files=['A\t<demo>.py']),
+               dict(event,result='pytest exit=1'),dict(event,source='kimi',result='pytest exit=2'),
+               dict(event,result='pytest exit=0')]
+        data=versions.analyze(steps,{'codex','kimi'})
+        groups=tasks.analyze(steps,data['collaboration'])
+        obj=dict(steps=steps,build='demo',base=None,head='a'*40,complete_range=True,trailhistory_version='test')
+        with tempfile.TemporaryDirectory() as tmp:
+            timeline.document(Path(tmp),obj,None,False,data,languages,groups,quality.assess(steps,data,groups),'')
+            page=(Path(tmp)/'index.html').read_text(encoding='utf-8')
+        self.assertNotIn('id="reload"',page)
+        self.assertLess(page.index('id="recent"'),page.index('id="tasks"'))
+        for name in ('step','change','check','failure'):
+            self.assertEqual(page.count(f'id="recent-{name}"'),1)
+        self.assertIn('<option value="custom" data-custom>',page)
+        self.assertIn('<code class="file">A\t&lt;demo&gt;.py</code>',page)
+        self.assertIn('class="check bad" data-jump="2"',page)
+        self.assertIn('class="check warn" data-jump="3"',page)
+        self.assertIn('class="check ok" data-jump="4"',page)
+        script=page.split('<script>')[1].split('</script>')[0]
+        self.assertNotIn('demo',script)
+        self.assertIn('sha256-'+base64.b64encode(hashlib.sha256(script.encode()).digest()).decode(),page)
+
+    def test_local_process_clues_do_not_promote_or_export_parentage(self):
+        import timeline,versions
+        event=dict(commit='a'*40,tree='b'*40,source='codex',action='shell',mode='cli',files=[],
+                   utc='2026-01-01 12:34:56',trace='e'*10,candidate_parent_round='1'*10)
+        steps=[dict(event,round='1'*10,source='antigravity',edge='root'),
+               dict(event,round='2'*10,confidence='inferred',local_launcher='antigravity',local_role='cli'),
+               dict(event,round='3'*10,edge='root',local_role='subagent'),
+               dict(event,round='4'*10,confidence='inferred',candidate_parent_round='5'*10,local_launcher='untrusted')]
+        data=versions.analyze(steps,{'codex','antigravity'})
+        page=timeline.articles(steps,data,dict(tasks=[]),local=True)
+        export=timeline.articles(steps,data,dict(tasks=[]))
+        for key in ('进程来源','轮次未确认','原生子会话','CLI 主会话','候选上游'):
+            self.assertIn(key,page)
+            self.assertIn(key,languages.WEB)
+        self.assertIn('Antigravity → Codex CLI',page)
+        self.assertNotIn('untrusted',page)
+        self.assertEqual(page.count('data-jump="1"'),1)
+        for text in ('Antigravity → Codex CLI','原生子会话','CLI 主会话','data-jump=','上级轮次'):
+            self.assertNotIn(text,export)
+        self.assertNotIn('上级轮次',page)
+        self.assertEqual([row['parent'] for row in data['collaboration']['rounds']],[None]*4)
+        for source,client,show in [('filesystem','codex',True),('filesystem','kimi',False),('manual','codex',False)]:
+            change=dict(event,round='local',source=source,files=['M\tfile.py'],local_role='cli',
+                        local_launcher='antigravity',candidate_session=dict(client=client,session='2'*12,evidence='file'))
+            local=timeline.articles([change],data,dict(tasks=[]),local=True)
+            self.assertEqual('候选会话 · CLI 主会话' in local,show)
+            self.assertEqual('候选会话 · Antigravity → Codex CLI' in local,show)
+            self.assertIn('实际修改作者未确认',local)
+            self.assertNotIn('候选会话',timeline.articles([change],data,dict(tasks=[])))

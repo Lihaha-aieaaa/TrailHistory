@@ -136,6 +136,44 @@ class Scope(unittest.TestCase):
                                        input='other work',origin={'kind':'user'}))+'\n')
         reader.poll()
         self.assertEqual(r.head(),self.case.base)
+    def test_excluded_file_is_not_opened_or_routed(self):
+        skip=self.selected/'local.py'
+        skip.write_text('test')
+        self.case.f.write_text('included')
+        with patch.dict(r.CFG,excluded_files=['pair-lab/local.py']),patch.object(
+                r.host,'open_source',wraps=r.host.open_source) as opened:
+            self.assertFalse(r.scope.accepts(r,dict(cwd=str(r.ROOT),tool_input=dict(file_path=str(skip)))))
+            self.assertNotIn('pair-lab/local.py',r.inventory())
+            r.snapshot('filesystem','local','change')
+            self.assertNotIn(skip,[c.args[0] for c in opened.call_args_list])
+            self.assertEqual(r.git('show','main:pair-lab/maker.gd'),'included')
+            skip.unlink()
+            skip.mkdir()
+            (skip/'nested.py').write_text('outside')
+            self.assertFalse(r.allowed('pair-lab/local.py/nested.py'))
+            self.assertFalse(r.allowed('pair-lab/LOCAL.py/nested.py'))
+            self.assertFalse(r.accepts_directory(skip))
+            self.assertNotIn('pair-lab/local.py/nested.py',r.inventory())
+
+    def test_hook_block_is_shared_and_metadata_cannot_clear_it(self):
+        self.case.f.write_text('password'+' = "sample placeholder"')
+        with patch.object(r.host,'open_source',wraps=r.host.open_source) as reads:
+            with self.assertRaises(r.SourceBlocked):r.snapshot('filesystem','local','change')
+            marker=r.HOME/'capture.issue'
+            before=marker.read_bytes()
+            self.assertNotIn(b'placeholder',before)
+            event=dict(cwd=str(r.ROOT),session_id='writer',turn_id='one',
+                       hook_event_name='PostToolUse',tool_name='shell',tool_input=dict(command='pytest'),
+                       tool_response=dict(exit_code=0))
+            for _ in range(4):r.record('antigravity',event)
+            self.assertEqual(reads.call_count,1)
+            self.assertEqual(r.read(r.HOME/'antigravity.seen')['action'],'test')
+            self.assertEqual(self.case.base,r.head())
+            r.record('kimi',dict(event,hook_event_name='UserPromptSubmit',session_id='example',tool_name=''),True)
+            self.assertEqual(marker.read_bytes(),before)
+            self.case.f.unlink()
+            r.snapshot('filesystem','local','change')
+            self.assertFalse(marker.exists())
 
     def test_optional_readers_skip_linked_files(self):
         for kind in ('index','session','database','sidecar'):
