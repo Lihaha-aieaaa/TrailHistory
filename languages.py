@@ -213,6 +213,14 @@ DESKTOP={
     '尚未核验':('Unchecked', '尚未核驗'),
     '此项目没有可选轮次':('No rounds available for this project', '此專案沒有可選輪次'),
     '核验本轮':('Check this round', '核驗本輪'),
+    '仅校验':('Verify only', '僅驗證'),
+    '按步骤还原…':('Restore step…', '依步驟還原…'),
+    '输入时间线步骤号。0 代表基线。':('Enter a timeline step number. Use 0 for the baseline.', '輸入時間軸步驟編號。0 代表基準版本。'),
+    '已核对 {steps} 步源码，未运行项目测试或验证运行环境。':('Verified source across {steps} steps. Project tests and runtime checks were not run.', '已核對 {steps} 步原始碼，未執行專案測試或驗證執行環境。'),
+    '源码校验通过':('Source verified', '原始碼驗證通過'),
+    '校验失败':('Verification failed', '驗證失敗'),
+    'step outside range':('Step number is outside the report range.', '步驟編號超出報告範圍。'),
+    'choose a new output directory':('Choose a new output directory.', '請選擇新的輸出目錄。'),
 }
 
 WEB={
@@ -376,4 +384,6 @@ WEB={
     '仅随任务选择变化。复测指同标签命令非零退出、源码变化、再零退出，参数和修复效果仍需核对。':('Only the task filter applies. Rechecks show a nonzero exit, a source change and a zero exit under the same command label. Check arguments and outcomes.', '僅隨任務選擇變化。複測指同標籤命令非零退出、原始碼變化、再零退出，參數和修復效果仍需核對。'),
     '没有可归组的会话证据':('No grouped session evidence', '沒有可歸組的會話證據'),
     '回复只记录是否收到信号。未读取原会话，未判定可以公开。':('Only reply presence is recorded. No session content was read or cleared for public sharing.', '回覆只記錄是否收到訊號。未讀取原會話，未判定可以公開。'),
+    '外部工具':('External tool', '外部工具'),
+    '工具自报 · 未确认执行':('Tool claim · execution unverified', '工具自報 · 未確認執行'),
 }

@@ -4,6 +4,96 @@ import subprocess,sys,time,unittest
 import recorder as r
 
 class Watch(unittest.TestCase):
+    def test_slow_listing_waits_before_next_poll(self):
+        from unittest.mock import patch
+        from contextlib import nullcontext
+        case=test_recorder.Pilot()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        monitor=r.extension('monitor')
+        now=[0]
+        started=[]
+        def listing():
+            started.append(now[0])
+            now[0]+=9
+            return r.read(r.HOME/'files.json')
+        def wait(timeout):now[0]+=timeout
+        clock=type('Clock',(),dict(monotonic=lambda:now[0],time=lambda:0))
+        with patch.object(monitor,'time',clock),patch.object(r,'REPO',''),patch.object(
+                r.extension('watch_backend'),'open_watcher',return_value=nullcontext((lambda items:False,wait,{}))),patch.object(
+                r,'inventory',side_effect=listing),patch.object(r,'scan') as scan:
+            monitor.run(r,lambda:now[0]<34)
+        self.assertEqual(started,[0,12,27])
+        scan.assert_not_called()
+
+    def test_slow_start_and_failed_start_shutdown(self):
+        from unittest.mock import patch,Mock
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp,patch.object(r,'HOME',Path(tmp)),patch.dict(r.CFG,manual=True):
+            for healthy in (True,False):
+                now=[0]
+                proc=Mock(pid=321)
+                proc.poll.return_value=None
+                def beat(path,default):
+                    return dict(pid=321,build='current',time=time.time() if healthy and now[0]>=26 else 0)
+                def wait(timeout):
+                    self.assertTrue((r.HOME/'stop.request').is_file())
+                    return 0
+                def sleep(seconds):now[0]+=seconds
+                proc.wait.side_effect=wait
+                clock=type('Clock',(),dict(monotonic=lambda:now[0],sleep=sleep,time=time.time))
+                with patch('subprocess.Popen',return_value=proc),patch.object(r.host,'time',clock),patch.object(
+                        r,'read',side_effect=beat),patch.object(r,'build_id',return_value='current'):
+                    if healthy:
+                        r.host.background(r,'start')
+                        proc.wait.assert_not_called()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError,'startup failed'):r.host.background(r,'start')
+                        proc.wait.assert_called_once()
+                proc.terminate.assert_not_called()
+                self.assertFalse((r.HOME/'stop.request').exists())
+
+    def test_missing_ready_signal_reaps_only_the_launched_process(self):
+        from unittest.mock import patch,Mock
+        import tempfile
+        proc=Mock(pid=456)
+        proc.poll.return_value=None
+        proc.wait.side_effect=[subprocess.TimeoutExpired('watch',15),0]
+        with tempfile.TemporaryDirectory() as tmp,patch.object(r,'HOME',Path(tmp)),patch.dict(
+                r.CFG,manual=True),patch('subprocess.Popen',return_value=proc),patch.object(
+                r,'read',side_effect=OSError('invalid heartbeat')):
+            with self.assertRaisesRegex(OSError,'invalid heartbeat'):r.host.background(r,'start')
+            proc.kill.assert_called_once_with()
+            self.assertEqual(proc.wait.call_count,2)
+            self.assertFalse((r.HOME/'stop.request').exists())
+
+    def test_windows_lock_only_treats_contention_as_busy(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp,patch.object(r.host,'WINDOWS',True):
+            path=Path(tmp)
+            with patch.object(r.host,'windows_lock',return_value=False):
+                self.assertTrue(r.host.running(path))
+            with patch.object(r.host,'windows_lock',side_effect=PermissionError(13,'denied')):
+                with self.assertRaises(PermissionError):r.host.running(path)
+            with patch.object(r.host,'windows_lock',side_effect=OSError(0,'invalid')):
+                with self.assertRaises(OSError):r.host.running(path)
+
+    def test_startup_and_page_use_one_build_identity(self):
+        from unittest.mock import patch
+        from contextlib import nullcontext
+        case=test_recorder.Pilot()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        steps=iter([True,False])
+        last=dict(r.read(r.HOME/'last.json'),time=0)
+        with patch.object(r,'REPO',''),patch.object(r,'reconcile',return_value=last),patch.object(
+                r,'build_id',wraps=r.build_id) as build,patch.object(r.extension('watch_backend'),'open_watcher',
+                return_value=nullcontext((lambda files:False,lambda timeout:None,{}))):
+            r.extension('monitor').run(r,lambda:next(steps))
+            self.assertTrue((r.HOME/'latest.html').is_file())
+            self.assertEqual(build.call_count,1)
+
     def test_stop_waits_for_report(self):
         import threading
         from unittest.mock import patch
@@ -12,7 +102,7 @@ class Watch(unittest.TestCase):
         self.addCleanup(case.doCleanups)
         started=threading.Event()
         finished=threading.Event()
-        def render(*args):
+        def render(*args,**kwargs):
             started.set()
             time.sleep(.25)
             finished.set()

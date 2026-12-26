@@ -1,5 +1,5 @@
 """Local pointers only. Never discover sessions or construct a trace from history."""
-import argparse,hashlib,json,os,re,sqlite3,stat
+import argparse,hashlib,json,os,re,sqlite3
 from contextlib import closing
 from pathlib import Path
 
@@ -55,16 +55,8 @@ def indexed(link):
     return (not link.get('retrospective') and link.get('agent') in SUPPORTED and
             bool(link.get('rollout') or link.get('original') or link['agent'] in ('deepseek','zcode')))
 
-def safe(r,path):
-    if not path.is_absolute() or path.resolve(strict=True)!=path or r.host.linked(path):raise ValueError('linked')
-    st=path.lstat()
-    if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1:raise ValueError('not a regular file')
-    return st.st_dev,st.st_ino
-
-def header(r,path,identity,agent,sid,ref):
-    with r.host.open_source(path) as f:
-        st=os.fstat(f.fileno())
-        if (st.st_dev,st.st_ino)!=identity or st.st_nlink!=1:return 'unknown'
+def header(r,path,info,agent,sid,ref):
+    with r.host.open_source(path,expected=info) as f:
         for _ in range(64 if agent=='claude' else 1):
             limit=LIMIT-f.tell()
             if limit<=0:break
@@ -96,7 +88,6 @@ def header(r,path,identity,agent,sid,ref):
 def database(r,path,agent,sid):
     if agent=='deepseek':
         marker=path.with_name(hashlib.sha256(sid.encode()).hexdigest()+'.json')
-        safe(r,marker)
         with r.host.open_source(marker) as f:
             data=json.loads(f.read(8193))
             if data!={'id':sid,'database':str(path)} or f.tell()>8192:return 'mismatch'
@@ -135,7 +126,7 @@ def verify(r,link,show=False):
         if not isinstance(ref,dict):return dict(status='unknown')
         if agent in ('deepseek','zcode'):
             path=paths[agent]
-            identity=safe(r,path)
+            info=r.host.regular_file(path)
             status=database(r,path,agent,sid)
         else:
             key=ref.get('kind') if agent=='kimi' else agent
@@ -146,11 +137,11 @@ def verify(r,link,show=False):
             rel=relative_path(raw)
             if not rel or not valid(key,rel,sid):return dict(status='unknown')
             path=paths[key]/rel
-            identity=safe(r,path)
+            info=r.host.regular_file(path)
             if agent=='kimi':
-                status='file_only' if ref.get('identity')==list(identity) else 'mismatch'
-            else:status=header(r,path,identity,agent,sid,ref)
-        if safe(r,path)!=identity:return dict(status='unknown')
+                status='file_only' if ref.get('identity')==[info.st_dev,info.st_ino] else 'mismatch'
+            else:status=header(r,path,info,agent,sid,ref)
+        if not os.path.samestat(r.host.regular_file(path),info):return dict(status='unknown')
         if show and status in ('matched','file_only'):return dict(status=status,path=str(path))
         return dict(status=status)
     except FileNotFoundError:return dict(status='missing')

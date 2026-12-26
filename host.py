@@ -27,10 +27,12 @@ def environment():
     if WINDOWS:keys.update(('SYSTEMROOT','WINDIR','TEMP','TMP','USERPROFILE','LOCALAPPDATA','APPDATA','PATHEXT','COMSPEC'))
     return {k:v for k,v in os.environ.items() if k in keys}
 
-def linked(path):
-    try:info=path.lstat()
-    except FileNotFoundError:return False
+def linked_info(info):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info,'st_file_attributes',0)&stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+def linked(path):
+    try:return linked_info(path.lstat())
+    except FileNotFoundError:return False
 
 def remove_tree(folder):
     """Remove owned scratch data. Git for Windows leaves objects read-only."""
@@ -50,34 +52,62 @@ def scope_ok(root,item):
     return bool(item and not item.startswith('.') and not any(c in item for c in '/\\:')
                 and (root/item).exists() and not linked(root/item))
 
-def open_source(path):
-    # Do not follow junctions or symlinks. The caller also checks the opened
-    # file identity against the pre-scan, and rechecks the tree after copying.
-    if linked(path) or path.resolve(strict=True)!=path:raise RuntimeError('link detected')
+def regular_file(path):
+    """One rule for sources, client indexes, session files and database journals."""
+    info=path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or linked_info(info) or
+            not path.is_absolute() or path.resolve(strict=True)!=path):
+        raise ValueError('Expected an unlinked regular file')
+    return info
+
+def open_source(path,*,expected=None):
+    info=expected or regular_file(path)
     flags=os.O_RDONLY|getattr(os,'O_BINARY',0)|getattr(os,'O_NOFOLLOW',0)
-    return os.fdopen(os.open(path,flags),'rb')
+    stream=os.fdopen(os.open(path,flags),'rb')
+    try:
+        current=os.fstat(stream.fileno())
+        if current.st_nlink!=1 or not os.path.samestat(current,info):raise ValueError('File changed while opening')
+        return stream
+    except BaseException:
+        stream.close()
+        raise
+
+if WINDOWS:
+    import ctypes,msvcrt
+    from ctypes import wintypes
+    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+    for fn in (kernel.LockFile,kernel.UnlockFile):
+        fn.argtypes=[wintypes.HANDLE]+[wintypes.DWORD]*4
+        fn.restype=wintypes.BOOL
+else:import fcntl
+
+def windows_lock(handle,release=False):
+    # Keep the old CRT lock's byte range. Some runtimes lose the actual error in errno.
+    op=kernel.UnlockFile if release else kernel.LockFile
+    if op(msvcrt.get_osfhandle(handle.fileno()),0,0,1,0):return True
+    code=ctypes.get_last_error()
+    if not release and code==33:return False  # ERROR_LOCK_VIOLATION
+    raise ctypes.WinError(code)
 
 @contextlib.contextmanager
 def locked(path,timeout=None):
     with path.open('a+b') as handle:
-        if WINDOWS:import msvcrt
-        else:import fcntl
         deadline=None if timeout is None else time.monotonic()+timeout
         while True:
-            try:
-                if WINDOWS:
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
-                else:
+            if WINDOWS:
+                if windows_lock(handle):break
+            else:
+                try:
                     fcntl.flock(handle,fcntl.LOCK_EX|(fcntl.LOCK_NB if deadline is not None else 0))
-                break
-            except OSError as exc:
-                if exc.errno not in (errno.EAGAIN,errno.EACCES,errno.EDEADLK):raise
-                if deadline is not None and time.monotonic()>=deadline:
-                    raise TimeoutError('Busy: '+path.name) from exc
-                time.sleep(.05)
-        yield
-        # Closing releases both the Windows byte range and the POSIX flock.
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EAGAIN,errno.EACCES,errno.EDEADLK):raise
+            if deadline is not None and time.monotonic()>=deadline:
+                raise TimeoutError('Busy: '+path.name)
+            time.sleep(.05)
+        try:yield
+        finally:
+            if WINDOWS:windows_lock(handle,release=True)
 
 def cli_stdio():
     if WINDOWS:
@@ -89,34 +119,56 @@ def running(folder):
         with locked(folder/'watch.lock',timeout=0):return False
     except TimeoutError:return True
 
+def stop_watcher(folder):
+    """Cooperate with old and new watchers using their shared stop file and lock."""
+    with locked(folder/'control.lock',timeout=20):
+        stop=folder/'stop.request'
+        active=running(folder)
+        if active:
+            stop.touch()
+            with locked(folder/'watch.lock',timeout=20):pass
+        stop.unlink(missing_ok=True)
+        return active
+
 def background(r,action):
     """Manual installs use a detached watcher for this login, never signal a PID from disk."""
     import subprocess
     if not r.CFG.get('manual'):raise ValueError('Use the system service for this installation')
+    if action=='stop':
+        stop_watcher(r.HOME)
+        print('Watcher stopped')
+        return
     with locked(r.HOME/'control.lock',timeout=20):
         stop=r.HOME/'stop.request'
-        if action=='stop':
-            if running(r.HOME):
-                stop.touch()
-                with locked(r.HOME/'watch.lock',timeout=20):pass
-            stop.unlink(missing_ok=True)
-            print('Watcher stopped')
-            return
         if running(r.HOME):
             print('Watcher already running')
             return
         stop.unlink(missing_ok=True)
         options={'creationflags':subprocess.DETACHED_PROCESS|subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {'start_new_session':True}
+        since=time.time()
         with (r.HOME/'watch.log').open('ab') as log:
             proc=subprocess.Popen([r.CFG['python'],'-IB',str(r.BASE/'recorder.py'),'watch'],
                 cwd=r.HOME,stdin=subprocess.DEVNULL,stdout=log,stderr=log,**options)
-        until=time.monotonic()+20
-        while time.monotonic()<until:
-            if proc.poll() is not None:break
-            beat=r.read(r.HOME/'heartbeat.json',{})
-            if beat.get('pid')==proc.pid and beat.get('build')==r.build_id():
-                print('Watcher running',proc.pid)
-                return
-            time.sleep(.2)
-        if proc.poll() is None:proc.terminate()
-        raise RuntimeError('Watcher startup failed. Check watch.log')
+        # Readiness includes the first inventory. On slow disks it may outlast
+        # process initialization. Never accept an old heartbeat after PID reuse.
+        try:
+            until=time.monotonic()+60
+            while time.monotonic()<until and proc.poll() is None:
+                beat=r.read(r.HOME/'heartbeat.json',{})
+                if beat.get('pid')==proc.pid and beat.get('time',0)>=since:
+                    if beat.get('build')!=r.build_id():break
+                    print('Watcher running',proc.pid)
+                    return
+                time.sleep(.2)
+            raise RuntimeError('Watcher startup failed. Check watch.log')
+        except BaseException:
+            if proc.poll() is None:
+                # Let the supervisor drain its workers and release watch.log.
+                try:
+                    stop.touch()
+                    proc.wait(timeout=15)
+                except (OSError,subprocess.TimeoutExpired):
+                    proc.kill()
+                    proc.wait(timeout=5)
+                stop.unlink(missing_ok=True)
+            raise

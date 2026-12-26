@@ -1,6 +1,11 @@
 """Tools are data. Classify tests and decode result envelopes without executing them."""
 import re,json,os
 
+def unique_fields(pairs):
+    data=dict(pairs)
+    if len(data)!=len(pairs):raise ValueError('Duplicate status field')
+    return data
+
 def test_result(value,depth=0):
     """Read status from the tool envelope, never infer it from a passing test count."""
     if depth>6:return [],''
@@ -8,18 +13,23 @@ def test_result(value,depth=0):
         parts=[test_result(item,depth+1) for item in value]
         return [code for codes,_ in parts for code in codes],'\n'.join(out for _,out in parts)
     if isinstance(value,dict):
-        for key in ('exit_code','exitCode'):
-            if key in value:
-                code=str(value[key])
-                return [code if re.fullmatch(r'-?[0-9]{1,4}',code) else '?'],str(value.get('output',''))
-        for key in ('content','text'):
-            if key in value:return test_result(value[key],depth+1)
+        codes=[str(value[key]) for key in ('exit_code','exitCode') if key in value]
+        if codes:
+            if len(set(codes))>1:return ['?','?'],''
+            code=codes[0]
+            return [code if re.fullmatch(r'-?[0-9]{1,4}',code) else '?'],str(value.get('output',''))
+        if 'content' in value:return test_result(value['content'],depth+1)
+        # Only the typed Codex exec envelope carries a status. A command may print JSON.
+        text=value.get('text')
+        if value.get('type')=='input_text' and isinstance(text,str) and text.lstrip().startswith('{'):
+            try:row=json.loads(text,object_pairs_hook=unique_fields)
+            except (ValueError,RecursionError):return [],''
+            if (isinstance(row,dict) and isinstance(row.get('chunk_id'),str) and row['chunk_id']
+                    and 'exit_code' in row and isinstance(row.get('output'),str)):
+                return test_result(row,depth+1)
+        if isinstance(text,str):return [],text
         return [],str(value.get('output',''))
     if not isinstance(value,str):return [],''
-    # Codex exec can put a JSON result inside an input_text block.
-    if depth and value.lstrip().startswith(('{','[')):
-        try:return test_result(json.loads(value),depth+1)
-        except json.JSONDecodeError:pass
     return [],value
 
 def command_status(data,open_rollout):
@@ -122,9 +132,9 @@ def describe(kind,data,valid,open_rollout):
             if code is not None:codes=[code]
         summary=re.findall(r'(?:ℹ|#) (tests|pass|fail|skipped) (\d{1,6})\b',raw)
         details=' '.join([v for v in checks if v!='scope=compound'][:7])+' exit='+ (codes[0] if len(codes)==1 else '?')
-        if isinstance(result,dict) and codes in ([],['?']):
+        if isinstance(result,dict):
             error=result.get('tool_error')
-            if error is True or (kind in ('kimi','claude') and error is False):
+            if error is True or (kind in ('kimi','claude') and error is False and codes in ([],['?'])):
                 details+=' tool_error='+str(int(error))
         details+=''.join(' '+k+'='+v for k,v in summary[-4:])
         if 'scope=compound' in checks:details+=' scope=compound'

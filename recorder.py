@@ -5,8 +5,8 @@ import subprocess, sys, tempfile, time
 import importlib.util
 from pathlib import Path
 
-VERSION='0.9.0'
-RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py')
+VERSION='1.0.0-rc.1'
+RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -64,8 +64,10 @@ def accepts_directory(folder):
 
 def inventory():
     COUNTS['inventories']+=1
-    if not ROOT.is_dir() or ROOT.resolve()!=ROOT or not all((ROOT/n).is_file() for n in CFG.get('markers',[])):raise RuntimeError('project not accessible or wrong root')
-    if 'identity' in CFG and (ROOT.stat().st_dev,ROOT.stat().st_ino)!=tuple(CFG['identity']):
+    try:root=ROOT.lstat()
+    except FileNotFoundError:raise RuntimeError('project not accessible or wrong root') from None
+    if not stat.S_ISDIR(root.st_mode) or host.linked_info(root) or ROOT.resolve()!=ROOT or not all((ROOT/n).is_file() for n in CFG.get('markers',[])):raise RuntimeError('project not accessible or wrong root')
+    if 'identity' in CFG and (root.st_dev,root.st_ino)!=tuple(CFG['identity']):
         raise RuntimeError('project directory replaced')
     items={}
     for w,files in scope.folders(context()):
@@ -73,7 +75,7 @@ def inventory():
             p=w/n;r=p.relative_to(ROOT).as_posix()
             if not allowed(r):continue
             st=p.lstat()
-            if host.linked(p) or not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size>1024*1024:raise RuntimeError('unsafe link or oversized source: '+r)
+            if host.linked_info(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size>1024*1024:raise RuntimeError('unsafe link or oversized source: '+r)
             items[r]=[st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_mode,st.st_ino]
     if sum(x[0] for x in items.values())>32*1024**2:raise RuntimeError('source size limit')
     return items
@@ -197,10 +199,7 @@ def open_rollout(path,sid=None):
     if not path.is_relative_to(SESSIONS) or not check.relative_path(path.relative_to(SESSIONS).as_posix()):
         raise ValueError('Invalid session path')
     if sid and (not check.ID.fullmatch(sid) or not check.valid('codex',path,sid)):raise ValueError('Session mismatch')
-    identity=check.safe(context(),path)
     with host.open_source(path) as f:
-        s=os.fstat(f.fileno())
-        if identity!=(s.st_dev,s.st_ino) or s.st_nlink!=1:raise ValueError('Session file changed')
         yield f
 
 def origin(path,sid=None):
@@ -326,13 +325,31 @@ def valid_test_path(path):
 def paths_input(names):
     return b''.join(name.encode('utf-8')+b'\0' for name in names)
 
-def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=None):
+def changed_tree(base,now,delta,removed):
+    with tempfile.TemporaryDirectory(dir=HOME,prefix='scan-') as tmp:
+        stage=Path(tmp)
+        if delta:copy_checked(stage,now,delta)
+        if base:git('read-tree',base)
+        else:git('read-tree','--empty')
+        if removed:git('--work-tree='+str(stage),'update-index','--force-remove','-z','--stdin',stdin=paths_input(sorted(removed)))
+        if delta:
+            git('--work-tree='+str(stage),'--literal-pathspecs','add','-f','--pathspec-from-file=-','--pathspec-file-nul',stdin=paths_input(delta))
+        tree=git('write-tree')
+    paths=list(now) if not base else [p for p in git('diff','--name-only','-z',base,tree).split('\x00') if p]
+    if not all(allowed(p) for p in paths):raise RuntimeError('unexpected staged path')
+    return tree,paths
+
+def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=None,trigger=None):
     with lock('capture.lock'):
         path=HOME/'history.git'
         if not path.exists():
             if kind!='baseline':raise RuntimeError('baseline missing')
             execute([GIT,'init','--bare','-b','main',str(path)])
-        prev=read(HOME/'files.json')
+        inventory_path=HOME/'files.json'
+        if metadata_only:
+            if not inventory_path.is_file():raise RuntimeError('missing inventory')
+            prev={}
+        else:prev=read(inventory_path)
         if prev is None and kind!='baseline':raise RuntimeError('missing inventory')
         base=reconcile()['head'] if prev is not None else None
         if initial is not None and (base or kind!='baseline'):raise ValueError('Unexpected initial inventory')
@@ -341,22 +358,19 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
         delta=[n for n,v in now.items() if prev.get(n)!=v]
         removed=prev.keys()-now.keys()
         if len(removed)>max(5,len(prev)//12):raise RuntimeError('large removal requires review')
-        if not delta and not removed and action!='test':return
+        refresh=bool(delta or removed)
+        if not refresh and action!='test':return
         extension('storage').guard(context())
-        with tempfile.TemporaryDirectory(dir=HOME,prefix='scan-') as tmp:
-            stage=Path(tmp)
-            if delta:copy_checked(stage,now,delta)
-            if base:git('read-tree',base)
-            else:git('read-tree','--empty')
-            if removed:git('--work-tree='+str(stage),'update-index','--force-remove','-z','--stdin',stdin=paths_input(sorted(removed)))
-            if delta:
-                git('--work-tree='+str(stage),'--literal-pathspecs','add','-f','--pathspec-from-file=-','--pathspec-file-nul',stdin=paths_input(delta))
-            tree=git('write-tree')
-        paths=list(now) if not base else [p for p in git('diff','--name-only','-z',base,tree).split('\x00') if p]
-        changed=bool(paths)
-        if not changed and action!='test':
-            write(HOME/'files.json',now);return
-        if not all(allowed(p) for p in paths):raise RuntimeError('unexpected staged path')
+        if refresh:
+            tree,paths=changed_tree(base,now,delta,removed)
+            if not paths and action!='test':
+                write(inventory_path,now);return
+            if trigger:
+                event_info=trigger(paths)
+                if event_info:kind,task,action,details,label=event_info
+        else:
+            # A check with no source changes needs only a commit referencing the existing tree.
+            tree,paths=base+'^{tree}',[]
         if paths and action in ('stop','start'):action='checkpoint'
         examples=', '.join(paths[:2])[:100]
         title=f'[{kind} {task}] {action} '+(details if action=='test' else examples)
@@ -367,7 +381,7 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
         if BLOCK.search(text) or Path.home().name.lower() in text.lower():raise RuntimeError('unsafe metadata')
         commit=git('commit-tree',tree,*(['-p',base] if base else []),stdin=text.encode())
         git('update-ref','refs/heads/main',commit,base or '0'*40)
-        write(HOME/'files.json',now)
+        if refresh:write(inventory_path,now)
         write(HOME/'last.json',dict(head=commit,tool=kind,step=action,count=len(paths),time=int(time.time())))
         COUNTS['snapshots']+=1
         return commit
@@ -452,6 +466,8 @@ def record(kind,data,metadata_only=False):
                 write(HOME/'links'/(e[1]+'.json'),closed)
         if metadata_only:
             if e[2]=='test':snapshot(*e,label=link_label(link),metadata_only=True)
+            # The polling adapter tracks its own heartbeat, even for batched edits.
+            elif e[2]=='edit':return (*e,link_label(link)) if link else None
         elif e[2]=='start':snapshot('filesystem','local','change')
         else:snapshot(*e,label=link_label(link))
         write(HOME/(kind+'.seen'),dict(time=int(time.time()),action=e[2]))
@@ -473,10 +489,11 @@ def main():
     extension('projects').dispatch(context(),sys.argv[1:])
 
 def command(argv):
+    if argv[:1] in (['adapters'],['ingest']):return extension('protocol').main(context(),argv)
     if argv[:1]==['analyze']:return extension('versions').main(context(),argv[1:])
     if argv[:1] in (['share'],['storage'],['cleanup'],['actions'],['tasks'],['quality'],['originals']):return extension(argv[0]).main(context(),argv[1:])
     parser=argparse.ArgumentParser(description='项目源码历史')
-    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage','analyze','cleanup','actions','tasks','quality','originals'])
+    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage','analyze','cleanup','actions','tasks','quality','originals','adapters','ingest'])
     parser.add_argument('sha',nargs='?')
     parser.add_argument('--out')
     parser.add_argument('--standalone',action='store_true',help='include all tracked baseline sources for offline verification')

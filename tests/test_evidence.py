@@ -1,7 +1,7 @@
 """Version evidence must not turn a tool envelope into a verified test run."""
 import json,unittest
 from unittest.mock import patch
-import events,recorder as r,report,test_recorder,versions
+import adapters,events,recorder as r,report,test_recorder,versions
 
 class Signals(unittest.TestCase):
     def event(self,cmd,code=0):
@@ -36,6 +36,32 @@ class Signals(unittest.TestCase):
         self.assertEqual(self.event('pytest',False),('test','pytest exit=?'))
         self.assertEqual(self.event('pytest','0 extra'),('test','pytest exit=?'))
         self.assertEqual(self.event('pytest','９'),('test','pytest exit=?'))
+    def test_conflicting_exit_fields_are_not_a_pass(self):
+        for name,client in [('codex',{}),('claude',dict(prompt_id='turn')),
+                            ('gemini',dict(tool_name='run_shell_command',hook_event_name='AfterTool'))]:
+            for result in (dict(exit_code=0,exitCode=1),dict(exit_code=1,exitCode=0),dict(exit_code=False,exitCode=0)):
+                with self.subTest(name=name,result=result):
+                    raw=dict(hook_event_name='PostToolUse',session_id='sid',tool_name='Bash',tool_input={'command':'pytest'},
+                             tool_response=result)
+                    data=adapters.hook(name,raw|client,{})
+                    action,details=r.event(name,data)[2:]
+                    self.assertEqual(action,'test')
+                    self.assertIn('exit=?',details)
+    def test_json_in_ordinary_output_is_not_a_status_envelope(self):
+        for block in ({'text':'{"exit_code":0}'},{'type':'text','text':'{"exit_code":0,"chunk_id":"a"}'},
+                      {'type':'input_text','text':'{"exit_code":0}'},
+                      {'type':'input_text','text':'{"chunk_id":"a","exit_code":1,"exit_code":0}'}):
+            data=dict(tool_name='Bash',tool_input={'command':'pytest'},tool_response=[block])
+            with self.subTest(block=block):
+                self.assertEqual(r.event('codex',data)[3],'pytest exit=?')
+    def test_interrupted_tool_does_not_prove_success(self):
+        raw=dict(tool_name='Bash',tool_input={'command':'pytest'},
+                 tool_response={'exit_code':0,'tool_error':True})
+        action,text=r.event('claude',raw)[2:]
+        self.assertEqual((action,text),('test','pytest exit=0 tool_error=1'))
+        e={'source':'claude','files':[]}
+        report.result_fields(r,events,e,text,None)
+        self.assertEqual(versions.test_event(e,1)['result'],'tool_error')
 
 class Evidence(unittest.TestCase):
     def setUp(self):
@@ -48,6 +74,21 @@ class Evidence(unittest.TestCase):
     def analyzed(self):
         return versions.analyze(self.history(),r.extension('adapters').CLIENTS)
 
+    def test_verification_only_uses_existing_tree_and_does_not_rewrite_inventory(self):
+        tree=r.git('rev-parse','main^{tree}')
+        with patch.object(r,'inventory',wraps=r.inventory) as inv,patch.object(r,'scan',side_effect=AssertionError),\
+             patch.object(r,'git',wraps=r.git) as git,patch.object(r,'write',wraps=r.write) as writes:
+            for metadata_only in (True,False):
+                r.snapshot('codex','local','test','pytest exit=0',metadata_only=metadata_only)
+            self.assertEqual(inv.call_count,1)
+            self.assertEqual([c.args[0] for c in git.call_args_list],['commit-tree','update-ref']*2)
+            self.assertFalse(any(c.args[0].name=='files.json' for c in writes.call_args_list))
+        self.assertEqual([e['tree'] for e in self.history()],[tree,tree])
+        self.c.f.write_text('new')
+        r.snapshot('codex','local','test','pytest exit=1')
+        self.assertNotEqual(r.git('rev-parse','main^{tree}'),tree)
+        self.assertEqual(r.inventory(),r.read(r.HOME/'files.json'))
+
     def test_redacted_summary_and_version_binding(self):
         self.c.f.write_text('a')
         r.snapshot('codex','local','edit')
@@ -55,7 +96,7 @@ class Evidence(unittest.TestCase):
         self.c.f.write_text('b')
         r.snapshot('codex','local','test','pytest exit=7')
         data=self.analyzed()
-        self.assertEqual(data['format'],'trailhistory.versions/2')
+        self.assertEqual(data['format'],'trailhistory.versions/3')
         first,second=data['versions']
         test=first['tests'][0]
         self.assertEqual((test['command'],test['exit_code'],test['step'],test['evidence']),('node --test',0,2,'observed'))

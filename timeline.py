@@ -2,7 +2,7 @@
 import base64,hashlib,html,json
 
 esc=html.escape
-NAMES={'codex':'Codex','deepseek':'DeepSeek','claude':'Claude','kimi':'Kimi','zcode':'ZCode','gemini':'Gemini',
+NAMES={'external':'外部工具','codex':'Codex','deepseek':'DeepSeek','claude':'Claude','kimi':'Kimi','zcode':'ZCode','gemini':'Gemini',
        'antigravity':'Antigravity','filesystem':'文件监听','other':'其他任务','manual':'手动',
        'git':'Git 补录','note':'说明','request':'需求补录','backup':'历史备份'}
 ACTIONS={'delegation-pending':'上游未确认','prompt':'收到需求','subagent':'子代理事件','test':'验证',
@@ -12,7 +12,7 @@ EDGES={'root':'主会话','unknown':'角色未确认','call':'跨模型调用','
 OUTCOME={'passed':'退出成功','failed':'退出失败','unknown':'结果未知','tool_error':'工具错误','sandbox_unavailable':'沙箱受阻',
          'success':'CI 成功','failure':'CI 失败','timed_out':'CI 超时','cancelled':'CI 取消','skipped':'CI 跳过',
          'neutral':'CI 中立','action_required':'CI 需处理','stale':'CI 过期','startup_failure':'CI 未启动'}
-BASIS={'observed':'结束时观察到此版','concurrent_change':'同时有改动 · 待核对',
+BASIS={'reported':'工具自报 · 未确认执行','observed':'结束时观察到此版','concurrent_change':'同时有改动 · 待核对',
        'delayed':'延迟送达 · 待核对','compound':'复合命令 · 仅外层退出码'}
 TONES={'success':'ok','passed':'ok','failure':'bad','failed':'bad','timed_out':'bad','startup_failure':'bad'}
 
@@ -215,7 +215,8 @@ h2{font-size:19px;letter-spacing:-.02em}h3{font-size:15px}small,.muted,.empty{co
 small{display:block}code,.num,.axis,.segment,.kicker{font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.015em}
 code{overflow-wrap:anywhere;color:#496961}header,.panel,article,.toolbar{border:1px solid #dce6e0;border-radius:15px;background:white}
 header,.panel,article{padding:21px 24px;margin-bottom:14px}header{background:#113f39;color:white;border-color:#113f39;padding:25px 28px}
-header small,header code,header a{color:#d1e9de}header a{margin-left:15px;white-space:nowrap}header nav{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:center}
+header small,header code,header a{color:#d1e9de}header nav{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:center}
+header nav>div{display:flex;flex-wrap:wrap;gap:6px 15px;min-width:0}
 .kicker{color:#95e0bf;letter-spacing:.08em;font-weight:650}.icon{display:inline-block;vertical-align:middle;margin-right:9px}
 .metrics{display:grid;grid-template-columns:repeat(4,1fr);margin:20px 0 10px;border-top:1px solid #ffffff36;padding-top:16px;gap:10px}
 .metrics b{font-size:27px;display:block;font-weight:580;line-height:1.25}.metrics span{color:#cfe4dc;font-size:13px}
@@ -259,7 +260,7 @@ summary{background:#dcebe2;padding:12px;border-radius:9px;margin-bottom:9px}foot
 .dimensions>div:last-child{background:#fff7e7}.dimensions b{display:block;margin-bottom:5px}
 .dimensions code{display:block;margin-top:4px}
 [hidden]{display:none!important}
-@media(max-width:780px){.toolbar{position:static}.metrics{grid-template-columns:1fr 1fr}main{padding:12px 10px 60px}.panel,header,article{padding:15px}article{display:block}article>div+div{margin-top:10px}#version{width:100%;max-width:100%}.toolbar select{max-width:100%}.toolbar #client{flex:1}header a{margin:0 10px 0 0}html{scroll-padding:14px}.matrix{grid-template-columns:94px repeat(var(--steps),29px)}}
+@media(max-width:780px){.toolbar{position:static}.metrics{grid-template-columns:1fr 1fr}main{padding:12px 10px 60px}.panel,header,article{padding:15px}article{display:block}article>div+div{margin-top:10px}#version{width:100%;max-width:100%}.toolbar select{max-width:100%}.toolbar #client{flex:1}html{scroll-padding:14px}.matrix{grid-template-columns:94px repeat(var(--steps),29px)}}
 """
 
 SCRIPT=r"""

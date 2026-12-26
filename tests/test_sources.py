@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import patch
 import unittest,sqlite3,time,json,os
 import recorder as r, sources,report
 import test_recorder
@@ -9,6 +10,51 @@ class Apps(unittest.TestCase):
         case.setUp()
         self.addCleanup(case.doCleanups)
         self.f=case.f
+
+    def test_reader_uses_verified_delta_once(self):
+        reader=sources.Reader(r,r.HOME/'client')
+        reader.paths={'kimi-cli':reader.paths['kimi-cli']}
+        def edit(path,recorder,state,emit,*args):
+            emit('kimi','fixture','turn','activity','kimi-cli','',file='pair-lab/maker.gd')
+        with patch.object(sources,'kimi',edit),patch.object(r,'inventory',wraps=r.inventory) as inventory:
+            reader.poll()
+            self.assertEqual(inventory.call_count,0)
+            self.f.write_text('edit 1')
+            before=r.COUNTS['source_scans']
+            reader.capture()
+            self.assertEqual(inventory.call_count,2)
+            self.assertEqual(r.COUNTS['source_scans']-before,1)
+            title=r.git('log','-1','--format=%s')
+            self.assertTrue(title.startswith('[kimi '+r.fingerprint('fixture|turn')+']'),title)
+            self.assertIn('attribution=unknown',title)
+            reader.poll()
+            self.f.write_text('edit 2')
+            (r.ROOT/'model.js').write_text('batch')
+            reader.capture()
+            self.assertIn('[filesystem local]',r.git('log','-1','--format=%s'))
+            self.f.write_text('edit 3')
+            reader.capture()
+            self.assertIn('[filesystem local]',r.git('log','-1','--format=%s'))
+            self.assertEqual(inventory.call_count,6)
+
+    def test_reader_drops_conflicting_and_expired_hints(self):
+        reader=sources.Reader(r,r.HOME/'client')
+        reader.paths={'kimi-cli':reader.paths['kimi-cli']}
+        sessions=['first','second']
+        def edit(path,recorder,state,emit,*args):
+            for sid in sessions:
+                emit('kimi',sid,'turn','activity','kimi-cli','',file='pair-lab/maker.gd')
+        with patch.object(sources,'kimi',edit):
+            reader.poll()
+            self.f.write_text('two sessions')
+            reader.capture()
+            self.assertIn('[filesystem local]',r.git('log','-1','--format=%s'))
+            sessions.pop()
+            reader.poll()
+            self.f.write_text('late edit')
+            with patch.object(sources.time,'monotonic',return_value=time.monotonic()+15):
+                reader.capture()
+            self.assertIn('[filesystem local]',r.git('log','-1','--format=%s'))
 
     def test_apps(self):
         home=r.HOME/'client'
@@ -91,9 +137,10 @@ class Apps(unittest.TestCase):
             index.write_text(json.dumps(dict(sessionId=label,sessionDir=str(folder),workDir=str(r.ROOT)))+'\n')
             prompt=dict(type='turn.prompt',turnId=0,promptId='m1',input='Check first round',origin={'kind':'user'})
             rows=[prompt]
-            for i,err in enumerate([False,True]):
+            for i,err in enumerate([False,True,False]):
                 event=dict(type='tool.call',name='Bash',turnId='0' if i==0 else 0,toolCallId=str(i),args={'command':'node --test'})
                 result=dict(type='tool.result',toolCallId=str(i),result={'isError':err,'output':'Command failed with exit code: 42.'})
+                if i==2:result['result'].update(exitCode=0,exit_code=1)
                 rows.extend(dict(type='context.append_loop_event',event=e) for e in [event,result])
             wire.write_text(''.join(json.dumps(x|dict(time=now))+'\n' for x in rows))
             os.utime(wire,(now/1000,now/1000))
@@ -102,7 +149,8 @@ class Apps(unittest.TestCase):
         for mode in ('kimi-cli','kimi-app'):
             group=[x for x in events if x['mode']==mode]
             self.assertEqual({x['round'] for x in group},{r.fingerprint(mode+'|0')})
-            self.assertEqual([x.get('result') for x in group],[None,'node --test exit=? tool_error=0','node --test exit=? tool_error=1 · 工具错误，未确认测试执行'])
+            self.assertEqual([x.get('result') for x in group],[None,'node --test exit=? tool_error=0',
+                'node --test exit=? tool_error=1 · 工具错误，未确认测试执行','node --test exit=? tool_error=0'])
         self.assertNotIn('42.',r.git('log','--format=%B','main'))
 
     def test_zcode_direct_cli_and_promoted_input(self):

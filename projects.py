@@ -207,7 +207,7 @@ def parent_edit(r,kind,event,adapters):
 def dispatch(r,args):
     adapters=r.extension('adapters')
     if args[:1]==['projects']:return main(r,args[1:])
-    if args and args[0] in adapters.CLIENTS:
+    if args and args[0] in adapters.CLIENTS and adapters.CLIENTS[args[0]].delivery=='hook':
         if (r.HOME/'uninstalled').exists() or (r.HOME/'maintenance').exists():return
         try:
             event=adapters.hook(args[0],json.load(sys.stdin.buffer),os.environ)

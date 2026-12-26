@@ -72,12 +72,15 @@ def baseline(r,path,obj):
     obj['base_tree']=r.git('rev-parse',base+'^{tree}')
     empty=r.git('hash-object','-t','tree','--stdin',stdin=b'')
     (path/'base.patch').write_bytes(diff(r,empty,base,'--'))
-    locks={'package-lock.json','yarn.lock','pnpm-lock.yaml','uv.lock','requirements.txt','Cargo.lock'}
-    def lockfiles(rev):
-        return [p for p in r.git('-c','core.quotepath=false','ls-tree','-r','--name-only',rev).splitlines() if Path(p).name in locks]
+    replay=r.extension('replay')
+    git=replay.command(r.GIT,r.HOME/'history.git')
+    source,_=replay.trees(git,dict(baseline=obj['base_tree'],final=obj['steps'][-1]['tree']))
+    def lockfiles(label):
+        return [p for p in source[label]['files'] if p.rsplit('/',1)[-1] in replay.LOCKS]
     info=dict(export_host=dict(system=platform.system(),system_version=platform.release(),arch=platform.machine(),
               python=platform.python_version(),git=r.execute([r.GIT,'--version'])),
-              baseline_locks=lockfiles(base),final_locks=lockfiles(obj['head']),
+              format=replay.INVENTORY,source=source,runtime_verified=False,
+              baseline_locks=lockfiles('baseline'),final_locks=lockfiles('final'),
               omitted=['Untracked assets, private settings, installed dependencies and external services'],
               notice='Export host only. Runtime and test reproducibility are unverified.')
     (path/'environment.json').write_text(json.dumps(info,indent=2)+'\n')
@@ -86,8 +89,21 @@ def baseline(r,path,obj):
     if license_file.exists():(path/'LICENSE-TrailHistory').write_bytes(license_file.read_bytes())
     obj.update(source_replay=True,notice='Contains tracked baseline sources and patches. No full conversations or runtime environment.')
 
-def build(r,group,out,auto=False,standalone=False,task_id=None):
+def export_parent(r,out):
+    """Do not feed exported source and reports into a monitored working tree."""
+    out=r.extension('replay').unlinked(out)
+    registered=r.read(r.BASE/'projects.json',{})
+    roots=[r.ROOT,*(Path(v['root']) for v in registered.values())]
+    if r.BASE!=r.HOME:
+        primary=r.read(r.BASE/'settings.json',{}).get('root')
+        if primary:roots.append(Path(primary))
+    if any(out.is_relative_to(root) for root in roots):
+        raise ValueError('Choose an export folder outside registered projects')
+    return out
+
+def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=None):
     if group and not re.fullmatch('[a-zA-Z0-9_-]{1,24}',group):raise ValueError('invalid task')
+    if not auto:out=export_parent(r,out)
     # Pin the bare object store against compaction for exports. Capture only
     # needs to be locked while reading the index of commits.
     with r.lock('capture.lock' if auto else 'push.lock'):
@@ -123,7 +139,7 @@ def build(r,group,out,auto=False,standalone=False,task_id=None):
         task_data=tasks.analyze(events,data['collaboration'])
         quality=r.extension('quality')
         assessment=quality.assess(events,data,task_data)
-        info=dict(build=r.build_id(),analysis=data['summary'])
+        info=dict(build=running_build if auto and running_build else r.build_id(),analysis=data['summary'])
         if auto:
             with tempfile.TemporaryDirectory(dir=r.HOME) as tmp:
                 path=Path(tmp)
@@ -136,9 +152,11 @@ def build(r,group,out,auto=False,standalone=False,task_id=None):
                 return obj['head']
         out.mkdir(mode=0o700,parents=True,exist_ok=True)
         prefix=('task-'+task_id if task_id else 'group-'+group if group else 'project')
-        dest=out/(prefix+'-'+events[-1]['commit'][:10]+('-v8-'+info['build']+'-'+str(revision)+('-source' if standalone else '')))
-        if dest.exists():
-            if standalone:r.extension('replay').verify(dest,executable=r.GIT)
+        dest=out/(prefix+'-'+events[-1]['commit'][:10]+('-v10-'+info['build']+'-'+str(revision)+('-source' if standalone else '')))
+        replay=r.extension('replay')
+        if dest.exists() or replay.is_link(dest):
+            if standalone:replay.receipt(dest,executable=r.GIT,reuse=True)
+            else:replay.checked_files(dest,reuse=True,standalone=False)
             print(dest/'index.html')
             return dest
         with tempfile.TemporaryDirectory(dir=out) as temp:
@@ -155,7 +173,7 @@ def build(r,group,out,auto=False,standalone=False,task_id=None):
             obj=dict(trailhistory_version=r.VERSION,base=events[0]['parent'],head=events[-1]['commit'],steps=events,
                      complete_range=bool(events[0]['parent']) and not any(e.get('unconfirmed') for e in events),
                      notice='Project step index only. Original agent traces and source baseline are not included.')
-            obj.update(format=3,source_replay=False,environment_verified=False)
+            obj.update(format=4,source_replay=False,environment_verified=False)
             obj.update(info)
             versions.export(path,data)
             tasks.export(path,task_data)
@@ -163,11 +181,9 @@ def build(r,group,out,auto=False,standalone=False,task_id=None):
             if standalone:baseline(r,path,obj)
             (path/'timeline.json').write_text(json.dumps(obj,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
             r.extension('timeline').document(path,obj,group,False,data,r.extension('languages'),task_data,assessment)
-            if standalone:
-                replay=r.extension('replay')
-                checks={f.name:replay.digest(f) for f in path.iterdir()}
-                (path/'SHA256.json').write_text(json.dumps(checks,sort_keys=True,indent=2)+'\n')
-                replay.verify(path,executable=r.GIT)
+            checks={f.name:replay.digest(f) for f in path.iterdir()}
+            (path/'SHA256.json').write_text(json.dumps(checks,sort_keys=True,indent=2)+'\n')
+            if standalone:replay.verify(path,executable=r.GIT)
             r.scan(path)
             path.rename(dest)
         print(dest/'index.html')

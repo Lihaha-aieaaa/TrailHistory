@@ -19,7 +19,7 @@ class Analysis(unittest.TestCase):
         self.assertEqual(data['versions'][1]['uncertain_steps'],[5])
         self.assertTrue(data['versions'][2]['reconstructed'])
     def test_old_sessions(self):
-        with tempfile.TemporaryDirectory() as tmp,patch.object(r,'HOME',Path(tmp)):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(r,'HOME',Path(tmp).resolve()):
             folder=r.HOME/'links'
             folder.mkdir(parents=True)
             def put(i,**kw):

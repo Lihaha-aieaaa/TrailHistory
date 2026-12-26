@@ -7,20 +7,23 @@ ASSET='TrailHistory-update.zip'
 MAX=4*1024*1024
 
 def version(tag):
-    m=re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?',tag)
+    m=re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)(?:-(beta|rc)\.(\d+))?',tag)
     if not m:return ()
-    return (*map(int,m.groups()[:3]),m[4] is None,int(m[4] or 0))
+    return (*map(int,m.groups()[:3]),{'beta':0,'rc':1,None:2}[m[4]],int(m[5] or 0))
 
 def candidate(records,current):
+    installed=version(current)
+    if not installed:return None
     matches=[]
     for release in records:
         tag=release['tag_name']
-        if release['draft'] or not tag.startswith('v') or version(tag)<=version(current):continue
-        if (release['prerelease'] or '-beta.' in tag) and '-beta.' not in current:continue
+        target=version(tag)
+        if release['draft'] or not tag.startswith('v') or target<=installed:continue
+        if (release['prerelease'] or target[3]<2) and installed[3]==2:continue
         for asset in release['assets']:
             url=f'https://github.com/{REPO}/releases/download/{tag}/{ASSET}'
             if asset['name']==ASSET and asset['browser_download_url']==url and 0<asset['size']<=MAX:
-                matches.append((version(tag),tag[1:],url,asset.get('digest') or ''))
+                matches.append((target,tag[1:],url,asset.get('digest') or ''))
     return max(matches,default=None)
 
 def fetch(url):
@@ -52,13 +55,10 @@ def platform_host():
     return host
 
 def install(base,folder,cfg,host):
-    restart=cfg['manual'] and not cfg.get('autostart') and host.running(base)
-    def control(action):
-        subprocess.run([cfg['python'],'-IB',base/'recorder.py',action],cwd=base,check=True)
-    if restart:control('stop')
+    restart=cfg['manual'] and not cfg.get('autostart') and host.stop_watcher(base)
     try:subprocess.run([cfg['python'],'-IB',folder/'setup.py','upgrade'],cwd=folder,check=True)
     finally:
-        if restart:control('start')
+        if restart:subprocess.run([cfg['python'],'-IB',base/'recorder.py','start'],cwd=base,check=True)
 
 def bundled(base,folder):
     # The user opened this installer. It must never fetch a different release.

@@ -30,13 +30,16 @@ class Claude(unittest.TestCase):
         self.assertEqual(a,self.send('PostToolUse',**tool,tool_response={'stdout':'# pass 2\nExit code 9\nprivate-output'}))
         self.send('PostToolUseFailure',**tool,error='Exit code 1\nprivate-output')
         self.send('PostToolUseFailure',**tool,error='interrupted\nExit code 0')
+        self.send('PostToolUseFailure',**tool,tool_response={'exitCode':0})
+        self.send('PostToolUse',**tool,tool_response={'exitCode':1,'interrupted':True})
         self.send('Stop',last_assistant_message='private-output')
         self.send('UserPromptSubmit','two',prompt='<task-notification>private-output</task-notification>')
         self.send('UserPromptSubmit','three',prompt='不要留档 private-output')
         self.assertNotIn('private-output',self.log())
         self.assertTrue(r.relationship(a)['closed'])
         self.assertEqual([e['result'].split(' · ')[0] for e in report.history(r) if 'result' in e],
-            ['node --test exit=? tool_error=0 pass=2','node --test exit=1','node --test exit=? tool_error=1'])
+            ['node --test exit=? tool_error=0 pass=2','node --test exit=1','node --test exit=? tool_error=1',
+             'node --test exit=0 tool_error=1','node --test exit=1 tool_error=1'])
     def test_late_agent(self):
         a=self.send('UserPromptSubmit',prompt='first sample')
         b=self.send('UserPromptSubmit','two',prompt='second sample')

@@ -64,6 +64,20 @@ class Scope(unittest.TestCase):
         self.assertEqual(r.git('show','main:pair-lab/maker.gd'),'recreated')
         self.assertEqual(r.git('rev-list','--count','main'),'3')
 
+    def test_selected_file_metadata_is_checked_once_per_inventory(self):
+        calls=[]
+        real=Path.lstat
+        def observe(p):
+            if p.parent==self.selected:calls.append(p)
+            return real(p)
+        self.case.f.write_text('selected')
+        with patch.object(Path,'lstat',observe),patch.object(r.host,'open_source',side_effect=AssertionError):
+            self.assertIn('pair-lab/maker.gd',r.inventory())
+            self.assertEqual(calls.count(self.case.f),1)
+        self.case.f.unlink()
+        self.case.f.symlink_to(self.other/'outside')
+        with self.assertRaises(RuntimeError):r.inventory()
+
     def test_idle_metrics_do_not_trigger_work(self):
         m=r.extension('monitor')
         t=[0]
@@ -122,6 +136,78 @@ class Scope(unittest.TestCase):
                                        input='other work',origin={'kind':'user'}))+'\n')
         reader.poll()
         self.assertEqual(r.head(),self.case.base)
+
+    def test_optional_readers_skip_linked_files(self):
+        for kind in ('index','session','database','sidecar'):
+            with self.subTest(kind=kind):
+                client=r.HOME/('clients-'+kind)
+                reader=sources.Reader(r,client)
+                base=reader.paths['kimi-cli']
+                session=base/'sessions'/'demo'
+                wire=session/'agents/main/wire.jsonl'
+                wire.parent.mkdir(parents=True)
+                index=base/'session_index.jsonl'
+                index.write_text(json.dumps(dict(sessionId='demo',sessionDir=str(session),workDir=str(r.ROOT)))+'\n')
+                wire.write_text(json.dumps(dict(time=int(time.time()*1000)+10,type='turn.prompt',turnId=kind,
+                                input='Do not accept this fixture',origin={'kind':'user'}))+'\n')
+                db=reader.paths['zcode']
+                if kind in ('database','sidecar'):
+                    db.parent.mkdir(parents=True)
+                    db.touch()
+                    wire.write_bytes(b'')
+                    file=db if kind=='database' else Path(str(db)+'-wal')
+                    file.touch()
+                else:file=index if kind=='index' else wire
+                outside=self.other/kind
+                file.rename(outside)
+                if kind in ('session','database'):os.link(outside,file)
+                else:file.symlink_to(outside)
+                opened=[]
+                real=Path.open
+                def observe(p,*a,**kw):
+                    opened.append(p)
+                    return real(p,*a,**kw)
+                with patch.object(Path,'open',observe),patch.object(sources.sqlite3,'connect') as connect:
+                    reader.poll()
+                    connect.assert_not_called()
+                self.assertNotIn(file,opened)
+                self.assertEqual(r.head(),self.case.base)
+
+    def test_linked_agent_is_skipped_before_probing_its_children(self):
+        reader=sources.Reader(r,r.HOME/'clients')
+        base=reader.paths['kimi-cli']
+        folder=base/'sessions'/'sample'
+        agent=folder/'agents'/'main'
+        agent.parent.mkdir(parents=True)
+        agent.symlink_to(self.other,target_is_directory=True)
+        (self.other/'wire.jsonl').touch()
+        (base/'session_index.jsonl').write_text(json.dumps(dict(sessionId=folder.name,sessionDir=str(folder),workDir=str(r.ROOT)))+'\n')
+        with patch.object(r.host,'regular_file',wraps=r.host.regular_file) as probes:
+            reader.poll()
+            self.assertNotIn(agent/'wire.jsonl',[c.args[0] for c in probes.call_args_list])
+
+    def test_database_shared_memory_not_part_of_the_change_key(self):
+        db=r.HOME/'fixture.db'
+        db.touch()
+        first=sources.database_stamp(r,db)
+        shm=db.with_name(db.name+'-shm')
+        shm.touch()
+        self.assertEqual(first,sources.database_stamp(r,db))
+        shm.unlink()
+        shm.symlink_to(self.other/'file')
+        with self.assertRaises(ValueError):sources.database_stamp(r,db)
+
+    def test_unselected_session_paths_and_unchanged_indexes_are_not_read(self):
+        reader=sources.Reader(r,r.HOME/'clients')
+        base=reader.paths['kimi-cli']
+        folder=base/'sessions'/'sample'
+        base.mkdir(parents=True)
+        index=base/'session_index.jsonl'
+        index.write_text(json.dumps(dict(sessionId=folder.name,sessionDir=str(folder),workDir=str(self.other)))+'\n')
+        with patch.object(r.host,'open_source',wraps=r.host.open_source) as reads:
+            for _ in range(5):reader.poll()
+            self.assertEqual([c.args[0] for c in reads.call_args_list],[index])
+        self.assertEqual(self.case.base,r.head())
 
     def test_kimi_pending_never_retains_outside_path(self):
         reader=sources.Reader(r,r.HOME/'clients')

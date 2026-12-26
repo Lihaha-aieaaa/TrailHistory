@@ -33,6 +33,8 @@ def run(r,tick=None):
                     if now>=audit and (due is None or now<due):
                         items=r.inventory()
                         watching=register(items)
+                        # A slow filesystem must still get the full idle interval.
+                        now=time.monotonic()
                         if (observed!=items or watching) and items!=r.read(r.HOME/'files.json',{}):
                             if dirty_at is None:dirty_at=now
                             due=min(now+(2 if watching else 3.1),dirty_at+20)
@@ -47,6 +49,7 @@ def run(r,tick=None):
                             poll_delay=4 if changed or due is not None else min(30,poll_delay*2)
                             r.notice('sources')
                         except Exception as exc:r.notice('sources',exc)
+                        now=time.monotonic()
                         poll_at=now+poll_delay
                     if due is not None and now>=due:
                         interval=3
@@ -54,6 +57,7 @@ def run(r,tick=None):
                         else:r.snapshot('filesystem','local','change')
                         observed=r.read(r.HOME/'files.json',{})
                         watching=register(observed)
+                        now=time.monotonic()
                         audit=now+(60 if watching else 3)
                         dirty_at=due=None
                         r.notice('capture')
@@ -61,6 +65,7 @@ def run(r,tick=None):
                     r.notice('watch')
                 except Exception as exc:
                     r.notice('watch',exc)
+                    now=time.monotonic()
                     audit=now+5
                     if due is not None:due=now+5
                     last=None
@@ -69,15 +74,16 @@ def run(r,tick=None):
                     current=r.read(r.HOME/'graph.json',{}).get('revision')
                     if not page and now>=retry_page and (last['head']!=rendered or current!=revision) and age>=5:
                         revision=current
-                        page=jobs.submit(report.build,r,None,r.HOME,True)
+                        page=jobs.submit(report.build,r,None,r.HOME,True,running_build=build)
                     if r.REPO:
                         if last['head']==r.synced():unsynced_at=None
                         elif unsynced_at is None:unsynced_at=now
                         if not pending and now>=retry and unsynced_at is not None and ((age>=8 and due is None) or now-unsynced_at>=90):
                             pending=jobs.submit(r.sync);pushes+=1;unsynced_at=None;beat=0
+            now=time.monotonic()
             if now>=beat:
                 with contextlib.suppress(OSError):
-                    r.write(r.HOME/'heartbeat.json',dict(time=int(time.time()),monitored=len(files),
+                    r.write(r.HOME/'heartbeat.json',dict(time=time.time(),monitored=len(files),
                         mode='kqueue' if watching else 'poll',counts=r.COUNTS.copy(),pushes=pushes,version=r.VERSION,pid=os.getpid(),build=build))
                 beat=now+10
             now=time.monotonic()

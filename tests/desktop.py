@@ -68,6 +68,20 @@ def test(src,root):
         def press(label):
             key=next(child for child in walk(window) if isinstance(child,ttk.Button) and child.cget('text')==label)
             key.invoke()
+        from tkinter import simpledialog
+        infos=[]
+        messagebox.showinfo=lambda *args:infos.append(args)
+        prompts=iter([report,report,report,root])
+        press('仅校验')
+        assert '未运行项目测试' in infos[-1][1]
+        simpledialog.askinteger=lambda *args,**kwargs:None
+        press('按步骤还原…')
+        assert not (root/'TrailHistory-step-0').exists()
+        simpledialog.askinteger=lambda *args,**kwargs:0
+        press('按步骤还原…')
+        assert (root/'TrailHistory-step-0/src/demo.py').read_bytes()==b'n=1\n'
+        assert (root/'TrailHistory-restored/src/demo.py').read_bytes()==b'n=2\r\n'
+        messagebox.showinfo=lambda *args:None
         press('管理本地记录…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
         before=json.loads((app.STORE/'last.json').read_bytes())['head']
@@ -192,7 +206,6 @@ def test(src,root):
         press('登录或检查 CommonTraces 账号')
         tick()
         assert any(isinstance(w,ttk.Label) and 'fixture' in str(w.cget('text')) for w in walk(window))
-        from tkinter import simpledialog
         simpledialog.askstring=lambda *a,**kw:'demo'
         messagebox.askyesno=lambda *a,**kw:False
         remote.create=lambda *a:(_ for _ in ()).throw(AssertionError('cancelled'))

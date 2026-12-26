@@ -2,23 +2,30 @@ import {execFile} from "node:child_process";
 import {randomUUID} from "node:crypto";
 import {readFileSync,statSync,realpathSync} from "node:fs";
 import {fileURLToPath} from "node:url";
-import {resolve,sep} from "node:path";
+import {isAbsolute,relative,resolve,sep} from "node:path";
 
 const settings=JSON.parse(readFileSync(new URL("./settings.json",import.meta.url),"utf8"));
 export const name = settings.plugin ?? "trail-history";
 export const inject = ["tools","workingDirectory"];
 const registry=new URL("./projects.json",import.meta.url);
+const readOnly=new Set(["read","read_file","glob","grep","list_dir","list_files","view_image"]);
 let stamp="",roots=[];
 function monitored(cwd){
-  const stat=statSync(registry,{throwIfNoEntry:false});
-  const rev=stat ? String(stat.ino)+"-"+stat.mtimeMs : "none";
+  const stat=statSync(registry,{throwIfNoEntry:false,bigint:true});
+  const rev=stat ? String(stat.ino)+"-"+stat.mtimeNs+"-"+stat.size : "none";
   if(stamp!==rev){
     const entries=stat ? Object.values(JSON.parse(readFileSync(registry,"utf8"))) : [];
-    roots=[settings.root,...entries.filter(item=>!item.archived).map(item=>item.root)];
+    roots=[settings,...entries].filter(item=>!item.archived);
     stamp=rev;
   }
   const absolute=realpathSync(cwd);
-  return roots.some(root=>absolute===root || absolute.startsWith(root+sep));
+  // Cheap first filter only. The recorder validates every component and the project identity.
+  return roots.some(({root,scope,scope_types})=>{
+    const path=relative(root,absolute);
+    if(!path)return true;
+    const first=path.split(sep,1)[0];
+    return !isAbsolute(path) && first!==".." && scope?.includes(first) && scope_types?.[first]!=="file";
+  });
 }
 export function apply(ctx){
   const turns=new WeakMap(),tickets=new Map();
@@ -40,11 +47,13 @@ export function apply(ctx){
         if(tickets.size>=512)tickets.delete(tickets.keys().next().value);
         tickets.set(exec.token??exec,randomUUID());
       }
+      const {exitCode,exit_code}=result.value??{};
+      const conflict=exitCode!==undefined && exit_code!==undefined && exitCode!==exit_code;
       const msg={cwd,tool_use_id:tickets.get(exec.token??exec),prompt:origin==="subagent"?"":prompt,session_origin:origin,
         parent_session:origin==="subagent"?session.header?.parentSession:undefined,session_id:String(session.id),turn_id:String(turns.get(session)??0),
         hook_event_name:kind,tool_name:exec.name,tool_input:{command:typeof cmd==="string"?cmd.slice(0,4096):"",
           path:arg.path,file_path:arg.file_path,workdir:arg.workdir},
-        tool_response:{exit_code:result.value?.exitCode??result.value?.exit_code??null,tool_error:!!result.isError,
+        tool_response:{exit_code:conflict?null:(exitCode??exit_code??null),tool_error:!!result.isError,
           output:(result.content??[]).filter(c=>c.type==="text").map(c=>c.text).join("\n").slice(-6000)}};
       await new Promise(done=>{
         const child=execFile(settings.python,["-IB",fileURLToPath(new URL("./recorder.py",import.meta.url)),"deepseek"],{timeout:10000},done);
@@ -69,14 +78,14 @@ export function apply(ctx){
     return next();
   });
   ctx.on("tools/pre-execute",async(exec,next)=>{
-    const cmd=exec.arguments?.command??exec.arguments?.cmd;
-    if(typeof cmd==="string" && /(?:^|[\s/;&|])(?:codex|dsh|kimi|zcode|claude)(?:\s|$)/.test(cmd)){
+    const cmd=exec.arguments?.command??exec.arguments?.cmd??exec.arguments?.script;
+    if(typeof cmd==="string" && /(?:^|[\s/\\;&|"])(?:codex|dsh|kimi|zcode|claude|gemini|antigravity|agy)(?:\.exe|\.cmd)?(?:[\s"]|$)/i.test(cmd)){
       await notify(exec.agent,"PreToolUse",exec);
     }
     return next();
   });
   ctx.on("tools/post-execute",async(exec,result,next)=>{
-    await notify(exec.agent,"PostToolUse",exec,result);
+    if(!readOnly.has(String(exec.name).toLowerCase()))await notify(exec.agent,"PostToolUse",exec,result);
     tickets.delete(exec.token??exec);
     return next();
   });

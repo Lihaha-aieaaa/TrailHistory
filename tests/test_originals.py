@@ -41,9 +41,14 @@ class Originals(unittest.TestCase):
         self.store(self.codex,meta,dict(text='private reply'))
         with patch.object(r.host,'open_source',side_effect=AssertionError):
             self.assertEqual(self.run_cli(self.link)['status'],'indexed')
-        with patch.object(r.host,'open_source',wraps=r.host.open_source) as read:
+        with patch.object(r.host,'open_source',wraps=r.host.open_source) as read,\
+             patch.object(r.host,'regular_file',wraps=r.host.regular_file) as stats:
             self.assertEqual(self.run_cli(self.link,'--verify')['status'],'matched')
             self.assertEqual(read.call_count,1)
+            self.assertEqual(stats.call_count,2)  # one before opening, one after reading
+        with patch.object(r.host,'regular_file',wraps=r.host.regular_file) as stats:
+            with r.open_rollout(self.codex,self.sid) as stream:self.assertTrue(stream.readline())
+            self.assertEqual(stats.call_count,1)
         info=self.run_cli(self.link,'--verify','--show-path')
         self.assertEqual(info['path'],str(self.codex))
         for payload in (dict(id='other',cwd=str(r.ROOT)),dict(id=self.sid,cwd=str(self.home)),dict(id=self.sid,cwd=str(r.ROOT/'excluded'))):

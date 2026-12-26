@@ -8,7 +8,8 @@ PREVIOUS={'0.7.0-beta.3':'d2b5d783149bea47ea64829cf4f441907951c354',
           '0.7.0-beta.5':'96c6b21e7d89190c933c8fc29fd8da81a1879cf5',
           '0.7.0-beta.6':'bad31304a6a5ce9fbc3aab37771a589b87207377',
           '0.7.0':'cd9305c442c58d2f88d219d73a2b216737eb2381',
-          '0.8.0':'b4e94c4d2c6a5ea5a148487b6a35545bebb878ef'}
+          '0.8.0':'b4e94c4d2c6a5ea5a148487b6a35545bebb878ef',
+          '0.9.0':'a73ddd5690ce0ccf043d026c2073c9f70d610e6a'}
 
 def load(folder,name):
     spec=importlib.util.spec_from_file_location(name,folder/(name+'.py'))
@@ -122,7 +123,15 @@ def trial(src,prior,version,mode):
             chosen.write_bytes(b'let x=1\n')
         cli('start')
         wait(lambda:(store/'heartbeat.json').is_file() and (extra/'heartbeat.json').is_file())
-        if mode=='feed':release(load(store,'update'),store,src.parents[1]/'TrailHistory-update.zip',target)
+        if mode=='feed':
+            old=load(store,'update')
+            if old.version(target):
+                release(old,store,src.parents[1]/'TrailHistory-update.zip',target)
+            else:
+                # Older clients cannot parse rc tags. Verify fail-closed, then open the new installer.
+                assert not old.candidate([dict(tag_name='v'+target,draft=False,prerelease=True)],version)
+                mode='legacy feed skipped + bundle'
+                upgrade_ui(src,version)
         else:upgrade_ui(src,version)
         wait(lambda:all(read(where/'heartbeat.json').get('version')==target for where in (store,extra)))
         assert read(store/'settings.json')==dict(cfg,version=target,scope_types={'app.js':'file','src':'directory'})

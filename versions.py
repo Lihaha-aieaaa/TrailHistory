@@ -2,8 +2,8 @@
 import argparse,collections,csv,json,re
 
 RESULTS=('passed','failed','unknown','sandbox_unavailable','tool_error')
-FORMAT='trailhistory.versions/2'
-EVIDENCE=('observed','concurrent_change','delayed','compound')
+FORMAT='trailhistory.versions/3'
+EVIDENCE=('observed','concurrent_change','delayed','compound','reported')
 
 def test_event(e,i):
     """The exit belongs to the observed invocation, never to an inferred author."""
@@ -11,13 +11,14 @@ def test_event(e,i):
     codes=re.findall(r'(?:^|\s)exit=(-?[0-9]{1,4}|\?)(?=\s|$)',text)
     code=int(codes[0]) if len(codes)==1 and codes[0]!='?' else None
     compound='scope=compound' in text
-    if e['files']:evidence='concurrent_change'
+    if e['source']=='external':evidence='reported'
+    elif e['files']:evidence='concurrent_change'
     elif compound:evidence='compound'
     elif e['source'] in ('kimi','zcode'):evidence='delayed'
     else:evidence='observed'
     result=e.get('verification')
     if result not in ('sandbox_unavailable','tool_error'):
-        result='unknown' if code is None or compound else ('passed' if code==0 else 'failed')
+        result='unknown' if code is None or compound or evidence=='reported' else ('passed' if code==0 else 'failed')
     command=text.split(' · ')[0].split('exit=')[0].strip()
     return dict(step=i,source=e['source'],command=command,exit_code=code,result=result,evidence=evidence)
 

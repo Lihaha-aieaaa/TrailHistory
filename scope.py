@@ -113,10 +113,10 @@ def folders(r):
         workflow=name=='.github' and any(r.repo_file(x) for x in r.EXTRA)
         if not (eligible(r,name) or workflow or r.repo_file(name)):continue
         path=root/name
-        if r.host.linked(path):raise RuntimeError('linked scope')
-        try:mode=path.lstat().st_mode
+        try:info=path.lstat()
         except FileNotFoundError:continue
-        is_dir=stat.S_ISDIR(mode)
+        if r.host.linked_info(info):raise RuntimeError('linked scope')
+        is_dir=stat.S_ISDIR(info.st_mode)
         if kinds is not None and kinds[name]!=('directory' if is_dir else 'file'):
             raise RuntimeError('selected scope type changed')
         if not is_dir:

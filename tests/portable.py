@@ -43,6 +43,21 @@ def run(root):
     (src/'.env').write_bytes(marker)
     (project/'outside.py').write_bytes(marker)
     cmd(*setup,'install',project,'--scope','src','--no-start')
+    # A second handle must see real contention on precisely the same byte.
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('platform_host',store/'host.py')
+    host=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(host)
+    with host.locked(store/'watch.lock',timeout=0):assert host.running(store)
+    assert not host.running(store)
+    if host.WINDOWS:
+        # Upgrades can encounter a pre-1.0 process still using the CRT lock.
+        import msvcrt
+        with (store/'watch.lock').open('a+b') as handle:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
+            assert host.running(store)
+        assert not host.running(store)
     initial=head()
     assert len(read('files.json'))==402
     assert b'TrailHistory' in cmd(tool,'status')
@@ -74,7 +89,7 @@ def run(root):
     assert read('settings.json')['repo']==''
     analysis=json.loads(cmd(*cli,'analyze','--json'))
     assert analysis==json.loads((report/'versions.json').read_bytes())
-    assert analysis['format']=='trailhistory.versions/2' and not analysis['actions']
+    assert analysis['format']=='trailhistory.versions/3' and not analysis['actions']
     assert not analysis['collaboration']['rounds'] and (report/'checks.csv').is_file()
     assert json.loads(cmd(*cli,'actions'))=={} and not (store/'actions.json').exists()
     assert b'Content-Security-Policy' in (report/'index.html').read_bytes()
@@ -82,6 +97,11 @@ def run(root):
     tasks=json.loads(cmd(*cli,'tasks','--json'))
     assert tasks==json.loads((report/'tasks.json').read_bytes())
     assert tasks['unassigned']==[1] and not tasks['tasks']
+    quality=json.loads(cmd(*cli,'quality','--json'))
+    assert quality==json.loads((report/'quality.json').read_bytes())
+    assert not quality['tasks'] and quality['unassigned_steps']==1
+    assert json.loads(cmd(*cli,'adapters','--json'))['external']==[]
+    assert json.loads(cmd(*cli,'adapters','--schema'))['additionalProperties'] is False
     assert not (store/'share').exists() and not (store/'sync.json').exists()
     if os.environ.get('GITHUB_ACTIONS')=='true':shutil.copytree(report,SRC/'exchange')
     out=root/'重放 demo'
@@ -147,6 +167,19 @@ target.extension('cleanup').run(target,'clear',sys.argv[2])"""
     reset=json.loads(cmd(*other_cli,'cleanup','clear','--confirm',current['head']))
     result=json.loads(cmd(*other_cli,'cleanup','purge','--confirm',reset['backup']))
     assert result['backup'] is None and result['steps']==0 and head()==before
+    # A declared tool cannot impersonate a built-in client or reach a different project.
+    cmd(*other_cli,'adapters','--enable','editor')
+    row=dict(format='trailhistory.event/1',adapter='editor',event='check',cwd=str(other),
+             session='marker-id-not-for-export',turn='once',check='unittest',exit_code=0)
+    for entry,packet,expected in ((cli,row|dict(cwd=str(project)),False),(other_cli,row|dict(cwd=str(project)),False),
+                                 (other_cli,row|dict(adapter='codex'),False),(other_cli,row,True)):
+        sent=subprocess.run([*entry,'ingest'],input=json.dumps(packet).encode(),env=env,cwd=project,capture_output=True,timeout=45)
+        assert (sent.returncode==0)==expected
+        if expected:assert json.loads(sent.stdout)['status']=='recorded'
+    review=json.loads(cmd(*other_cli,'quality','--json'))
+    assert review['tasks'][0]['feedback']['unclear']==[1] and not review['tasks'][0]['privacy']['reviewed']
+    assert b'marker-id-not-for-export' not in cmd(*other_cli,'analyze','--json')
+    cmd(*other_cli,'adapters','--disable','editor')
     cmd(*setup,'uninstall')
     assert not tool.exists() and head()==before
     cmd(*setup,'restore')

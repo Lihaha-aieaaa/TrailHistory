@@ -174,7 +174,7 @@ def cleanup_panel(window,run,tr,selected='default'):
 
 def main():
     import tkinter as tk
-    from tkinter import filedialog,messagebox,ttk
+    from tkinter import filedialog,messagebox,simpledialog,ttk
     window=tk.Tk()
     window.title('TrailHistory  ·  '+VERSION)
     window.geometry('725x760')
@@ -220,20 +220,33 @@ def main():
             messagebox.showinfo('TrailHistory',tr('时间线正在生成，请稍后再打开。'))
             return
         webbrowser.open(page.as_uri()+('#lang='+code() if code()!='zh' else ''))
-    def replay():
+    def replay(mode='final'):
         folder=filedialog.askdirectory(parent=window,title=tr('选择包含 timeline.json 的独立报告文件夹'))
         if not folder:return
-        target=filedialog.askdirectory(parent=window,title=tr('选择存放还原源码的上级目录'))
-        if not target:return
-        # Use our installed verifier, never run code from the selected report.
+        args=['--from-dir',folder,'--json']
+        name='TrailHistory-restored'
+        if mode=='step':
+            step=simpledialog.askinteger(tr('按步骤还原…'),tr('输入时间线步骤号。0 代表基线。'),parent=window,minvalue=0)
+            if step is None:return
+            name='TrailHistory-step-'+str(step)
+            args.extend(['--step',str(step)])
+        if mode!='verify':
+            target=filedialog.askdirectory(parent=window,title=tr('选择存放还原源码的上级目录'))
+            if not target:return
+            args.extend(['--out',Path(target)/name])
+        # Use this installer's verifier even on an older installation. Never run the report's code.
         cfg=config()
         env=os.environ.copy()
         env['PATH']=str(Path(cfg.get('git') or 'git').parent)+os.pathsep+env['PATH']
-        dest=Path(target)/'TrailHistory-restored'
-        result=subprocess.run([cfg['python'],'-IB',STORE/'replay.py','--from-dir',folder,'--out',dest],
+        result=subprocess.run([cfg['python'],'-IB',SRC/'replay.py',*args],
                               env=env,capture_output=True,cwd=STORE)
-        if result.returncode:raise ValueError(result.stderr.decode('utf-8','replace')[-500:])
-        messagebox.showinfo(tr('已逐步校验并还原源码'),str(dest))
+        if result.returncode:
+            reason=result.stderr.decode('utf-8','replace').strip().splitlines()
+            raise ValueError(tr(reason[-1]) if reason else tr('校验失败'))
+        info=json.loads(result.stdout)
+        text=tr('已核对 {steps} 步源码，未运行项目测试或验证运行环境。').format(**info)
+        if mode!='verify':text+='\n\n'+str(args[-1])
+        messagebox.showinfo(tr('源码校验通过' if mode=='verify' else '已逐步校验并还原源码'),text)
     updater=local_module('update')
     scheduled=False
     def manage(event=None):
@@ -331,6 +344,8 @@ def main():
                 messagebox.showinfo(tr('已导出'),str(Path(path).parent))
         exports=row_box()
         button('导出独立报告',export,exports)
+        button('仅校验',lambda:replay('verify'),exports)
+        button('按步骤还原…',lambda:replay('step'),exports)
         button('从独立报告还原源码',replay,exports)
         if (STORE/'cleanup.py').is_file() and (not modern or row['state']!='archived'):
             button('管理本地记录…',lambda:cleanup_panel(window,run,tr,current.get()))
@@ -344,7 +359,7 @@ def main():
         def upgrade():
             if newer:
                 title=tr('从当前安装包升级')
-                text='v'+cfg['version']+'  →  v'+VERSION+'\\n\\n'+tr('保留本地历史、项目选择和配置。安装测试版后，自动更新将跟随测试版渠道。' if '-beta.' in VERSION else '保留本地历史、项目选择和配置。')
+                text='v'+cfg['version']+'  →  v'+VERSION+'\\n\\n'+tr('保留本地历史、项目选择和配置。安装测试版后，自动更新将跟随测试版渠道。' if '-' in VERSION else '保留本地历史、项目选择和配置。')
                 if not messagebox.askyesno(title,text,parent=window,default='no'):return
                 run(SRC/'update.py','--from-package')
                 messagebox.showinfo(tr('升级完成'),'TrailHistory v'+config()['version'])

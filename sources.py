@@ -6,22 +6,24 @@ from pathlib import Path
 def key(v):return hashlib.sha256(str(v).encode()).hexdigest()[:16]
 def kimi(base,r,state,emit,mode,cache,classify):
     idx=base/'session_index.jsonl'
-    if not idx.is_file():return
+    try:stat=r.host.regular_file(idx)
+    except FileNotFoundError:return
     since=state['since']
-    stat=idx.stat()
-    stamp=(stat.st_ino,stat.st_size,stat.st_mtime_ns)
+    stamp=(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns)
     if cache.get('stamp')!=stamp:
         entries={};mixed=set()
-        with idx.open(encoding='utf-8') as f:
+        with r.host.open_source(idx,expected=stat) as f:
             for line in f:
                 try:row=json.loads(line)
                 except ValueError:continue
+                if not isinstance(row,dict):continue
                 sid=row.get('sessionId')
                 if not isinstance(sid,str) or not re.fullmatch('[a-zA-Z0-9_-]{1,100}',sid):continue
                 if not r.accepts_directory(row.get('workDir')):
                     mixed.add(sid)
                     continue
-                entries[sid]={'workDir':row['workDir'],'sessionDir':row['sessionDir']}
+                if isinstance(row.get('sessionDir'),str):
+                    entries[sid]={'workDir':row['workDir'],'sessionDir':row['sessionDir']}
         for sid in mixed:entries.pop(sid,None)
         cache.update(stamp=stamp,entries=entries)
     entries=cache['entries']
@@ -29,10 +31,13 @@ def kimi(base,r,state,emit,mode,cache,classify):
     for sid,row in entries.items():
         d=Path(row['sessionDir'])
         if not d.is_relative_to(base/'sessions') or d.name!=sid or d.resolve()!=d:continue
-        if not r.accepts_directory(row['workDir']) or r.host.linked(d/'agents'):continue
-        for path in sorted(d.glob('agents/*/wire.jsonl'),key=lambda p:p.parent.name!='main'):
-            if path.resolve()!=path or not path.is_file():continue
-            st=path.stat()
+        agents=d/'agents'
+        if not r.accepts_directory(row['workDir']) or r.host.linked(agents) or not agents.is_dir():continue
+        for agent in sorted(agents.iterdir(),key=lambda p:p.name!='main'):
+            if r.host.linked(agent) or not agent.is_dir():continue
+            path=agent/'wire.jsonl'
+            try:st=r.host.regular_file(path)
+            except (FileNotFoundError,ValueError):continue
             if st.st_mtime*1000<since:continue
             live.add(key(path))
             aid=path.parent.name
@@ -44,7 +49,7 @@ def kimi(base,r,state,emit,mode,cache,classify):
             def send(turn,kind,**kwargs):
                 emit('kimi',session,turn,kind,mode if aid=='main' else 'subagent',sid if aid!='main' else '',
                      original=dict(kind=mode,relative=path.relative_to(base).as_posix(),identity=[st.st_dev,st.st_ino]),**kwargs)
-            with path.open('rb') as f:
+            with r.host.open_source(path,expected=st) as f:
                 f.seek(cursor['offset'])
                 for _ in range(10000):
                     line=f.readline()
@@ -84,7 +89,8 @@ def kimi(base,r,state,emit,mode,cache,classify):
                     elif e.get('type')=='tool.result' and call in pending:
                         turn,command,file=pending.pop(call)
                         res=e.get('result') or {}
-                        code=res.get('exitCode',res.get('exit_code'))
+                        if not isinstance(res,dict):res={}
+                        code=r.extension('adapters').exit_value(res)
                         send(turn,'test' if command else 'activity',command=command,code=code,
                              output=res.get('output',''),file=file,tool_error=res.get('isError'))
             if len(cursor.get('pending',{}))>64:cursor['pending']={}
@@ -99,9 +105,20 @@ def relative(r,cwd,name):
         return rel if r.allowed(rel) and path.resolve()==path else ''
     except (ValueError,OSError):return ''
 
+def database_stamp(r,path):
+    """Check SQLite's related files before opening a changed client database."""
+    result=[]
+    for suffix in ('','-wal','-journal','-shm'):
+        try:st=r.host.regular_file(path.with_name(path.name+suffix))
+        except FileNotFoundError:
+            if not suffix:return ()
+            if suffix!='-shm':result.append(None)
+        else:
+            if suffix!='-shm':result.append((st.st_dev,st.st_ino,st.st_mtime_ns,st.st_size))
+    return tuple(result)
+
 def zcode(path,r,state,emit,classify):
     root=r.ROOT
-    if not path.is_file():return
     # Live WAL databases must be read via SQLite; never query API headers or model_io.
     uri=path.as_uri()+'?mode=ro'
     if not Path(str(path)+'-wal').exists() and not Path(str(path)+'-journal').exists():uri+='&immutable=1'
@@ -213,16 +230,20 @@ class Reader:
                     command if isinstance(command,list) else classify(command),code,output,event_ms,tool_error)
                 if original:data['_original']=original
                 if kind=='activity' and file and r.allowed(file):
-                    self.active[file]=(time.monotonic(),agent,data)
+                    hint=r.record(agent,data,metadata_only=True)
+                    now=time.monotonic()
+                    previous=self.active.get(file)
+                    if previous and now-previous[0]<12 and previous[1]!=hint:hint=None
+                    self.active[file]=(now,hint)
                 if kind in ('start','test'):r.record(agent,data,metadata_only=True)
                 r.write(r.HOME/(label+'.seen'),{'time':int(time.time()),'action':kind})
                 dirty=True
             try:
                 state=self.state[label]
                 if label=='zcode':
-                    stamps=tuple(x.stat().st_mtime_ns if x.exists() else 0 for x in (path,Path(str(path)+'-wal')))
+                    stamps=database_stamp(r,path)
                     if self.stamps.get(label)==stamps:continue
-                    zcode(path,r,state,emit,classify)
+                    if stamps:zcode(path,r,state,emit,classify)
                     self.stamps[label]=stamps
                 else:kimi(path,r,state,emit,label,self.stamps.setdefault(label,{}),classify)
                 r.notice(label)
@@ -235,16 +256,10 @@ class Reader:
     def capture(self):
         with self.r.lock('readers.lock'):
             if self.stamp()!=self.saved_stamp or (self.r.HOME/'reset.json').exists():self.reload()
-            return self._capture()
+            return self.r.snapshot('filesystem','local','change',trigger=self.trigger if self.active else None)
 
-    def _capture(self):
-        r=self.r
-        if self.active:
-            old=r.read(r.HOME/'files.json',{})
-            now=r.inventory()
-            delta=[p for p in set(now)|set(old) if now.get(p)!=old.get(p)]
-            if len(delta)==1 and delta[0] in self.active:
-                _,agent,data=self.active.pop(delta[0])
-                r.record(agent,data)
-                return
-        r.snapshot('filesystem','local','change')
+    def trigger(self,paths):
+        # Consume hints only for the verified Git delta, including mixed batches.
+        for path in paths:
+            hint=self.active.pop(path,None)
+            if len(paths)==1 and hint and time.monotonic()-hint[0]<12:return hint[1]

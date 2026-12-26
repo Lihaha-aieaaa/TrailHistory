@@ -9,9 +9,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
         with:
@@ -22,15 +22,13 @@ jobs:
       - name: Install pinned Gitleaks
         shell: python
         run: |
-          import hashlib, io, os, pathlib, tarfile, urllib.request, zipfile
+          import io, os, pathlib, sys, tarfile, zipfile
+          sys.path.insert(0, os.environ['GITHUB_WORKSPACE'])
+          from package_release import PLATFORMS, asset
           win = os.name == "nt"
-          suffix = "windows_x64.zip" if win else "linux_x64.tar.gz"
-          sha = ("d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e" if win
-                 else "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb")
+          _, _, suffix, _, sha = PLATFORMS[{'win32':'windows', 'darwin':'mac', 'linux':'linux'}[sys.platform]]
           url = "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_" + suffix
-          data = urllib.request.urlopen(url,timeout=60).read()
-          if hashlib.sha256(data).hexdigest()!=sha: raise ValueError("Checksum mismatch")
-          buf = io.BytesIO(data)
+          buf = io.BytesIO(asset(pathlib.Path(os.environ['RUNNER_TEMP']) / suffix, url, sha).read_bytes())
           dest = pathlib.Path(os.environ['RUNNER_TEMP']) / 'scanner'
           dest.mkdir()
           tool = dest / ('gitleaks.exe' if win else 'gitleaks')
@@ -38,7 +36,10 @@ jobs:
               tool.write_bytes(archive.read(tool.name) if win else archive.extractfile(tool.name).read())
           tool.chmod(0o755)
           with open(os.environ['GITHUB_PATH'],'a') as out: print(dest,file=out)
+      - run: node tests/bridge.mjs python
       - run: python -IB selftest.py
+      - if: runner.os == 'macOS'
+        run: python -IB test_suite.py
       - run: python -IB tests/portable.py
         if: success() || failure()
       - uses: actions/upload-artifact@v6
@@ -47,7 +48,8 @@ jobs:
           path: exchange/
           if-no-files-found: error
           retention-days: 1
-      - run: python -IB tests/login.py
+      - if: runner.os != 'macOS'
+        run: python -IB tests/login.py
       - run: python -IB tests/integrations.py
       - name: Install disposable CLI clients
         run: npm install --prefix client-fixture --no-audit --no-fund @openai/codex@0.167.0 @anthropic-ai/claude-code@2.1.358 @google/gemini-cli@0.74.1
@@ -66,6 +68,10 @@ jobs:
         include:
           - {target: ubuntu-latest, source: Windows}
           - {target: windows-latest, source: Linux}
+          - {target: macos-15, source: Linux}
+          - {target: macos-15, source: Windows}
+          - {target: ubuntu-latest, source: macOS}
+          - {target: windows-latest, source: macOS}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -82,7 +88,9 @@ jobs:
           replay=importlib.util.module_from_spec(spec)
           spec.loader.exec_module(replay)
           out=pathlib.Path('restored')
-          assert replay.verify('imported',out)==1
+          result=replay.receipt('imported',out)
+          assert result['steps']==1 and result['source_verified'] and result['inventory_verified']
+          assert not result['environment_verified'] and not result['project_tests_run']
           files={p.relative_to(out).as_posix():p.read_bytes() for p in out.rglob('*') if p.is_file()}
           expected={f'src/file-{i}-long-file-name.js':b'original\n' for i in range(400)}
           expected.update({'src/地图 [1].py':b'n=2\r\n','src/new.py':b'x=1\n'})
@@ -95,6 +103,7 @@ jobs:
         include:
           - {target: ubuntu-latest, platform: linux}
           - {target: windows-latest, platform: windows}
+          - {target: macos-15, platform: mac}
     runs-on: ${{ matrix.target }}
     timeout-minutes: 15
     steps:
@@ -110,14 +119,18 @@ jobs:
       - name: Unpack for first launch
         shell: python
         run: |
-          import shutil,pathlib
-          shutil.unpack_archive(next(pathlib.Path('packages').glob('TrailHistory-[WL]*')),'packages/trial')
-      - if: runner.os == 'Windows'
+          import os, pathlib, shutil, subprocess, sys
+          package=next(pathlib.Path('packages').glob('TrailHistory-[WLm]*'))
+          runtime={'win32':'windows','darwin':'mac','linux':'linux'}[sys.platform]
+          subprocess.run([sys.executable,'-IB','tests/check_packages.py',package,
+                          pathlib.Path('packages')/(runtime+'.tgz')],check=True)
+          shutil.unpack_archive(package,'packages/trial')
+      - if: runner.os != 'Linux'
         run: python -IB tests/desktop.py packages/trial/TrailHistory
       - if: runner.os == 'Linux'
         run: xvfb-run -a python -IB tests/desktop.py packages/trial/TrailHistory
-      - name: Upgrade retained previous versions on Windows
-        if: runner.os == 'Windows'
+      - name: Upgrade retained previous versions on Windows and macOS
+        if: runner.os != 'Linux'
         run: python -IB tests/upgrades.py packages/trial/TrailHistory
       - name: Upgrade retained previous versions on Linux
         if: runner.os == 'Linux'
@@ -126,7 +139,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: desktop-${{ matrix.platform }}
-          path: packages/TrailHistory-[WL]*
+          path: packages/TrailHistory-[WLm]*
           if-no-files-found: error
           compression-level: 0
           retention-days: 2

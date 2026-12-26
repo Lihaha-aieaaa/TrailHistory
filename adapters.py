@@ -20,6 +20,7 @@ CLIENTS={
     'deepseek':Adapter('harness','hook','codex','CODEX_THREAD_ID','CODEX_TOOL_CALL_ID'),
     'kimi':Adapter('kimi-cli','reader',prompt_match=True),
     'zcode':Adapter('app-cli','reader',prompt_match=True),
+    'external':Adapter('unknown','external'),
 }
 
 def enabled(kind,config):
@@ -98,6 +99,12 @@ def signal(row,data,key):
     reply=data.get(key)
     if row.get('hook_event_name')=='Stop' and isinstance(reply,str) and reply.strip():row['_reply_observed']=True
 
+def exit_value(result):
+    """Native clients use two spellings. A conflicting pair has no reliable value."""
+    if not isinstance(result,dict):return None
+    codes=[result[k] for k in ('exitCode','exit_code') if k in result]
+    if codes and all(type(code) is int and code==codes[0] for code in codes):return codes[0]
+
 def claude_hook(data,env):
     """Normalize Claude Code hooks without passing transcripts or agent replies through."""
     import hashlib
@@ -132,13 +139,15 @@ def claude_hook(data,env):
             failed=event=='PostToolUseFailure'
             result=data.get('tool_response') or {}
             if not isinstance(result,dict):result={}
-            code=result.get('exitCode',result.get('exit_code'))
-            if failed and code is None:
+            code=exit_value(result)
+            if failed and 'exitCode' not in result and 'exit_code' not in result:
                 match=re.match(r'\AExit code ([1-9]\d{0,3})(?:\r?\n|$)',str(data.get('error','')))
                 if match:code=int(match[1])
             stdout=result.get('stdout','')
-            row['tool_response']=dict(exit_code=code if type(code) is int else None,
-                tool_error=failed or bool(result.get('interrupted')),
+            # Claude also reports an ordinary nonzero shell exit via PostToolUseFailure.
+            failed_without_status=failed and (type(code) is not int or not 0<abs(code)<=9999)
+            row['tool_response']=dict(exit_code=code,
+                tool_error=failed_without_status or bool(result.get('interrupted')),
                 output=stdout[-3000:] if isinstance(stdout,str) else '')
     return row
 
@@ -172,11 +181,9 @@ def google_hook(kind,data,env):
             if ag:
                 match=re.match(r'\ACommand exited with code (-?\d{1,4})\.',str(data.get('result','')))
                 if match:code=int(match[1])
-            else:
-                resp=data.get('tool_response')
-                if isinstance(resp,dict):code=resp.get('exitCode',resp.get('exit_code'))
+            else:code=exit_value(data.get('tool_response'))
             row.update(tool_name='shell',tool_input=dict(row['tool_input'],command=args.get('CommandLine' if ag else 'command','')),
-                       tool_response=dict(exit_code=code if type(code)==int else None,tool_error=bool(data.get('error'))))
+                       tool_response=dict(exit_code=code,tool_error=bool(data.get('error'))))
     return row
 
 def google_round(r,kind,event):

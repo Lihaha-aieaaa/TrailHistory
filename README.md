@@ -1,10 +1,18 @@
-# TrailHistory v0.9.0 · 开发版
+# TrailHistory v1.0.0-rc.1 · 候选版
 
 **TrailHistory 按项目记录源码变化，把相关的 AI 编程会话编号、工具调用和测试结果放在同一条离线时间线上。** 默认只在本机留档。
 
 **English**　Extract the entire desktop package, open the launcher and select English. Choose one project and review its files and folders. Source history stays local until you enable a separate connection. To upgrade, launch the new package and select “Upgrade from this package”. Never send a standalone report without inspecting its baseline and patches.
 
 **繁體中文**　完整解壓縮桌面安裝包，開啟啟動器並選擇繁體中文。確認單一專案與記錄範圍。預設只在本機記錄。升級請從新安裝包選「從目前的安裝包升級」。獨立報告含基準原始碼與修補程式，分享前請先檢查。
+
+## 试用 1.0 候选版
+
+本版使用 `1.0.0-rc.1`。拿到桌面包后，完整解压再打开[对应启动器](#下载和安装)。旧版自动更新器会跳过 rc 标签，已有安装请从**新包**点击「从当前安装包升级」。程序包不包含用户设置、项目、会话或留档。无需登录即可记录、分析和重放源码。
+
+- **回到某一步**　在管理界面导出独立报告，选「仅校验」检查全链，或选「按步骤还原…」。0 表示起点，步骤号来自时间线。结果写到新建目录，不覆盖现有文件。管理界面只运行本包内的校验器。
+- **核对证据**　打开时间线看命令摘要、退出码、源码变化和调用关系。工具中断即使附带退出码 0 也会显示为工具异常。外部适配器报告的数值保留为上报值，结果未确认。
+- **分享前复核**　报告内有源码、文件名和步骤。请单独检查分享权限和隐私。独立报告不能代替客户端原始会话。校验通过只说明已核对报告与重建的源码，不保证环境、测试结果或文件来源。
 
 ## 会话诊断与原件定位
 
@@ -43,7 +51,7 @@
 
 - 打开时间线，选择源码版本段，或勾选「只看源码改动」隐藏测试和对话事件。每个连续相同的 Git tree 算一段，回滚到同一份代码会新开一段。跨客户端活动可以用来对照工作，不能证明由谁编写、实际模型、父子关系或测试全程使用了这版源码。
 - 项目外的父目录收到明确指向项目文件的编辑钩子时，只触发该项目的源码检查，不导入外层对话。没有钩子时依靠文件监听。仅靠文件系统无法还原原始 trace。补录的会话不列入 CommonTraces 清洗候选。
-- 命令行运行 `trail-history analyze` 看统计，加 `--json` 可供脚本读取。导出报告含 `versions.json`、JSON Schema 2020-12 格式的 `versions.schema.json` 与 `versions.csv`。这是本项目定义的 trailhistory.versions/2 格式。first 和 last 是对应 timeline.json 中的步骤编号，从 1 开始，含首尾。commit 为段首留档提交，tree 是受监控的源码树。concurrent_change 表示测试与源码变化同时被采集。changes_without_result 统计缺少独立明确退出结果的改动段。被标为其他任务的步骤不计入测试和客户端汇总。
+- 命令行运行 `trail-history analyze` 看统计，加 `--json` 可供脚本读取。导出报告含 `versions.json`、JSON Schema 2020-12 格式的 `versions.schema.json` 与 `versions.csv`。这是本项目定义的 trailhistory.versions/3 格式。first 和 last 是对应 timeline.json 中的步骤编号，从 1 开始，含首尾。commit 为段首留档提交，tree 是受监控的源码树。concurrent_change 表示测试与源码变化同时被采集。changes_without_result 统计缺少独立明确退出结果的改动段。被标为其他任务的步骤不计入测试和客户端汇总。
 - 在可信的独立报告目录内运行 `python3 -I replay.py --step 7 --out restored-7`，先核对全链再将第 7 步源码写入新目录。0 为基线，省略 --step 得到最终版。不会执行项目代码。
 
 ## 清空与撤销
@@ -54,13 +62,13 @@
 
 ## 下载和安装
 
-[下载测试版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.7.0-beta.5) · [macOS v0.6.1 正式版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.6.1) · [许可](LICENSE)
+候选版使用下表中的文件。GitHub 上的[已发布 beta.5](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.7.0-beta.5) 和 [macOS v0.6.1](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.6.1) 属于旧版本。请核对解压目录中的 `manifest.json` 和窗口标题。
 
-| 系统 | 下载后完整解压 | 打开 |
+| 系统 | 完整解压 | 打开 |
 | --- | --- | --- |
-| Windows x64 | [Windows ZIP](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.5/TrailHistory-Windows-x64.zip) | 双击 `TrailHistory.cmd` |
-| Ubuntu 等 Linux x64 桌面 | [Linux 压缩包](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.5/TrailHistory-Linux-x64.tar.gz) | 运行 `TrailHistory.sh` 或在解压目录执行 `bash TrailHistory.sh` |
-| Apple Silicon Mac | [macOS 压缩包](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v0.7.0-beta.5/TrailHistory-macOS-arm64.tar.gz) | 双击 `TrailHistory.command` |
+| Windows x64 | `TrailHistory-Windows-x64.zip` | 双击 `TrailHistory.cmd` |
+| Linux x64 桌面 | `TrailHistory-Linux-x64.tar.gz` | 运行 `TrailHistory.sh` 或在解压目录执行 `bash TrailHistory.sh` |
+| Apple Silicon Mac | `TrailHistory-macOS-arm64.tar.gz` | 双击 `TrailHistory.command` |
 
 1. 选择具体项目，核对自动勾选的源码范围。建议先选一个没有私人数据的小项目。
 2. 点击**安装并打开时间线**。保存一次源码修改，约 15 秒后刷新页面。下次打开同一个启动文件即可管理留档，建议保留解压目录。
@@ -142,7 +150,8 @@ tool="$HOME/.local/bin/trail-history"
 
 | 版本 | 主要变化 |
 | --- | --- |
-| **v0.9.0** | 会话分项诊断、按轮次核验本机原始会话、默认不查询 CommonTraces。 |
+| **v1.0.0-rc.1** | 按步骤校验与还原、文件清单、外部适配器 v1、报告复用校验、三端交叉重放测试。 |
+| v0.9.0 | 会话分项诊断、按轮次核验本机原始会话、默认不查询 CommonTraces。 |
 | v0.8.0 | 图形化多项目管理、基于证据的任务时间线、任务导出与缺口保护。 |
 | v0.7.0 | 三语桌面与离线时间线、旧版补录范围迁移、跨版本安装校验。 |
 | v0.7.0-beta.6 | 测试证据、按源码树核对 Actions、离线协作图与三端包逐文件核对。 |
@@ -264,15 +273,56 @@ T="$HOME/.local/bin/trail-history"
 
 用 ~/.local/bin/trail-history pause 和 resume 暂停、继续。恢复后仍会看见暂停期间留下的源码净变化。卸载前先停掉手动前台进程，删除自己加的 DeepSeek 配置段并重启相应客户端。运行 python3 setup.py uninstall 停用服务并移除工具生成且没被改过的入口，保留本地历史。python3 setup.py restore 可重新启用原配置。卸载不会删除远端仓库。
 
-## 记录频率与独立重放（试用版）
+## 第三方工具接入
 
-监测项目持续运行，保留模型退出后的落盘和人工修改。常规模式依赖文件事件，约每分钟检查一次源码元数据。无变化时不生成提交。连续文件事件等待最后一次变化后约 2 秒，持续写入时约 20 秒尝试一次，若写入期间文件不稳定会重试。文件描述符不足则释放监听句柄，改为从 3 秒逐渐退避到 15 秒的空闲轮询，等待文件稳定后再记录。status 中 mode 显示 kqueue 或 poll，pushes 是本次监听进程计划的同步次数，具体成功情况请看 verified remote。
+适配器 v1 使用本机标准输入，每次发送一个 UTF-8 JSON 对象，上限 16 KiB。工具自行启动客户端，TrailHistory 不导入项目里的插件代码。外部适配器默认关闭，需要逐项目启用。以下命令中的 `trail-history` 在 macOS 和 Linux 默认位于 `~/.local/bin/trail-history`，在 Windows 为 `%USERPROFILE%\.local\bin\trail-history.cmd`。
+
+```text
+trail-history --project default adapters --json
+trail-history --project default adapters --schema
+trail-history --project default adapters --enable editor
+```
+
+以下 Python 示例从已选项目的根目录或已登记子目录运行。例中没有实际调用测试，故退出码为空。
+
+```python
+import json, os, pathlib, subprocess
+exe = pathlib.Path.home() / ".local/bin" / ("trail-history.cmd" if os.name == "nt" else "trail-history")
+row = dict(format="trailhistory.event/1", adapter="editor", event="check",
+           session="demo-session", turn="turn-1", cwd=str(pathlib.Path.cwd().resolve()),
+           check="pytest", exit_code=None)
+proc = subprocess.run([str(exe), "--project", "default", "ingest"],
+                      input=json.dumps(row).encode("utf-8"), capture_output=True, check=True)
+print(json.loads(proc.stdout))
+```
+
+- `adapters --json` 列出内置能力和已启用的外部 ID，不探测本机账号。`--schema` 输出 JSON Schema。外部 ID 用小写字母开头，最多 24 个小写字母、数字、短横线或下划线。内置名保留。会话和轮次 ID 最多 100 个英文字母、数字、短横线或下划线。请自行生成非个人标识，勿使用姓名、路径或凭据。复用同一组 ID 时归为同一轮。
+- `check` 只记录允许列表中的命令标签和整数退出码或 null，不读取项目文件内容。`checkpoint` 去掉 `check`、`exit_code` 字段，按已选范围检查变动，有变化才生成源码步骤。拒绝重复键、正文、输出、任意附加字段、越界目录和停用项目。启用了私有同步的项目会按原设置同步留档。
+- 成功返回 `trailhistory.receipt/1`，包含轮次代号与 `recorded` 或 `unchanged`。非零进程退出表示未确认写入，调用方应检查本机状态。外部身份以散列关联，事件统一标记 `external`。同一系统账号下的调用方可以自行写入，接口不认证调用者，不证明作者或测试成功。关闭用 `trail-history --project default adapters --disable editor`，已留档的步骤仍保留。
+- 兼容性按格式名中的主版本区分。v1 输入严格检查，改变必填项或字段语义时另起主版本。读取回执时请检查格式并忽略新增的可选字段。
+
+## 记录频率与独立重放
+
+只监测已登记项目的指定范围。模型退出后，后台仍会记录后续落盘和手动修改。macOS 使用文件事件，约每分钟核对一次元数据。连续写入会合并，在最后一次变化约 2 秒后记录，持续写入时约每 20 秒尝试一次。文件不稳定时会重试。Windows、Linux 和 macOS 监听句柄不足时采用轮询。空闲间隔从 3 秒逐渐增至 15 秒，从上次检查结束计时。
+
+没有源码变化时，空闲检查不生成提交。测试记录可引用不变的源码树。Kimi 和 ZCode 的编辑提示复用本次已核对的 Git 文件差异。仅当单一文件匹配一个近期轮次时才标出触发来源，多个不同轮次同时命中、超过 12 秒或一次提交多个文件时保留文件系统记录。两种情况都不认定作者。status 中 mode 显示 kqueue 或 poll，pushes 是本次监听进程计划的同步次数，具体成功情况请看 verified remote。
 
 能识别的写入工具、验证、提示词和子代理事件保留各自的步骤。连续编辑在时间线上折叠，前后验证独立显示。采集时间和触发客户端不能证明实际修改者，重叠或未捕捉的中间状态无法凭时间还原。启用私有同步后，通常在最后提交约 8 秒后合批推送。持续工作时约 90 秒尝试一次，断网按退避重试。原项目的 Git 工作区不受留档提交影响。
 
 执行 ~/.local/bin/trail-history report map-01 --standalone 可按需生成本机独立重放目录。将 map-01 替换成已有任务名。这个选项包含该任务开始前的全部受监控源码，即使文件在本次未修改也会被包括。仅在本机使用，审阅前不要发送。普通 report 保持轻量。若缺基线或夹杂其他任务，独立导出会拒绝生成。索引的 complete_range 只描述所选提交区间，source_replay 表示有基线，environment_verified 为 false。
 
-在可信的导出目录内运行 python3 -I replay.py 逐步核对 SHA-256 和 Git 树，加 --out /path/to/new-folder 可导出最后一步源码。校验清单可检测损坏，不能证明文件来源可信。验证依赖 Python 3.10+ 与 Git，不运行项目代码。environment.json 只记录导出机系统、Git、Python 及已有的锁文件路径，不保证还原当时的工具链、素材和服务。程序不自动发布或上传 CommonTraces。
+### 校验独立报告
+
+选择已登记项目以外的导出目录，避免导出结果再次进入历史。完整保留所有文件和 `SHA256.json`。重复导出前检查清单，若旧目录被修改或混入其他文件，请选新目录。清单用于发现意外损坏，不能验证发布者身份。检查他人的报告应使用自己可信安装包的 `replay.py`，避免执行收到的脚本和项目代码。
+
+```bash
+python3 -IB replay.py --from-dir REPORT --json
+python3 -IB replay.py --from-dir REPORT --step 7 --out restored-7 --json
+```
+
+- `REPORT` 替换成报告目录，目标目录必须不存在。使用本机 Python 3.10+ 和 Git，或直接在启动器中操作。先检查完整连续链，随后按需导出基线、中间步骤或最终树。还原直接写入经核对的字节，不调用项目过滤器或安装依赖。
+- `timeline.json` 新版为格式 4，保留对旧格式 1–3 的源码核验。`environment.json` 使用 `trailhistory.environment/1`，包括基线和最终源码树中各文件的 SHA-256、字节数、Git 模式、类型、受支持的依赖清单及导出机环境。缺失的素材、系统库、外部服务、未入选文件和密钥无法补齐。跨系统不安全的文件名或同名冲突会阻止独立导出。
+- `--json` 返回 `trailhistory.replay/1`，区分步骤范围、已选树、文件数、校验、清单核对和落盘状态。`environment_verified` 与 `project_tests_run` 均为 false。无实际重建运行环境和执行测试的证据时，不声称项目能直接运行。
 
 ## 多项目管理
 
@@ -331,12 +381,12 @@ Claude Code、Codex、DeepSeek、Kimi 和 ZCode 共用 adapters.py 的事件入�
 
 ## 安装与升级
 
-在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0、0.6.1、0.7.0-beta.1、0.7.0-beta.2、0.7.0-beta.3、0.7.0-beta.4、0.7.0-beta.5、0.7.0-beta.6、0.7.0 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
+在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0、0.6.1、0.7.0-beta.1、0.7.0-beta.2、0.7.0-beta.3、0.7.0-beta.4、0.7.0-beta.5、0.7.0-beta.6、0.7.0、0.8.0、0.9.0 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
 
-本分支为跨平台测试版。manifest.json 为版本与运行文件清单。仅在可信来源取得的包上运行安装器。
+本分支为跨平台候选版。manifest.json 为版本与运行文件清单。仅在可信来源取得的包上运行安装器。
 
 ## 开发和许可
 
-从 GitHub 克隆的源码目录可执行 `python3 -IB test_suite.py`。测试在临时目录使用合成事件和本地 Git 远端，需要 macOS、Python 3.10+、命令行 Git 及 Gitleaks。桌面包附带自检，开发测试请用源码。双平台 CI 在 Windows 和 Ubuntu 运行安装、批量修改、登录自启、离线重放、客户端与桌面测试。`tests/upgrades.py` 从 Git 历史提取固定的 beta.3 至 0.7.0 程序，在临时用户目录用合成会话测试旧更新器与本地安装包。更新源用本地数据模拟，不需要发布新版本。
+在完整源码目录用 `python3 -IB test_suite.py` 运行 macOS 单元和回归测试。使用 `node tests/bridge.mjs python3` 核对模拟桥接，`python3 -IB tests/portable.py` 核对跨平台留档和恢复。测试使用临时账号和合成项目，需要 Git、Gitleaks 和 Python。桌面包附带 `selftest.py`。CI 定义包括三端安装、升级、402 个文件的双向交叉重放及本机模拟模型。CI 配置本身不代表某个版本已经实测通过。`tests/upgrades.py` 从 Git 历史提取 beta.3 到 0.9.0 的七份旧程序，使用临时目录和模拟更新源。
 
 本项目按 [MIT + No Capture License 1.1](LICENSE) 公开源码，标识为 `LicenseRef-MITNC-1.1`。该许可依据行为规定排除范围，不符合 OSI 开源定义。使用、修改及分发前请阅读完整条款和[上游说明](https://github.com/the-shop/mitnc/tree/v1.1)。独立重放包内的 LICENSE-TrailHistory 随 replay.py 提供，项目自身的源码和数据仍需单独确认分享权限。

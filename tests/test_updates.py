@@ -17,6 +17,20 @@ class Updates(unittest.TestCase):
         self.assertIsNone(update.candidate([self.release],'0.7.0'))
         self.assertIsNone(update.candidate([self.release],self.version))
         self.assertEqual(update.candidate([self.release],'0.7.0-beta.4')[1],self.version)
+    def test_rc_is_newer_than_beta_and_older_than_final(self):
+        names=['1.0.0-beta.15','1.0.0-rc.1','1.0.0-rc.11','1.0.0']
+        order=list(map(update.version,names))
+        self.assertTrue(all(a<b for a,b in zip(order,order[1:])))
+        self.assertFalse(update.version('1.0.0-rc'))
+        def row(name):
+            asset=self.release['assets'][0]
+            return dict(self.release,tag_name='v'+name,assets=[dict(asset,
+                browser_download_url=asset['browser_download_url'].replace(self.version,name))])
+        candidates=list(map(row,names[1:-1]))
+        self.assertIsNone(update.candidate(candidates,'0.9.0'))
+        self.assertEqual(update.candidate(candidates,names[0])[1],names[2])
+        self.assertEqual(update.candidate(candidates,names[1])[1],names[2])
+        self.assertEqual(update.candidate([row(names[-1])],names[2])[1],names[-1])
     def test_never_stage_local_state_from_update(self):
         raw=io.BytesIO()
         with zipfile.ZipFile(raw,'w') as z:
@@ -32,3 +46,25 @@ class Updates(unittest.TestCase):
                 (self.path/'manifest.json').write_text(json.dumps(dict(version=version)))
                 with self.assertRaises(ValueError):update.bundled(self.path,self.path)
             run.assert_not_called()
+
+    def test_new_installer_stops_legacy_watch_without_old_lock_code(self):
+        from unittest.mock import Mock
+        host=Mock()
+        base=self.path/'installed'
+        for active in (True,False):
+            host.stop_watcher.return_value=active
+            with patch.object(update.subprocess,'run') as run:
+                update.install(base,self.path,dict(manual=True,python='python'),host)
+                host.stop_watcher.assert_called_once_with(base)
+                calls=[entry.args[0][-1] for entry in run.call_args_list]
+                self.assertEqual(calls,['upgrade','start'] if active else ['upgrade'])
+            host.reset_mock()
+
+    def test_restore_running_watcher_after_failed_upgrade(self):
+        from unittest.mock import Mock
+        host=Mock()
+        host.stop_watcher.return_value=True
+        with patch.object(update.subprocess,'run',side_effect=[RuntimeError('failed upgrade'),None]) as run:
+            with self.assertRaisesRegex(RuntimeError,'failed upgrade'):
+                update.install(self.path,self.path,dict(manual=True,python='python'),host)
+        self.assertEqual([entry.args[0][-1] for entry in run.call_args_list],['upgrade','start'])

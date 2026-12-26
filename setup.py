@@ -174,7 +174,7 @@ def uninstall(cfg):
     print('Archive preserved and paused:',base,'\nRemove any manually registered DeepSeek plugin separately.')
 def upgrade(claude=False,github=None,expected=None,enable=()):
     cfg=json.loads((base/'settings.json').read_text())
-    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3','0.7.0-beta.4','0.7.0-beta.5','0.7.0-beta.6','0.7.0','0.8.0',manifest['version']),'Unsupported version')
+    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3','0.7.0-beta.4','0.7.0-beta.5','0.7.0-beta.6','0.7.0','0.8.0','0.9.0',manifest['version']),'Unsupported version')
     require(owned(),'Restore before upgrading')
     if not cfg['manual']:
         require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed')
@@ -262,15 +262,14 @@ def main():
     if a.action=='upgrade':
         with host.locked(base/'setup.lock',timeout=0):
             cfg=json.loads((base/'settings.json').read_bytes())
-            restart=cfg.get('autostart') and host.running(base)
-            if restart:host.background(loader(),'stop')
+            restart=cfg.get('autostart') and host.stop_watcher(base)
             try:return upgrade(a.claude,a.github,a.expected_id,a.enable)
             finally:
                 if restart:host.background(loader(),'start')
     r=loader()
     require((base/'run').exists(),'Run setup.py upgrade first')
     if a.action=='uninstall':
-        if r.CFG['manual'] and host.running(base):host.background(r,'stop')
+        if r.CFG['manual']:host.stop_watcher(base)
         (base/'uninstalled').touch()
         (base/'paused').touch()
         return uninstall(r.CFG)
