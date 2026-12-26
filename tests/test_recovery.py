@@ -103,3 +103,26 @@ class Recovery(unittest.TestCase):
         reader.poll()
         self.assertEqual(reader.state['kimi-cli']['since'],2)
         self.assertEqual(r.read(reader.path),before)
+
+    def test_windows_readonly_cleanup_and_hardlink_refusal(self):
+        target=r.HOME/'temporary'
+        target.mkdir()
+        sample=target/'object'
+        sample.write_text('fixture')
+        sample.chmod(0o444)
+        unlink=os.unlink
+        def blocked(path,*args,**kwargs):
+            if not sample.stat().st_mode & 0o200:raise PermissionError('read-only')
+            return unlink(path,*args,**kwargs)
+        with patch.object(r.host,'WINDOWS',True),patch('os.unlink',blocked):
+            r.host.remove_tree(target)
+        self.assertFalse(target.exists())
+        target.mkdir()
+        keep=r.HOME/'outside'
+        keep.write_text('do not touch')
+        os.link(keep,sample)
+        keep.chmod(0o444)
+        with patch.object(r.host,'WINDOWS',True),patch('os.unlink',blocked):
+            with self.assertRaises(PermissionError):r.host.remove_tree(target)
+        self.assertFalse(keep.stat().st_mode & 0o200)
+        self.assertEqual(keep.read_text(),'do not touch')

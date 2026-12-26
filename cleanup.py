@@ -1,5 +1,5 @@
 """Explicit local timeline reset. Only recorder-owned state may be moved."""
-import argparse,json,re,shutil,time
+import argparse,json,re,time
 
 STATE=('history.git','last.json','links','current','calls.json','launches.json','graph.json',
        'prompt.json','verified-results.json','latest.html','sources.json','resumed.json')
@@ -82,7 +82,7 @@ def recover(r):
                 if p.name!=MARK and not p.name.endswith('.new'):raise ValueError('Unexpected undo files')
                 p.unlink()
             backup.rmdir()
-    if stage.exists():shutil.rmtree(stage)
+    if stage.exists():r.host.remove_tree(stage)
     journal.unlink()
 
 def exchange(r,op,head,key):

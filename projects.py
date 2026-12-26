@@ -1,7 +1,7 @@
 """An installation owns one legacy root and independent, opt-in project stores.
 Each process runs a single recorder context. No project switch mutates another context.
 """
-import argparse,contextlib,importlib.util,json,os,re,shutil,subprocess,sys,time
+import argparse,contextlib,importlib.util,json,os,re,subprocess,sys,time
 from pathlib import Path
 
 def entries(r):
@@ -63,7 +63,7 @@ def add(r,a):
              codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity,sources=a.sources)
     with contextlib.ExitStack() as tx:
         store.mkdir(parents=True,mode=0o700)
-        tx.callback(shutil.rmtree,store)
+        tx.callback(r.host.remove_tree,store)
         project=bind(r,a.name,cfg)
         if a.sources:(store/'sources.enabled').touch()
         items=project.inventory()

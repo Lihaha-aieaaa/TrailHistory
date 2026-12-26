@@ -157,7 +157,7 @@ def main(src):
             with zipfile.ZipFile(io.BytesIO(old)) as archive:
                 files=json.loads(archive.read('manifest.json'))['runtime']+['setup.py','manifest.json','LICENSE']
                 archive.extractall(prior,members=files)
-            env={k:v for k,v in os.environ.items() if k in ('PATH','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','LANG')}
+            env={k:v for k,v in os.environ.items() if k in ('PATH','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','LANG','DISPLAY','XAUTHORITY')}
             env.update(HOME=str(home),USERPROFILE=str(home),TEMP=str(root),TMP=str(root),TMPDIR=str(root),
                        APPDATA=str(home/'AppData/Roaming'),XDG_CONFIG_HOME=str(home/'.config'))
             mode='feed' if version.endswith('.3') else 'bundle'

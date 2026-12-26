@@ -1,6 +1,6 @@
 #!/opt/homebrew/bin/python3 -IB
 """Local, source-only history for one project. Never execute commands from hook input."""
-import argparse, contextlib, hashlib, json, os, re, shutil, stat
+import argparse, contextlib, hashlib, json, os, re, stat
 import subprocess, sys, tempfile, time
 import importlib.util
 from pathlib import Path
@@ -380,7 +380,7 @@ def compact(target,force=False):
         try:new.rename(path)
         except BaseException:
             old.rename(path);raise
-        shutil.rmtree(old)
+        host.remove_tree(old)
 
 def sync(force=False):
     with lock('push.lock'):

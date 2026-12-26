@@ -1,5 +1,5 @@
 """Platform primitives shared by the installer and the installed recorder."""
-import contextlib,errno,os,stat,sys,time
+import contextlib,errno,os,shutil,stat,sys,time
 from pathlib import Path
 
 WINDOWS=os.name=='nt'
@@ -31,6 +31,20 @@ def linked(path):
     try:info=path.lstat()
     except FileNotFoundError:return False
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info,'st_file_attributes',0)&stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+def remove_tree(folder):
+    """Remove owned scratch data. Git for Windows leaves objects read-only."""
+    def retry(function,path,info):
+        error=info[1]
+        if function is not os.unlink or not isinstance(error,PermissionError):raise error
+        target=Path(path)
+        if not target.is_relative_to(folder) or linked(target) or target.resolve()!=target:raise error
+        meta=target.lstat()
+        if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or meta.st_mode&stat.S_IWRITE:raise error
+        target.chmod(stat.S_IWRITE|stat.S_IREAD)
+        function(path)
+    if linked(folder):raise ValueError('Refusing linked directory')
+    shutil.rmtree(folder,onerror=retry if WINDOWS else None)
 
 def scope_ok(root,item):
     return bool(item and not item.startswith('.') and not any(c in item for c in '/\\:')

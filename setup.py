@@ -1,6 +1,6 @@
 """TrailHistory multi-project installer. Run with Python 3.10+."""
 import contextlib,time
-import argparse,importlib.util,json,os,plistlib,re,shlex,shutil,subprocess,sys,tempfile
+import argparse,importlib.util,json,os,plistlib,re,shlex,subprocess,sys,tempfile
 from pathlib import Path
 os.umask(0o077)
 src=Path(__file__).resolve().parent
@@ -156,7 +156,7 @@ def install(a):
         r.extension('report').build(r,None,base,True)
         register(cfg)
     except BaseException:
-        shutil.rmtree(base)
+        host.remove_tree(base)
         raise
 def uninstall(cfg):
     if cfg.get('autostart'):loader().extension('startup').unregister(home,cfg,base)

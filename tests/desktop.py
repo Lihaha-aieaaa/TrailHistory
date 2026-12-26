@@ -20,6 +20,7 @@ def test(src,root):
         assert item.name not in {'history.git','settings.json','links','undo-clear','trace.cleaned.jsonl','latest.html',
                                  'projects.json','sources.json','reconstruction.json','.env','timeline.json'},item.name
     app=load('launcher',src)
+    if hasattr(sys.stdout,'reconfigure'):sys.stdout.reconfigure(encoding='utf-8')
     assert app.HOME==root/'demo account'
     project=root/'sample 目录'
     (project/'src').mkdir(parents=True)
@@ -146,7 +147,7 @@ def test(src,root):
     app.webbrowser.open=lambda url:menu.append(url)
     filedialog.askdirectory=lambda **kwargs:str(project)
     messagebox.askyesno=lambda *args:True
-    def failure(*args,**kwargs):print(args,flush=True)
+    def failure(*args,**kwargs):raise AssertionError(ascii(args))
     messagebox.showerror=failure
     if os.name=='nt':
         os.environ['PATH']=os.environ['SYSTEMROOT']+'\\System32'
