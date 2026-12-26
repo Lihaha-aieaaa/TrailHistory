@@ -22,10 +22,23 @@ def check_optional_clients(app,window):
     cli=app.STORE/'recorder.py'
     row=dict(name='second',sync=False,root='example',state='running',sources=True,
              optionalClients=['kimi','deepseek'],clientEvents={'kimi-cli':1700000000,'deepseek':1700000001})
+    # Register a temporary two-surface adapter. Both UI paths must discover it.
+    from unittest.mock import patch
+    example=app.catalog.Adapter('cli','reader',title='Example',surfaces=(('example-lab','Lab'),('other-entry','CLI')))
+    with patch.dict(app.catalog.CLIENTS,example=example):
+        sample=tk.Frame(window)
+        flags=app.dashboard.client_choices(sample,lambda key:key,app.catalog)
+        assert 'example' in flags and not any(flag.get() for flag in flags.values())
+        sample.destroy()
+        view=app.dashboard.clients_panel(window,row,lambda *args:calls.append(args),cli,lambda key:key,lambda:None,app.catalog)
+        assert any(w.cget('text')=='Example' for w in widgets(view,ttk.Checkbutton))
+        assert any('Lab  未启用' in w.cget('text') and 'CLI  未启用' in w.cget('text') for w in widgets(view,ttk.Label))
+        view.destroy()
+        assert not calls
     for language in ('zh','en','zh-Hant'):
         calls.clear()
         def tr(key):return app.languages.translate(language,key)
-        panel=app.dashboard.clients_panel(window,row,lambda *args:calls.append(args),cli,tr,lambda:None)
+        panel=app.dashboard.clients_panel(window,row,lambda *args:calls.append(args),cli,tr,lambda:None,app.catalog)
         window.update_idletasks()
         assert panel.winfo_reqwidth()<window.winfo_screenwidth() and panel.winfo_reqheight()<window.winfo_screenheight()
         checks=list(widgets(panel,ttk.Checkbutton))
@@ -53,22 +66,23 @@ def check_optional_clients(app,window):
             def receipt(stamp):
                 return dict(setup='index',received=start-5+turn*10,occurred=stamp,issue=False,mode='',action='test')
             return json.dumps(dict(state='running',at=start+turn*10,
-                                   clients={'kimi-cli':receipt(start-5),'kimi-app':receipt(start+1)}))
+                                   clients={'kimi-cli':receipt(start-5),'other-entry':dict(receipt(start+1),title='Example',surface='Lab')}))
         invoked=[0]
         view=app.dashboard.verify_clients(window,row,simulate,cli,tr)
         def count_events():
             window.update_idletasks()
             return [w.cget('text') for w in widgets(view,ttk.Label) if w.cget('text').startswith('●')]
         assert not count_events() and invoked==[1]
+        assert 'Example · Lab' in [w.cget('text') for w in widgets(view,ttk.Label)]
         button(view,tr('重新核对')).invoke()
         assert count_events()==['●  '+tr('测试事件')] and invoked==[2]
         view.destroy()
         old={k:v for k,v in row.items() if k!='optionalClients'}
-        legacy=app.dashboard.clients_panel(window,old,None,cli,tr,lambda:None)
+        legacy=app.dashboard.clients_panel(window,old,None,cli,tr,lambda:None,app.catalog)
         assert not list(widgets(legacy,ttk.Checkbutton))
         legacy.destroy()
         legacy=tk.Frame(window)
-        assert not set(app.dashboard.client_choices(legacy,tr,False))&{'kimi','zcode','deepseek'}
+        assert not set(app.dashboard.client_choices(legacy,tr,app.catalog,False))&{'kimi','zcode','deepseek'}
         legacy.destroy()
 
 def test(src,root):

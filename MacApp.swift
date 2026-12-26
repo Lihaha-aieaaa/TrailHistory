@@ -74,6 +74,11 @@ func selectedStore() -> URL? {
     return folder
 }
 
+struct ClientSummary: Decodable {
+    let id, title: String
+    let received: Double?
+}
+
 struct Project: Decodable {
     let name, root, state: String
     let files: Int
@@ -81,6 +86,7 @@ struct Project: Decodable {
     let hooks: [String]
     let optionalClients: [String]?
     let clientEvents: [String: Double]?
+    let clientSummary: [ClientSummary]?
     let lastChange: Double?
     let associated: Bool?
     var title: String { URL(fileURLWithPath: root).lastPathComponent }
@@ -504,20 +510,20 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         actions.addArrangedSubview(spacer())
         actions.addArrangedSubview(Click(t("项目设置…","Settings…","專案設定…"),symbol:"slider.horizontal.3") { [weak self] in self?.openManager(project.name) })
         var lines: [NSView] = [headline,summary]
-        let enabled = project.hooks + (project.optionalClients ?? [])
+        // A new client or a new surface requires no change in the native app.
+        // An older recorder supplies only hook IDs and receipt times.
+        let enabled = project.clientSummary ?? (project.hooks + (project.optionalClients ?? [])).map {
+            ClientSummary(id:$0,title:$0.capitalized,received:project.clientEvents?[$0])
+        }
         if !enabled.isEmpty {
-            let names = ["codex":"Codex","claude":"Claude Code","gemini":"Gemini CLI",
-                         "antigravity":"Antigravity","kimi":"Kimi Code","zcode":"ZCode","deepseek":"DeepSeek"]
-            let events = project.clientEvents ?? [:]
             let formatter = DateFormatter()
             formatter.dateFormat = "MM-dd HH:mm"
-            let legend = enabled.map { name in
-                let time = name=="kimi" ? [events["kimi-app"],events["kimi-cli"]].compactMap{$0}.max() : events[name]
-                let timeText = time.map { formatter.string(from:Date(timeIntervalSince1970:$0)) }
-                return (names[name] ?? name)+"  "+(timeText ?? t("尚无事件","No events yet","尚無事件"))
+            let legend = enabled.map { client in
+                let timeText = client.received.map { formatter.string(from:Date(timeIntervalSince1970:$0)) }
+                return client.title+"  "+(timeText ?? t("尚无事件","No events yet","尚無事件"))
             }
             let status = enabled.count<3 ? legend.joined(separator:"    ·    ") :
-                         enabled.map { names[$0] ?? $0 }.joined(separator:"   ·   ")
+                         enabled.map { $0.title }.joined(separator:"   ·   ")
             let prefix = enabled.count<3 ? t("最近事件","Last event","最近事件") : t("允许记录","Enabled","允許記錄")
             let line = label(prefix+"    "+status,12,.regular,secondary)
             line.toolTip = legend.joined(separator:"\n")+"\n"+t("项目设置中可核对接入状态。","Check client details in Settings.","請在專案設定中核對用戶端狀態。")

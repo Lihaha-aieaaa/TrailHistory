@@ -1,13 +1,10 @@
 """Desktop project controls. Only the CLI may change project state."""
 import json,queue,re,threading,time
 
-HOOKS={'codex':'Codex','claude':'Claude Code','gemini':'Gemini CLI','antigravity':'Antigravity'}
-OPTIONAL={'kimi':'Kimi Code（桌面与 CLI）','zcode':'ZCode','deepseek':'DeepSeek Harness'}
-CLIENTS={**HOOKS,'kimi-app':'Kimi Code','kimi-cli':'Kimi CLI','zcode':'ZCode','deepseek':'DeepSeek Harness'}
 CLIENT_CONSENT='可选接入 · 记录所选客户端筛查后的提示词和工具事件'
 CLIENT_NOTE='Kimi 和 ZCode 仅从启用后读取本项目事件。DeepSeek 需要桥接插件。'
 
-def client_choices(parent,tr,optional=True):
+def client_choices(parent,tr,catalog,optional=True):
     """One opt-in layout for first install and subsequent projects."""
     import tkinter as tk
     from tkinter import ttk
@@ -17,10 +14,13 @@ def client_choices(parent,tr,optional=True):
         item.original=key
         item.pack(anchor='w',padx=4,pady=(3,1))
     note(CLIENT_CONSENT)
-    for clients in ([HOOKS,OPTIONAL] if optional else [HOOKS]):
+    for clients in (catalog.hooks(),catalog.optional() if optional else ()):
+        if not clients:continue
         bar=ttk.Frame(parent)
         bar.pack(fill='x')
-        for key,title in clients.items():
+        for key in clients:
+            spec=catalog.CLIENTS[key]
+            title=spec.option or spec.title
             flags[key]=tk.BooleanVar(bar,value=False)
             widget=ttk.Checkbutton(bar,text=tr(title),variable=flags[key])
             widget.original=title
@@ -28,16 +28,16 @@ def client_choices(parent,tr,optional=True):
     if optional:note(CLIENT_NOTE)
     return flags
 
-def client_notice(selected,tr):
+def client_notice(selected,tr,catalog):
     from tkinter import messagebox
     messages=[]
-    if any(key in HOOKS for key in selected):
+    if set(selected).intersection(catalog.hooks()):
         messages.append(tr('请在客户端审阅项目钩子，按提示授权并重新打开项目。'))
     if 'deepseek' in selected:
         messages.append(tr('请在「Kimi、ZCode、DeepSeek…」查看桥接配置。已注册时无需重复添加。'))
     if messages:messagebox.showinfo(tr('客户端接入'),'\n\n'.join(messages))
 
-def clients_panel(parent,row,run,cli,tr,refresh):
+def clients_panel(parent,row,run,cli,tr,refresh,catalog):
     """Read only the project status supplied by the manager, never client profiles."""
     import tkinter as tk
     from tkinter import ttk
@@ -56,9 +56,9 @@ def clients_panel(parent,row,run,cli,tr,refresh):
     if row['sync']:note(tr('本项目已开启私有同步，留档中的提示词也会同步。'))
     note(tr(CLIENT_NOTE))
     opts={}
-    def event(key):
-        if key.split('-')[0] not in enabled:return tr('未启用')
-        when=seen.get(key)
+    def event(key,label):
+        if key not in enabled:return tr('未启用')
+        when=seen.get(label)
         return time.strftime('%m-%d %H:%M',time.localtime(when)) if when else tr('尚无事件')
     def changes():
         return [arg for k,v in opts.items() if v.get()!=(k in enabled)
@@ -68,11 +68,13 @@ def clients_panel(parent,row,run,cli,tr,refresh):
     table=ttk.Frame(box,style='Paper.TFrame',padding=(8,8))
     table.pack(fill='x',pady=(6,8))
     table.columnconfigure(0,weight=1)
-    for i,(key,title) in enumerate(OPTIONAL.items()):
+    for i,key in enumerate(catalog.optional()):
+        spec=catalog.CLIENTS[key]
+        title=spec.option or spec.title
         opts[key]=tk.BooleanVar(table,value=key in enabled)
         ttk.Checkbutton(table,text=tr(title),variable=opts[key],command=update).grid(row=i,column=0,sticky='ew',pady=2)
-        text=(tr('桌面')+'  '+event('kimi-app')+'\nCLI    '+event('kimi-cli') if key=='kimi'
-              else tr('最近事件')+'  '+event(key))
+        text='\n'.join(tr(surface or '最近事件')+'  '+event(key,label)
+                       for label,surface in catalog.surfaces(key))
         ttk.Label(table,text=text,style='Meta.TLabel').grid(row=i,column=1,sticky='w',padx=(12,4))
     ttk.Label(box,text=tr('DeepSeek 桥接配置')).pack(anchor='w')
     note(tr('勾选不会改动 DeepSeek 配置。若尚未注册，先备份当前配置，再将下方片段追加到 cordis.patch.yml 并重启该配置。请勿重复注册。'))
@@ -140,12 +142,13 @@ def verify_clients(parent,row,run,cli,tr):
             table.columnconfigure(j,weight=1)
         if not result['clients']:cell(1,0,tr('未启用'))
         for i,(key,data) in enumerate(result['clients'].items(),1):
-            name=CLIENTS[key]
-            if key=='kimi-app':name+=' · '+tr('桌面')
-            elif key=='codex' and data['mode'] in ('cli','desktop/IDE'):
+            name=data.get('title') or key
+            surface=data.get('surface')
+            if surface:name+=' · '+tr(surface)
+            elif data['mode'] in ('cli','desktop/IDE'):
                 name+=' · '+('CLI' if data['mode']=='cli' else tr('桌面')+'/IDE')
             cell(i,0,name)
-            cell(i,1,tr('读取异常' if data['issue'] else states[data['setup']]),'Meta.TLabel')
+            cell(i,1,tr('读取异常' if data['issue'] else states.get(data['setup'],'无法安全核对')),'Meta.TLabel')
             ts=data['received']
             event=time.strftime('%m-%d %H:%M:%S',time.localtime(ts)) if ts else tr('尚无事件')
             cell(i,2,event,'Meta.TLabel')
@@ -292,7 +295,7 @@ def modal(parent,title):
     box.pack(fill='both',expand=True)
     return win,box
 
-def add_panel(parent,root,projects,choices,recommended,scope,run,cli,tr,select):
+def add_panel(parent,root,projects,choices,recommended,scope,run,cli,tr,select,catalog):
     import tkinter as tk
     from tkinter import ttk,messagebox
     stat=root.stat()
@@ -321,7 +324,7 @@ def add_panel(parent,root,projects,choices,recommended,scope,run,cli,tr,select):
     listing.pack(side='left',fill='both',expand=True)
     for item,directory in rows:listing.insert('end',item+('/' if directory else ''))
     for i in recommended(rows):listing.selection_set(i)
-    opts=client_choices(box,tr,'optionalClients' in projects.get('default',{}))
+    opts=client_choices(box,tr,catalog,'optionalClients' in projects.get('default',{}))
     def submit():
         project=name.get().strip()
         if not re.fullmatch('[a-z][a-z0-9_-]{0,31}',project) or project in projects:
@@ -343,7 +346,7 @@ def add_panel(parent,root,projects,choices,recommended,scope,run,cli,tr,select):
         finally:submit_button.configure(state='normal')
         win.destroy()
         select(project)
-        client_notice(flags,tr)
+        client_notice(flags,tr,catalog)
     submit_button=ttk.Button(box,text=tr('确认添加项目'),command=submit)
     submit_button.pack(fill='x',pady=6)
 

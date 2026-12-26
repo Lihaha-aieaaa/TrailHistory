@@ -32,7 +32,7 @@ class Protocol(unittest.TestCase):
                 self.assertEqual(entry['delivery'],adapters.CLIENTS[key].delivery)
                 self.assertEqual(entry['events'],list(hooks.PROJECT_HOOKS.get(key,(0,()))[1]))
             schema=self.call('adapters','--schema')
-            self.assertEqual(schema,protocol.schema(events))
+            self.assertEqual(schema,protocol.schema(events,adapters.CLIENTS))
             self.assertEqual(schema['properties']['format']['const'],self.item['format'])
             self.assertNotIn(str(r.ROOT),json.dumps(info))
             self.assertNotIn(str(r.HOME),json.dumps(info))

@@ -22,6 +22,7 @@ class Options(unittest.TestCase):
         r.write(store/'settings.json',cfg)
         self.marker=store/'sources.enabled'
         self.adapters=r.extension('adapters')
+        self.access=r.extension('client_access')
         self.sources=r.extension('sources')
 
     def change(self,*args):
@@ -70,10 +71,10 @@ class Options(unittest.TestCase):
         self.change('--enable','deepseek')
         self.assertTrue(r.read(r.BASE/'settings.json')['deepseek'])
         self.assertEqual(r.read(r.BASE/'projects.json'),registry)
-        with self.adapters.permission(r,'deepseek') as allowed:self.assertTrue(allowed)
+        with self.access.permission(r,'deepseek') as allowed:self.assertTrue(allowed)
 
     def test_replaced_root_and_failed_update(self):
-        with patch.object(self.adapters,'select_readers',side_effect=OSError),self.assertRaises(OSError):
+        with patch.object(self.access,'select_readers',side_effect=OSError),self.assertRaises(OSError):
             self.change('--enable','deepseek','--enable','kimi')
         self.assertFalse(r.read(r.HOME/'settings.json')['deepseek'])
         r.ROOT.rename(self.base/'previous')
@@ -206,9 +207,9 @@ class ClientCLI(unittest.TestCase):
                 case.app.main()
                 args=install.call_args.args[0]
                 self.assertEqual(args.deepseek,deepseek)
-                adapters=r.extension('adapters')
-                with patch.object(adapters,'select_readers') as select:
-                    adapters.initial_readers(r,args)
+                access=r.extension('client_access')
+                with patch.object(access,'select_readers') as select:
+                    access.initial_readers(r,args)
                     self.assertEqual(select.call_args.args[2],readers)
 
     def test_project_selection_and_bridge_gate(self):

@@ -1,6 +1,5 @@
 """Client boundaries. The recorder consumes the same event fields for push and pull clients."""
-import json,re
-from contextlib import contextmanager
+import re
 from pathlib import Path
 from typing import NamedTuple
 
@@ -12,100 +11,67 @@ class Adapter(NamedTuple):
     call_env:str=''
     prompt_match:bool=False
     rollout:bool=False
-    setting:str=''
+    title:str=''
+    short:str=''
+    surfaces:tuple=()
+    bridge:bool=False
+    option:str=''
+    help:str=''
 
+    @property
+    def input(self):
+        if self.bridge:return 'bridge'
+        return 'project_hook' if self.delivery=='hook' else self.delivery
+
+# The public IDs are also the CLI flags and config keys. A surface has its own
+# delivery evidence, even if several surfaces share the same permission.
 CLIENTS={
-    'gemini':Adapter('cli','hook',setting='gemini'),
-    'antigravity':Adapter('app-cli','hook',setting='antigravity'),
-    'claude':Adapter('cli','hook',setting='claude'),
-    'codex':Adapter('unknown','hook','deepseek','DSH_SESSION_ID','DSH_TRAIL_CALL',rollout=True,setting='codex'),
-    'deepseek':Adapter('harness','hook','codex','CODEX_THREAD_ID','CODEX_TOOL_CALL_ID',setting='deepseek'),
-    'kimi':Adapter('kimi-cli','reader',prompt_match=True),
-    'zcode':Adapter('app-cli','reader',prompt_match=True),
+    'codex':Adapter('unknown','hook','deepseek','DSH_SESSION_ID','DSH_TRAIL_CALL',rollout=True,
+                    title='Codex',help='Merge three project hooks. Includes filtered prompts.'),
+    'claude':Adapter('cli','hook',title='Claude Code',help='Merge Claude Code project hooks. Includes filtered prompts.'),
+    'gemini':Adapter('cli','hook',title='Gemini CLI'),
+    'antigravity':Adapter('app-cli','hook',title='Antigravity'),
+    'kimi':Adapter('kimi-cli','reader',prompt_match=True,title='Kimi Code',short='Kimi',option='Kimi Code（桌面与 CLI）',
+                   surfaces=(('kimi-cli','CLI'),('kimi-app','桌面')),
+                   help='Read future project events from Kimi Code CLI and the desktop app'),
+    'zcode':Adapter('app-cli','reader',prompt_match=True,title='ZCode',help='Read future project events from ZCode'),
+    'deepseek':Adapter('harness','hook','codex','CODEX_THREAD_ID','CODEX_TOOL_CALL_ID',bridge=True,
+                       title='DeepSeek Harness',short='DeepSeek',help='Accept project events from a registered DeepSeek Harness bridge'),
     'external':Adapter('unknown','external'),
 }
-OPTIONAL=('kimi','zcode','deepseek')
-LABELS={'kimi-cli':'kimi','kimi-app':'kimi','zcode':'zcode','deepseek':'deepseek'}
+# These two legacy mechanisms must never opt a user into a newly added reader.
+LEGACY_READERS=('kimi','zcode')
+
+def hooks():return tuple(k for k,v in CLIENTS.items() if v.input=='project_hook')
+def readers():return tuple(k for k,v in CLIENTS.items() if v.input=='reader')
+def optional():return tuple(k for k,v in CLIENTS.items() if v.input in ('reader','bridge'))
+
+def surfaces(key):
+    return CLIENTS[key].surfaces or ((key,''),)
+
+def names():
+    return {key:spec.short or spec.title for key,spec in CLIENTS.items() if spec.title}
+
+def add_flags(parser):
+    parser.add_argument('--sources',action='store_true',help='Read future project prompts and tool metadata from Kimi Code and ZCode')
+    for key in hooks()+optional():
+        parser.add_argument('--'+key,action='store_true',help=CLIENTS[key].help or None)
+
+def grants(args):
+    return {k:getattr(args,k) for k,v in CLIENTS.items() if v.delivery=='hook'}
+
+def requested_readers(args):
+    return [k for k in readers() if getattr(args,k) or (args.sources and k in LEGACY_READERS)]
 
 def enabled(kind,config):
-    flag=CLIENTS[kind].setting
-    # Older installations accepted the manually registered Harness bridge.
-    return not flag or config.get(flag,kind in ('codex','deepseek')) is True
+    # Older installations accepted Codex and a manually registered Harness bridge.
+    return CLIENTS[kind].delivery!='hook' or config.get(kind,kind in ('codex','deepseek')) is True
 
-def readers(r,home=None):
-    """Per-reader activation cutoffs. The old empty opt-in marker enabled both."""
-    marker=(home or r.HOME)/'sources.enabled'
-    try:info=r.host.regular_file(marker)
-    except FileNotFoundError:return {}
-    if not info.st_size:return dict(kimi=0,zcode=0)
-    if info.st_size>256:raise ValueError('Invalid reader settings')
-    with r.host.open_source(marker,expected=info) as f:data=json.loads(f.read(257))
-    if not isinstance(data,dict) or any(k not in ('kimi','zcode') or type(t) is not int or t<0 for k,t in data.items()):
-        raise ValueError('Invalid reader settings')
-    return data
-
-def select_readers(r,previous,names):
-    import time
-    wanted=set(names)&{'kimi','zcode'}
-    if wanted==previous.keys():return
-    marker=r.HOME/'sources.enabled'
-    if not wanted:return marker.unlink(missing_ok=True)
-    now=int(time.time()*1000)
-    r.write(marker,{k:previous.get(k,now) for k in wanted})
-
-def initial_readers(r,args):
-    select_readers(r,{},[k for k in ('kimi','zcode') if args.sources or getattr(args,k)])
-
-def project_settings(r):
-    # Earlier installations also wrote an explicit home for the main project.
-    path=r.BASE/('projects.json' if r.HOME!=r.BASE else 'settings.json')
-    with r.host.open_source(path) as f:settings=json.load(f)
-    if not isinstance(settings,dict):raise ValueError('Invalid project settings')
-    cfg=settings.get(r.HOME.name,{}) if r.HOME!=r.BASE else settings
-    if not isinstance(cfg,dict) or cfg.get('archived') or any(cfg.get(k)!=r.CFG.get(k) for k in ('root','identity')):
-        raise ValueError('Project settings changed')
-    return path,settings,cfg
-
-@contextmanager
-def permission(r,kind):
-    """Finish in-flight reads before an opt-out returns, including a hook waiting on stdin."""
-    if kind not in OPTIONAL:
-        yield enabled(kind,r.CFG)
-        return
-    with r.lock('readers.lock'):
-        if kind=='deepseek':yield enabled(kind,r.CFG) and enabled(kind,project_settings(r)[2])
-        else:yield kind in readers(r)
-
-def clients(r,argv):
-    import argparse
-    if not argv:return status(r)
-    if argv==['--check']:return print(json.dumps(r.extension('client_check').check(r)))
-    parser=argparse.ArgumentParser(prog='clients',allow_abbrev=False)
-    for option in ('--enable','--disable'):
-        parser.add_argument(option,choices=OPTIONAL,action='append',default=[])
-    args=parser.parse_args(argv)
-    on,off=set(args.enable),set(args.disable)
-    if on&off:parser.error('Do not enable and disable the same client')
-    with r.host.locked(r.BASE/'setup.lock'),r.host.locked(r.BASE/'projects.lock'),r.lock('readers.lock'):
-        if any((r.BASE/name).exists() for name in ('maintenance','uninstalled')):
-            raise ValueError('Inactive installation')
-        path,settings,cfg=project_settings(r)
-        if on:
-            st=r.ROOT.stat()
-            if (not r.ROOT.is_dir() or r.ROOT.resolve()!=r.ROOT or
-                    ('identity' in cfg and cfg['identity']!=[st.st_dev,st.st_ino])):raise ValueError('Root replaced')
-        previous=readers(r)
-        accept='deepseek' in on
-        update='deepseek' in (on|off) and cfg.get('deepseek') is not accept
-        if update:
-            cfg=dict(cfg,deepseek=accept)
-            r.write(path,settings|{r.HOME.name:cfg} if r.HOME!=r.BASE else cfg)
-        try:select_readers(r,previous,(previous.keys()|on)-off)
-        except Exception:
-            if update:r.write(path,settings)
-            raise
-        if 'deepseek' in cfg:r.CFG['deepseek']=cfg['deepseek']
-    status(r)
+def selected(config,granted):
+    """Consult no files here. The caller supplies the current reader cutoffs."""
+    project=[k for k in hooks() if config.get(k) is True]
+    extra=[k for k in optional() if (enabled(k,config) if CLIENTS[k].bridge else k in granted)]
+    return project,extra
 
 def hook(kind,data,env):
     spec=CLIENTS[kind]
@@ -142,28 +108,6 @@ def pulled(root,sid,turn,kind,mode,parent,prompt='',command='',code=None,output=
     elif kind=='activity':data.update(tool_name='edit')
     else:raise ValueError('unknown reader event')
     return data
-
-def status(r):
-    """Only use project diagnostics. No client subprocesses or transcript reads."""
-    import time
-    beat=r.read(r.HOME/'heartbeat.json',{})
-    if (r.HOME/'paused').exists():health='已暂停'
-    elif not 0<=time.time()-beat.get('time',0)<16:health='无近期心跳'
-    elif beat.get('build')!=r.build_id():health='后台版本与本机文件不一致'
-    else:health='运行中'
-    print('项目监听',health)
-    sources=readers(r)
-    for label,kind in [('gemini','gemini'),('antigravity','antigravity'),('claude','claude'),('codex','codex'),*LABELS.items()]:
-        if not enabled(kind,r.CFG) or (CLIENTS[kind].delivery=='reader' and kind not in sources):
-            state='未启用'
-        elif (r.HOME/(label+'.issue')).exists():
-            state='读取异常，请查看 status'
-        elif event:=r.read(r.HOME/(label+'.seen'),{}):
-            state='最后收到 '+time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(event['time']))
-        else:state='尚无事件'
-        print(label,state)
-    if any(r.HOME.glob('*.issue')):print('存在诊断信息，请查看 status')
-    print('事件时间仅代表曾收到信号。请用时间线核对实际提示词和测试结果。')
 
 def locations(args):
     # Keep only paths needed to check scope, never file content.

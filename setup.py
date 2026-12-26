@@ -4,15 +4,17 @@ import argparse,importlib.util,json,os,plistlib,re,shlex,subprocess,sys,tempfile
 from pathlib import Path
 os.umask(0o077)
 src=Path(__file__).resolve().parent
-spec=importlib.util.spec_from_file_location('host',src/'host.py')
-host=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(host)
-spec=importlib.util.spec_from_file_location('remote',src/'remote.py')
-remote=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(remote)
-spec=importlib.util.spec_from_file_location('scope',src/'scope.py')
-scope=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(scope)
+
+def bundled(name):
+    spec=importlib.util.spec_from_file_location(name,src/(name+'.py'))
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+host=bundled('host')
+remote=bundled('remote')
+scope=bundled('scope')
+catalog=bundled('adapters')
 home=Path.home()
 base=home/'.local/share/trail-history'
 binary=home/'.local/bin'/('trail-history.cmd' if host.WINDOWS else 'trail-history')
@@ -162,8 +164,7 @@ def install(a):
         require(host.scope_ok(root,item),'Invalid top-level scope: '+item)
     cfg=dict(root=str(root),scope=sorted(set(a.scope)),scope_types=scope.selected(root,a.scope,a.selection_check),identity=[root.stat().st_dev,root.stat().st_ino],
         gh='',git=host.git_exe(),repo=a.github,repo_id=None,scanner=host.find_tool(a.scanner),python=sys.executable,
-        manual=a.no_start or not host.MAC,codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity,
-        deepseek=a.deepseek)
+        manual=a.no_start or not host.MAC,**catalog.grants(a))
     scope.exclusions(cfg,a.exclude_file)
     if a.autostart:
         require(not host.MAC and not a.no_start,'Autostart is for Windows and Linux desktop installations')
@@ -175,7 +176,7 @@ def install(a):
         with contextlib.ExitStack() as tx:
             r=install_files(cfg,tx)
             tx.pop_all()
-        r.extension('adapters').initial_readers(r,a)
+        r.extension('client_access').initial_readers(r,a)
         items=r.inventory()
         scope.validate_initial(r,items)
         print('Eligible files:',len(items))
@@ -275,22 +276,15 @@ def main():
     p.add_argument('--scope',action='append',required=True,help='One top-level source folder or file. Repeatable.')
     p.add_argument('--exclude-file',action='append',help='Exclude an exact file under a selected folder, e.g. src/local.py')
     p.add_argument('--scanner',default='gitleaks')
-    p.add_argument('--sources',action='store_true',help='Read future project prompts and tool metadata from Kimi Code and ZCode')
-    p.add_argument('--kimi',action='store_true',help='Read future project events from Kimi Code CLI and the desktop app')
-    p.add_argument('--zcode',action='store_true',help='Read future project events from ZCode')
-    p.add_argument('--deepseek',action='store_true',help='Accept project events from a registered DeepSeek Harness bridge')
+    catalog.add_flags(p)
     p.add_argument('--github',default='',help='Auto-sync to an empty private OWNER/REPO')
     p.add_argument('--no-start',action='store_true')
     p.add_argument('--autostart',action='store_true',help='Start now and at desktop login (Windows / Linux XDG)')
     p.add_argument('--updates',action='store_true',help='Allow checked updates at login or launcher startup')
-    p.add_argument('--claude',action='store_true',help='Merge Claude Code project hooks. Includes filtered prompts.')
-    p.add_argument('--gemini',action='store_true')
-    p.add_argument('--antigravity',action='store_true')
-    p.add_argument('--codex',action='store_true',help='Merge three project hooks. Includes filtered prompts.')
     u=commands.add_parser('upgrade')
     u.add_argument('--github')
     u.add_argument('--expected-id',type=int)
-    u.add_argument('--enable',choices=['codex','gemini','antigravity','claude'],action='append',default=[])
+    u.add_argument('--enable',choices=catalog.hooks(),action='append',default=[])
     u.add_argument('--claude',action='store_true',help='Also enable Claude Code for the default project')
     for command in ['check','uninstall','restore']:commands.add_parser(command)
     a=parser.parse_args()

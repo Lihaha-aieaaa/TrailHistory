@@ -37,9 +37,10 @@ def hook_state(r,hooks,kind):
     except FileNotFoundError:return 'missing'
     except (ValueError,AttributeError,OSError,RecursionError):return 'invalid'
 
-def index_state(r,label,path):
+def index_state(r,path):
     try:
-        r.host.regular_file(path if label=='zcode' else path/'session_index.jsonl')
+        if path is None:return 'no-index'
+        r.host.regular_file(path)
         return 'index'
     except FileNotFoundError:return 'no-index'
     except (OSError,ValueError):return 'invalid'
@@ -72,14 +73,15 @@ def check(r):
     st=r.ROOT.stat()
     if r.ROOT.resolve()!=r.ROOT or r.CFG.get('identity',[st.st_dev,st.st_ino])!=[st.st_dev,st.st_ino]:
         raise ValueError('Project directory changed')
-    for kind in hooks.PROJECT_HOOKS:
-        if r.CFG.get(kind):rows[kind]=receipt(r,kind,hook_state(r,hooks,kind))
     with r.lock('readers.lock'):
-        selected=adapters.readers(r)
-        if selected:
-            paths=r.extension('sources').locations(Path.home())
-            for label,kind in adapters.LABELS.items():
-                if kind in selected:rows[label]=receipt(r,label,index_state(r,label,paths[label]))
-        if adapters.enabled('deepseek',r.CFG):
-            rows['deepseek']=receipt(r,'deepseek','bridge')
+        grants=r.extension('client_access').readers(r)
+        project,optional=adapters.selected(r.CFG,grants)
+        indexes=r.extension('sources').index_files(Path.home()) if grants else {}
+        for key in project+optional:
+            client=adapters.CLIENTS[key]
+            for label,surface in adapters.surfaces(key):
+                if client.input=='project_hook':setup=hook_state(r,hooks,key)
+                elif client.input=='reader':setup=index_state(r,indexes.get(label))
+                else:setup='bridge'
+                rows[label]=dict(receipt(r,label,setup),title=client.title,surface=surface)
     return dict(at=time.time(),clients=rows,state=state)

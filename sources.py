@@ -4,8 +4,10 @@ from contextlib import closing
 from pathlib import Path
 
 def key(v):return hashlib.sha256(str(v).encode()).hexdigest()[:16]
+def kimi_index(base):return base/'session_index.jsonl'
+
 def kimi(base,r,state,emit,mode,cache,classify):
-    idx=base/'session_index.jsonl'
+    idx=kimi_index(base)
     try:stat=r.host.regular_file(idx)
     except FileNotFoundError:return
     since=state['since']
@@ -179,9 +181,17 @@ def zcode(path,r,state,emit,classify):
             for cursor in (turns,seen):
                 cursor['recent']={k:v for k,v in cursor.get('recent',{}).items() if v>=cursor.get('time',0)-60000}
 
+KIMI_HOMES={
+    'kimi-cli':'.kimi-code',
+    'kimi-app':'Library/Application Support/kimi-desktop/daimon-share/daimon/runtime/kimi-code/home',
+}
+
 def locations(home):
-    return {'kimi-cli':home/'.kimi-code','kimi-app':home/'Library/Application Support/kimi-desktop/daimon-share/daimon/runtime/kimi-code/home',
-                    'zcode':home/'.zcode/cli/db/db.sqlite'}
+    return {key:home/path for key,path in KIMI_HOMES.items()}|{'zcode':home/'.zcode/cli/db/db.sqlite'}
+
+def index_files(home):
+    # The verifier only needs the index path, not the storage format.
+    return {key:kimi_index(path) if key in KIMI_HOMES else path for key,path in locations(home).items()}
 
 class Reader:
     def __init__(self,r,home=None):
@@ -219,11 +229,12 @@ class Reader:
     def authorize(self):
         """The project lock on readers makes a completed opt-out effective before the next read."""
         adapters=self.r.extension('adapters')
-        options=adapters.readers(self.r)
-        access={label:options[kind] for label,kind in adapters.LABELS.items() if kind in options}
+        options=self.r.extension('client_access').readers(self.r)
+        access={label:since for key,since in options.items() for label,_ in adapters.surfaces(key)}
         if self.access==access:return
         # Keep an existing edit hint if only the other reader was toggled.
-        revoked={adapters.LABELS[k] for k,v in self.access.items() if access.get(k)!=v}
+        revoked={key for key in adapters.readers() for label,_ in adapters.surfaces(key)
+                 if label in self.access and self.access[label]!=access.get(label)}
         if revoked:
             self.active={k:v for k,v in self.active.items() if v[1] and v[1][0] not in revoked}
         for label in self.paths:
@@ -292,7 +303,9 @@ class Reader:
                     if self.stamps.get(label)==stamps:continue
                     if stamps:zcode(path,r,state,emit,classify)
                     self.stamps[label]=stamps
-                else:kimi(path,r,state,emit,label,self.stamps.setdefault(label,{}),classify)
+                elif label in KIMI_HOMES:
+                    kimi(path,r,state,emit,label,self.stamps.setdefault(label,{}),classify)
+                else:raise ValueError('Unsupported reader')
                 if latest:
                     path=r.HOME/(label+'.seen')
                     prior=r.read(path,{}).get('occurred')

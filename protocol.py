@@ -6,13 +6,12 @@ FORMAT='trailhistory.event/1'
 LIMIT=16384
 NAME='[a-z][a-z0-9_-]{0,23}'
 TOKEN='[a-zA-Z0-9_-]{1,100}'
-RESERVED=('baseline','manual','filesystem','request','other','note','backup','git','external',
-          'codex','deepseek','gemini','claude','antigravity','kimi','zcode')
+RESERVED=('baseline','manual','filesystem','request','other','note','backup','git')
 COMMON=('format','adapter','event','session','turn','cwd')
 
-def schema(events):
+def schema(events,builtins):
     token=dict(type='string',pattern='^'+TOKEN+'$')
-    fields=dict(format=dict(const=FORMAT),adapter=dict(type='string',pattern='^'+NAME+'$',**{'not':dict(enum=list(RESERVED))}),
+    fields=dict(format=dict(const=FORMAT),adapter=dict(type='string',pattern='^'+NAME+'$',**{'not':dict(enum=[*RESERVED,*builtins])}),
                 event=dict(enum=['check','checkpoint']),session=token,turn=token,
                 cwd=dict(type='string',minLength=1,maxLength=4096,pattern=r'^(?:/|[A-Za-z]:[\\/])[^\u0000-\u001f]*$'),
                 check=dict(enum=list(events.LABELS)),
@@ -22,14 +21,15 @@ def schema(events):
             'if':{'properties':{'event':{'const':'check'}}},'then':{'required':['check','exit_code']},
             'else':{'properties':{'check':False,'exit_code':False}}}
 
-def allowed(name):
-    return isinstance(name,str) and bool(re.fullmatch(NAME,name)) and name not in RESERVED
+def allowed(name,builtins):
+    return isinstance(name,str) and bool(re.fullmatch(NAME,name)) and name not in RESERVED and name not in builtins
 
 def configured(r):
     path=r.HOME/'adapters.json'
     if path.is_symlink() or path.resolve()!=path:raise ValueError('Linked adapter settings')
     names=r.read(path,[])
-    if not isinstance(names,list) or len(names)>32 or not all(allowed(s) for s in names):
+    builtins=r.extension('adapters').CLIENTS
+    if not isinstance(names,list) or len(names)>32 or not all(allowed(s,builtins) for s in names):
         raise ValueError('Invalid adapter settings')
     return set(names)
 
@@ -46,10 +46,11 @@ def catalog(r,argv):
     options.add_argument('--enable',metavar='NAME')
     options.add_argument('--disable',metavar='NAME')
     args=p.parse_args(argv)
-    if args.schema:return print(json.dumps(schema(r.extension('events')),indent=2))
+    clients=r.extension('adapters').CLIENTS
+    if args.schema:return print(json.dumps(schema(r.extension('events'),clients),indent=2))
     name=args.enable if args.enable is not None else args.disable
     if name is not None:
-        if not allowed(name):raise ValueError('Choose a non-reserved adapter ID')
+        if not allowed(name,clients):raise ValueError('Choose a non-reserved adapter ID')
         with r.lock('adapters.lock'):
             require_active(r)
             settings=configured(r)
@@ -59,17 +60,16 @@ def catalog(r,argv):
             r.write(r.HOME/'adapters.json',sorted(settings))
     names=sorted(settings if name is not None else configured(r))
     hooks=r.extension('hooks').PROJECT_HOOKS
-    adapters=r.extension('adapters')
     builtins={key:dict(delivery=spec.delivery,events=list(hooks.get(key,(None,()))[1]),
-                       input='project_hook' if key in hooks else 'bridge' if key=='deepseek' else 'reader',
+                       input=spec.input,
                        original=key in r.extension('originals').SUPPORTED)
-              for key,spec in adapters.CLIENTS.items() if spec.delivery!='external'}
+              for key,spec in clients.items() if spec.delivery!='external'}
     if args.json:return print(json.dumps(dict(format='trailhistory.adapters/1',accepts=FORMAT,max_bytes=LIMIT,
                                                builtins=builtins,external=names)))
     for key,item in builtins.items():print(key,item['input'],','.join(item['events']) or '-')
     print(FORMAT,'enabled',', '.join(names) or '-')
 
-def parse(events,stream):
+def parse(events,stream,builtins):
     def unique(pairs):
         row=dict(pairs)
         if len(row)!=len(pairs):raise ValueError('Duplicate fields')
@@ -79,7 +79,7 @@ def parse(events,stream):
     try:row=json.loads(raw.decode('utf-8'),object_pairs_hook=unique)
     except (ValueError,RecursionError):raise ValueError('Invalid event JSON') from None
     if not isinstance(row,dict) or row.get('format')!=FORMAT:raise ValueError('Unsupported event version')
-    if not allowed(row.get('adapter')):raise ValueError('Invalid adapter')
+    if not allowed(row.get('adapter'),builtins):raise ValueError('Invalid adapter')
     kind=row.get('event')
     fields=set(COMMON)
     if kind=='check':fields.update(('check','exit_code'))
@@ -98,7 +98,7 @@ def parse(events,stream):
 
 def ingest(r,argv):
     if argv:raise ValueError('Pass a single v1 event on standard input')
-    row=parse(r.extension('events'),sys.stdin.buffer)
+    row=parse(r.extension('events'),sys.stdin.buffer,r.extension('adapters').CLIENTS)
     require_active(r)
     if (r.HOME/'paused').exists():raise ValueError('Recording unavailable')
     if row['adapter'] not in configured(r):raise ValueError('Adapter not enabled here')

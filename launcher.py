@@ -86,6 +86,7 @@ def local_module(name):
     spec.loader.exec_module(module)
     return module
 
+catalog=local_module('adapters')
 languages=local_module('languages')
 dashboard=local_module('dashboard')
 selection=local_module('scope')
@@ -108,8 +109,8 @@ def scope_panel(window,row,tr):
     label(row['root'])
     scope_status=tr('私有同步' if row['sync'] else '仅本地')
     if 'optionalClients' in row:
-        names=[dashboard.HOOKS.get(key,key) for key in row.get('hooks',[])]
-        names.extend(tr(title) for key,title in dashboard.OPTIONAL.items() if key in row['optionalClients'])
+        names=[catalog.CLIENTS[k].title if k in catalog.CLIENTS else k
+               for k in row.get('hooks',[])+row['optionalClients']]
         label(scope_status+'  ·  '+tr('允许记录')+'    '+(', '.join(names) or tr('未启用')))
     else:
         label(scope_status+'  ·  '+tr('已开启可选客户端读取' if row['sources'] else '已关闭可选客户端读取'))
@@ -117,7 +118,8 @@ def scope_panel(window,row,tr):
         seen=row.get('clientEvents',{})
         for hook in row['hooks']:
             when=seen.get(hook)
-            label(dashboard.CLIENTS.get(hook,hook)+'    '+(tr('最近事件')+'  '+time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(when))
+            name=catalog.CLIENTS[hook].title if hook in catalog.CLIENTS else hook
+            label(name+'    '+(tr('最近事件')+'  '+time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(when))
                                        if when else tr('尚无事件')))
         if set(row['hooks'])-seen.keys():label(tr('请直接打开项目文件夹并检查客户端钩子授权。'))
     label(tr('记录范围')+'  ·  '+tr('文件数')+' '+str(row['files']))
@@ -376,7 +378,7 @@ def main():
             root=Path(folder).resolve()
             if any(root.is_relative_to(v['root']) or Path(v['root']).is_relative_to(root) for v in rows.values()):
                 raise ValueError(tr('项目目录不能重叠。'))
-            dashboard.add_panel(window,root,rows,choices,recommended,selection,run,cli,tr,select)
+            dashboard.add_panel(window,root,rows,choices,recommended,selection,run,cli,tr,select,catalog)
         controls,body=dashboard.overview(frame,rows,current.get(),state,tr,select)
         for title,command in ([('添加项目…',add)] if managed else [])+[('刷新',manage)]:
             ttk.Button(controls,text=tr(title),command=command,style='Quiet.TButton' if title=='刷新' else 'TButton').pack(fill='x',pady=3)
@@ -402,7 +404,10 @@ def main():
         if modern and not archived:
             seen=row.get('clientEvents',{})
             latest=max(seen,key=seen.get,default=None)
-            event=(dashboard.CLIENTS.get(latest,latest)+'  '+time.strftime('%m-%d %H:%M',time.localtime(seen[latest]))
+            label=next((spec.title+(' · '+tr(surface) if surface else '')
+                        for key,spec in catalog.CLIENTS.items()
+                        for ident,surface in catalog.surfaces(key) if ident==latest),latest)
+            event=(label+'  '+time.strftime('%m-%d %H:%M',time.localtime(seen[latest]))
                    if latest else tr('尚无事件'))
             note(details,tr('最近事件')+'    '+event+
                  ('    /    '+tr('已关联一个对话') if row.get('associated') else ''))
@@ -428,7 +433,7 @@ def main():
             r.extension('connections').open_panel(window,r,change,manage)
         if not archived:
             clients=line(details)
-            action(clients,'Kimi、ZCode、DeepSeek…',lambda:dashboard.clients_panel(window,row,run,cli,tr,manage))
+            action(clients,'Kimi、ZCode、DeepSeek…',lambda:dashboard.clients_panel(window,row,run,cli,tr,manage,catalog))
             if not custom and current.get()=='default':action(clients,'项目钩子与分享…',connect)
         def export():
             if not messagebox.askyesno(tr('导出独立报告'),tr('包含已留档的基线源码、补丁和事件。请先检查隐私与分享权限。')):return
@@ -533,7 +538,7 @@ def main():
             info_login.pack(side='left',padx=(5,12))
         else:option(login,'autostart','登录桌面时启动留档',side='left',padx=(0,12))
         option(login,'updates','允许自动更新（每天最多检查一次）',side='left')
-        flags.update(dashboard.client_choices(options,tr))
+        flags.update(dashboard.client_choices(options,tr,catalog))
         def begin():
             if not listing.curselection():raise ValueError(tr('请至少选择一个源码目录或文件'))
             root,rows,identity=selected
@@ -546,7 +551,7 @@ def main():
             window.update_idletasks()
             try:install(root,scope,opts)
             finally:start.config(state='normal',text=tr('安装并打开时间线'))
-            dashboard.client_notice([key for key,value in flags.items() if value.get()],tr)
+            dashboard.client_notice([key for key,value in flags.items() if value.get()],tr,catalog)
             manage()
             open_page()
         start=button('安装并打开时间线',begin)

@@ -60,13 +60,13 @@ def add(r,a):
         if not r.host.scope_ok(root,item):
             raise ValueError('Invalid top-level scope')
     cfg=dict(root=str(root),scope=sorted(set(a.scope)),scope_types=r.scope.selected(root,a.scope,a.selection_check),identity=[root.stat().st_dev,root.stat().st_ino],
-             codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity,deepseek=a.deepseek)
+             **r.extension('adapters').grants(a))
     r.scope.exclusions(cfg,a.exclude_file)
     with contextlib.ExitStack() as tx:
         store.mkdir(parents=True,mode=0o700)
         tx.callback(r.host.remove_tree,store)
         project=bind(r,a.name,cfg)
-        r.extension('adapters').initial_readers(project,a)
+        r.extension('client_access').initial_readers(project,a)
         items=project.inventory()
         r.scope.validate_initial(project,items)
         project.snapshot('baseline','local','initial',initial=items)
@@ -91,18 +91,23 @@ def overview(r,records):
                 or (health=='running' and beat.get('version')!=r.VERSION)):health='attention'
         if (home/'paused').exists():health='paused'
         if cfg.get('archived'):health='archived'
-        hooks=[k for k in r.extension('hooks').PROJECT_HOOKS if cfg.get(k)]
-        try:readers=adapters.readers(r,home)
+        try:readers=r.extension('client_access').readers(r,home)
         except (OSError,ValueError):
             readers={}
             if health not in ('paused','archived'):health='attention'
-        optional=[k for k in adapters.OPTIONAL if k in readers or (k=='deepseek' and adapters.enabled(k,cfg))]
+        hooks,optional=adapters.selected(cfg,readers)
         seen={}
-        for hook in hooks+[label for label,kind in adapters.LABELS.items() if kind in optional]:
-            stamp=r.read(home/(hook+'.seen'),{}).get('time')
-            if type(stamp) in (int,float) and 0<stamp<32503680000:seen[hook]=stamp
+        summary=[]
+        for key in hooks+optional:
+            received=[]
+            for label,_ in adapters.surfaces(key):
+                stamp=r.read(home/(label+'.seen'),{}).get('time')
+                if type(stamp) in (int,float) and 0<stamp<32503680000:
+                    seen[label]=stamp
+                    received.append(stamp)
+            summary.append(dict(id=key,title=adapters.CLIENTS[key].title,received=max(received,default=None)))
         rows.append(dict(name=name,root=cfg['root'],hooks=hooks,scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
-                         exclusions=cfg.get('excluded_files',[]),clientEvents=seen,optionalClients=optional,
+                         exclusions=cfg.get('excluded_files',[]),clientEvents=seen,optionalClients=optional,clientSummary=summary,
                          include_top=bool(cfg.get('include_top')),sync=bool(cfg.get('repo')),state=health,
                          files=len(r.read(home/'files.json',{})),mode=beat.get('mode'),
                          counts=beat.get('counts'),updated=beat.get('time'),build=beat.get('build'),
@@ -120,12 +125,7 @@ def main(r,argv):
     new.add_argument('--selection-check',help=argparse.SUPPRESS)
     new.add_argument('--scope',action='append',required=True)
     new.add_argument('--exclude-file',action='append',help='Exclude an exact file under a selected folder, e.g. src/local.py')
-    new.add_argument('--claude',action='store_true')
-    new.add_argument('--gemini',action='store_true')
-    new.add_argument('--antigravity',action='store_true')
-    new.add_argument('--codex',action='store_true')
-    new.add_argument('--sources',action='store_true')
-    for key in r.extension('adapters').OPTIONAL:new.add_argument('--'+key,action='store_true')
+    r.extension('adapters').add_flags(new)
     sub.add_parser('archive').add_argument('name')
     sub.add_parser('restore').add_argument('name')
     a=p.parse_args(argv)
@@ -213,7 +213,7 @@ def parent_edit(r,kind,event):
     hits=[key for key,root in registered(r).items() if root.is_relative_to(cwd) and pair[0].is_relative_to(root)]
     if len(hits)!=1:return
     target=bind(r,hits[0])
-    with target.extension('adapters').permission(target,kind) as allowed:
+    with target.extension('client_access').permission(target,kind) as allowed:
         if not allowed:return
         try:target.extension('associations').hook(target,kind,event,outer=True)
         except Exception as exc:target.notice('association',exc)
@@ -232,7 +232,7 @@ def dispatch(r,args):
                 event=adapters.google_round(target,args[0],event)
                 if not event:return
             if not target.CFG.get('archived'):
-                with adapters.permission(target,args[0]) as allowed:
+                with target.extension('client_access').permission(target,args[0]) as allowed:
                     if allowed:target.record(args[0],event)
         except (OSError,ValueError,KeyError,TypeError,AttributeError):return
         finally:

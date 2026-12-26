@@ -144,7 +144,7 @@ def verify(r,link,show=False):
     if (agent not in SUPPORTED or not isinstance(sid,str) or not ID.fullmatch(sid)
             or not indexed(link)):return dict(status='unknown')
     try:
-        with r.extension('adapters').permission(r,agent) as allowed:
+        with r.extension('client_access').permission(r,agent) as allowed:
             if not allowed:return dict(status='disabled')
             paths=roots(r)
             ref=link.get('original') or {}

@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 VERSION='1.0.0-rc.5'
-RUNTIME=('recorder.py','adapters.py','client_check.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
+RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -533,7 +533,7 @@ def main():
 
 def command(argv):
     if argv[:1] in (['adapters'],['ingest']):return extension('protocol').main(context(),argv)
-    if argv[:1]==['clients']:return extension('adapters').clients(context(),argv[1:])
+    if argv[:1]==['clients']:return extension('client_access').clients(context(),argv[1:])
     if argv[:1]==['timeline']:return extension('version_view').main(context(),argv[1:])
     if argv[:1]==['analyze']:return extension('versions').main(context(),argv[1:])
     if argv[:1] in (['share'],['storage'],['cleanup'],['actions'],['tasks'],['quality'],['originals'],['associations']):return extension(argv[0]).main(context(),argv[1:])
@@ -570,7 +570,11 @@ def command(argv):
         print('Paused' if (HOME/'paused').exists() or (HOME/'storage.issue').exists() else 'Enabled',URL)
         print('HEAD',head()[:12],'verified remote',(synced() or '-')[:12],'files',len(read(HOME/'files.json',{})))
         print('Last step',last.get('tool'),last.get('step'),last.get('count'),'changed files')
-        for f in ('heartbeat.json','claude.seen','codex.seen','deepseek.seen','gemini.seen','antigravity.seen','kimi-cli.seen','kimi-app.seen','zcode.seen','watch.issue','projects.issue','launches.issue','storage.issue','report.issue','sources.issue','kimi-cli.issue','kimi-app.issue','zcode.issue','prompt.json','capture.issue','hook.issue','push.issue'):
+        catalog=extension('adapters')
+        receipts=[k+'.seen' for key in catalog.hooks()+catalog.optional() for k,_ in catalog.surfaces(key)]
+        issues=[k+'.issue' for key in catalog.readers() for k,_ in catalog.surfaces(key)]
+        for f in ('heartbeat.json',*receipts,'watch.issue','projects.issue','launches.issue','storage.issue',
+                  'report.issue','sources.issue',*issues,'prompt.json','capture.issue','hook.issue','push.issue'):
             val=read(HOME/f)
             if val: print(f, time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(val['time'])),{k:v for k,v in val.items() if k!='time'})
     elif args.action=='log':print(git('-c','core.quotepath=false','log','-20','--format=%h %as %s','--stat','main'))

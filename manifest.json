@@ -1,9 +1,10 @@
 {
   "version": "1.0.0-rc.5",
-  "build": 2,
+  "build": 3,
   "runtime": [
     "recorder.py",
     "adapters.py",
+    "client_access.py",
     "client_check.py",
     "calls.py",
     "projects.py",

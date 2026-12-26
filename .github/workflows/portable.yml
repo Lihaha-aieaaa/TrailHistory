@@ -71,8 +71,9 @@ jobs:
         include:
           - {target: ubuntu-latest, source: Windows}
           - {target: windows-latest, source: Linux}
-          - {target: macos-26, source: Linux}
-          - {target: macos-26, source: Windows}
+          # Use Intel for architecture-independent replay. The app and full suite run on arm64.
+          - {target: macos-26-intel, source: Linux}
+          - {target: macos-26-intel, source: Windows}
           - {target: ubuntu-latest, source: macOS}
           - {target: windows-latest, source: macOS}
     steps:

@@ -2,8 +2,6 @@
 import argparse,json,re,subprocess,time
 from pathlib import PurePosixPath
 
-CLIENTS={'codex':'Codex','kimi':'Kimi','deepseek':'DeepSeek','claude':'Claude Code','zcode':'ZCode',
-         'antigravity':'Antigravity','gemini':'Gemini CLI','git':'Git'}
 STATES={
     'current':('当前版本','Current','目前版本'),
     'continued':('主线延续','On path','主線延續'),
@@ -44,8 +42,8 @@ def title(files,t):
         return f'{verb} {name} · '+t(f'{len(files)} 个文件',f'{len(files)} files',f'{len(files)} 個檔案')
     return f'{verb} {paths[0].name} '+t(f'等 {len(files)} 项',f'and {len(files)-1} more',f'等 {len(files)} 項')
 
-def client(name,role,launcher,t):
-    label=CLIENTS.get(name) or t('本地','Local','本機')
+def client(name,role,launcher,t,names):
+    label=names.get(name) or t('本地','Local','本機')
     if name=='kimi' and role=='kimi-cli':label+=' CLI'
     if name=='kimi' and role=='kimi-app':label+=t(' 桌面',' Desktop',' 桌面')
     if name=='codex' and role=='desktop/IDE':label+=t(' 桌面/IDE',' Desktop/IDE',' 桌面/IDE')
@@ -55,12 +53,12 @@ def client(name,role,launcher,t):
     if role=='subagent':label+=t(' 子代理',' subagent',' 子代理')
     return label
 
-def step(n,e,tests,group,t):
+def step(n,e,tests,group,t,names):
     info=[]
     if group:info.append(group)
     if e.get('session'):info.append(e['session'])
     if e.get('parent_round'):
-        parent=CLIENTS.get(e.get('parent_agent'))
+        parent=names.get(e.get('parent_agent'))
         if parent:info.append(t('上级 ','Parent ','上層 ')+parent)
     elif e.get('candidate_parent_round') or e.get('candidate_parent_session'):
         info.append(t('上级仅为候选','Possible parent only','上層僅為候選'))
@@ -69,11 +67,11 @@ def step(n,e,tests,group,t):
     tone={'passed':'ok','failed':'bad'}.get(test.get('result'),'warn' if test else '')
     if test and test['evidence']!='observed':
         info.append(t('仅为命令结果','Command result only','僅為指令結果'))
-    return dict(n=n,id=e['commit'],source=client(e['source'],e.get('mode'),e.get('local_launcher'),t),
+    return dict(n=n,id=e['commit'],source=client(e['source'],e.get('mode'),e.get('local_launcher'),t,names),
                 action=t(*ACTIONS[e['action']]) if e['action'] in ACTIONS else t('留档','Recorded','留檔'),
                 info=' · '.join(info),result=e.get('result','').split(' · ')[0] or ('exit=?' if test else ''),tone=tone)
 
-def annotations(batch,latest,t):
+def annotations(batch,latest,t,names):
     hints={}
     for e in batch:
         for name,blob in e['blobs'].items():
@@ -88,7 +86,7 @@ def annotations(batch,latest,t):
             candidate=e.get('candidate_files',{}).get(name) or e.get('candidate_session')
             if candidate:
                 facts.append(t('本地候选','Local candidate','本機候選')+' · '+
-                             client(candidate['client'],candidate.get('role'),candidate.get('launcher'),t)+' · '+candidate['session'])
+                             client(candidate['client'],candidate.get('role'),candidate.get('launcher'),t,names)+' · '+candidate['session'])
             if facts:hints[name]='  /  '.join(facts)
     return hints
 
@@ -115,7 +113,9 @@ def retained(r):
 def archive(r,t):
     baseline,events=retained(r)
     r.extension('associations').decorate(r,events)
-    analysis=r.extension('versions').analyze(events,r.extension('adapters').CLIENTS)
+    catalog=r.extension('adapters')
+    names=catalog.names()|{'git':'Git'}
+    analysis=r.extension('versions').analyze(events,catalog.CLIENTS)
     tasks=r.extension('tasks').analyze(events,analysis['collaboration'])['tasks']
     groups={n:f'T{i:02}' for i,task in enumerate(tasks,1) for n in task['steps']}
     versions=analysis['versions']
@@ -131,7 +131,7 @@ def archive(r,t):
         batch=events[first-1:last] if first else []
         first_event=batch[0] if first else baseline
         tests={test['step']:test for test in node['tests']}
-        steps=[step(n,e,tests,groups.get(n),t) for n,e in enumerate(batch,first)]
+        steps=[step(n,e,tests,groups.get(n),t,names) for n,e in enumerate(batch,first)]
         assigned=list(dict.fromkeys(groups[s['n']] for s in steps if s['n'] in groups))
         group=' · '.join(assigned[:2])+(' …' if len(assigned)>2 else '')
         files=[change for e in batch for change in e['files']]
@@ -164,7 +164,7 @@ def archive(r,t):
         rows.append(dict(link,id=sha,short=sha[:8],label=version(link['number']),title=caption,group=group,
                          summary=' · '.join(summary),state_text=t(*STATES[link['state']]),time=stamp(first_event['timestamp']),
                          refs=[],parents=[parent] if parent else [],files=files,files_truncated=False,steps=steps,
-                         detail=detail,hints=annotations(batch,latest,t)))
+                         detail=detail,hints=annotations(batch,latest,t,names)))
     return dict(rows=rows,refs=[],current='',available=True,truncated=not bool(baseline))
 
 def branches(r,t,ref):

@@ -66,7 +66,7 @@ def open_panel(parent,r,change,refresh):
     row=ttk.Frame(box)
     row.pack(anchor='w')
     flags={}
-    for key in ('codex','claude','gemini','antigravity'):
+    for key in r.extension('hooks').PROJECT_HOOKS:
         if not r.CFG.get(key):
             flags[key]=tk.BooleanVar()
             ttk.Checkbutton(row,text=key,variable=flags[key]).pack(side='left',padx=3)
