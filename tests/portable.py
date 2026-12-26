@@ -110,17 +110,40 @@ def run(root):
     current=json.loads(cmd(*other_cli,'cleanup'))
     assert current['steps']==2 and current['local']
     cmd(*other_cli,'cleanup','clear','--confirm','incorrect',fail=True)
+    # A killed process cannot run Python exception handlers. The next ordinary command
+    # must restore the old state before reading it, on both POSIX and Windows.
+    interruption="""import sys,os
+from pathlib import Path
+path=Path(sys.argv[1])
+sys.path.insert(0,str(path))
+import recorder as r
+target=r.extension('projects').bind(r,'second')
+rename=Path.rename
+def interrupt(source,dest):
+    result=rename(source,dest)
+    if source==target.HOME/'reset-stage/history.git':os._exit(77)
+    return result
+Path.rename=interrupt
+target.extension('cleanup').run(target,'clear',sys.argv[2])"""
+    killed=subprocess.run([sys.executable,'-IB','-c',interruption,store,current['head']],
+                          cwd=project,env=env,timeout=45)
+    assert killed.returncode==77 and (secondary/'reset.json').exists()
+    assert current['head'][:12].encode() in cmd(*other_cli,'status')
+    assert not any((secondary/name).exists() for name in ('reset.json','reset-stage','undo-clear'))
     reset=json.loads(cmd(*other_cli,'cleanup','clear','--confirm',current['head']))
     assert reset['steps']==0 and reset['can_undo'] and head()==before
     cmd(*other_cli,'cleanup','undo','--confirm',reset['backup'])
     assert json.loads(cmd(*other_cli,'cleanup'))['head']==current['head'] and sample.read_bytes()==b'changed'
     assert not (secondary/'undo-clear').exists() and report.exists()
+    reset=json.loads(cmd(*other_cli,'cleanup','clear','--confirm',current['head']))
+    result=json.loads(cmd(*other_cli,'cleanup','purge','--confirm',reset['backup']))
+    assert result['backup'] is None and result['steps']==0 and head()==before
     cmd(*setup,'uninstall')
     assert not tool.exists() and head()==before
     cmd(*setup,'restore')
     assert b'Enabled' in cmd(tool,'status') and head()==before
     cmd(*setup,'uninstall')
-    print('402 files, change batch, lock, upgrade, offline replay, background multi-project capture, restore OK')
+    print('402 files, change batch, lock, upgrade, offline replay, background multi-project capture, crash recovery, undo, purge and restore OK')
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:run(Path(tmp).resolve())

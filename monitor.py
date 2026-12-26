@@ -4,6 +4,7 @@ import os,contextlib,time
 def run(r,tick=None):
     import concurrent.futures
     build=r.build_id()
+    r.COUNTS.update(dict.fromkeys(r.COUNTS,0))
     pending=None;retry=0;delay=0;pushes=0;unsynced_at=None
     sources=r.extension('sources').Reader(r) if (r.HOME/'sources.enabled').exists() else None
     poll_at=0;poll_delay=4
@@ -41,7 +42,7 @@ def run(r,tick=None):
                         if due is None:interval=min(15,interval*2)
                     if sources and (now>=poll_at or (due is not None and now>=due)):
                         try:
-                            r.extension('storage').guard(r)
+                            if (r.HOME/'storage.issue').exists():r.extension('storage').guard(r)
                             changed=sources.poll()
                             poll_delay=4 if changed or due is not None else min(30,poll_delay*2)
                             r.notice('sources')
@@ -77,7 +78,7 @@ def run(r,tick=None):
             if now>=beat:
                 with contextlib.suppress(OSError):
                     r.write(r.HOME/'heartbeat.json',dict(time=int(time.time()),monitored=len(files),
-                        mode='kqueue' if watching else 'poll',pushes=pushes,version=r.VERSION,pid=os.getpid(),build=build))
+                        mode='kqueue' if watching else 'poll',counts=r.COUNTS.copy(),pushes=pushes,version=r.VERSION,pid=os.getpid(),build=build))
                 beat=now+10
             now=time.monotonic()
             timeout=3 if watching else 1

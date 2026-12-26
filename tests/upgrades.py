@@ -1,0 +1,168 @@
+"""Exercise real previous releases against the newly packaged code, with no external accounts."""
+import hashlib,importlib.util,io,json,os,subprocess,sys,tempfile,time,zipfile
+from pathlib import Path
+
+ROOT=Path(__file__).resolve().parents[1]
+PREVIOUS={'0.7.0-beta.3':'d2b5d783149bea47ea64829cf4f441907951c354',
+          '0.7.0-beta.4':'06eeb84421e69c34542c7495f5c3c1574198b6c1'}
+
+def load(folder,name):
+    spec=importlib.util.spec_from_file_location(name,folder/(name+'.py'))
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+def release(old,store,asset,target):
+    # Exercise the old client's own digest check, update installer and watcher restart.
+    data=asset.read_bytes()
+    url=f'https://github.com/{old.REPO}/releases/download/v{target}/{old.ASSET}'
+    def feed(blob):
+        entry=dict(name=old.ASSET,browser_download_url=url,size=len(data),
+                   digest='sha256:'+hashlib.sha256(data).hexdigest())
+        rows=[dict(tag_name='v'+target,draft=False,prerelease=True,assets=[entry])]
+        old.fetch=lambda link:blob if link==url else json.dumps(rows).encode()
+        old.check(store)
+    settings=(store/'settings.json').read_bytes()
+    try:feed(data+b'!')
+    except ValueError as err:assert 'digest' in str(err)
+    else:raise AssertionError('Modified update accepted')
+    assert (store/'settings.json').read_bytes()==settings
+    feed(data)
+
+def upgrade_ui(src,version):
+    import tkinter as tk
+    from tkinter import ttk,messagebox
+    app=load(src,'launcher')
+    confirmed=[]
+    def answer(title,text,**kw):
+        assert version in text and app.VERSION in text and kw.get('default')=='no'
+        confirmed.append(title)
+        return len(confirmed)==2
+    messagebox.askyesno=answer
+    messagebox.showinfo=lambda *args:None
+    errors=[]
+    messagebox.showerror=lambda *a,**k:errors.append(str(a))
+    def drive(window):
+        window.update_idletasks()
+        frame=next(w for w in window.winfo_children() if isinstance(w,ttk.Frame))
+        button=next(w for w in frame.winfo_children() if isinstance(w,ttk.Button) and w.cget('text')=='从当前安装包升级')
+        button.invoke()
+        assert app.config()['version']==version and not errors,errors
+        button.invoke()
+        window.update_idletasks()
+        assert len(confirmed)==2 and app.config()['version']==app.VERSION and not errors,errors
+        assert any(isinstance(w,ttk.Combobox) and 'second' in w['values'] for line in frame.winfo_children()
+                   for w in line.winfo_children())
+        window.destroy()
+    tk.Tk.mainloop=drive
+    app.main()
+
+def trial(src,prior,version,mode):
+    home=Path.home()
+    assert home.name=='demo account' and home.parent==prior.parent
+    store=home/'.local/share/trail-history'
+    project=home/'地图 demo'
+    second=home/'extra'
+    extra=store/'projects/second'
+    (project/'src').mkdir(parents=True)
+    second.mkdir()
+    script=project/'src/demo.py'
+    script.write_bytes(b'x=1\r\n')
+    (project/'app.js').write_bytes(b'let x=1\n')
+    (second/'other.js').write_bytes(b'let value=2\n')
+    scanner=src/'scanner'/('gitleaks.exe' if os.name=='nt' else 'gitleaks')
+    def run(file,*args,data=None,fail=False):
+        proc=subprocess.run([sys.executable,'-IB',file,*args],cwd=project,capture_output=True,
+                            input=json.dumps(data).encode(),timeout=85)
+        if bool(proc.returncode)!=fail:raise RuntimeError(repr(proc.stdout+proc.stderr))
+        return proc.stdout
+    def read(path):return json.loads(path.read_bytes())
+    def cli(*args,**kw):return run(store/'recorder.py',*args,**kw)
+    def wait(check):
+        end=time.monotonic()+40
+        while time.monotonic()<end:
+            if check():return
+            time.sleep(.25)
+        raise TimeoutError([p.name for p in store.glob('*.issue')])
+    target=read(src/'manifest.json')['version']
+    run(prior/'setup.py','install',project,'--scanner',scanner,'--scope','src','--scope','app.js','--codex','--no-start')
+    try:
+        cli('projects','add','second',second,'--scope','other.js','--claude')
+        cli('--project','second','pause')
+        cli('codex',data=dict(cwd=str(project),hook_event_name='UserPromptSubmit',
+                              session_id='demo',turn_id='sample',prompt='exercise local code'))
+        script.write_bytes(b'x=2\r\n')
+        cli('capture')
+        assert b'exercise local code' in cli('trace',next((store/'links').glob('*.json')).stem)
+        policy=store/'gitleaks.toml'
+        policy.write_bytes(policy.read_bytes()+b'\n# retain custom scan policy\n')
+        saved={p:p.read_bytes() for p in [project/'.codex/hooks.json',second/'.claude/settings.local.json',
+               store/'last.json',extra/'last.json',store/'files.json',extra/'files.json',policy,
+               *(store/'links').glob('*.json')]}
+        cfg=read(store/'settings.json')
+        registry=read(store/'projects.json')
+        assert cfg['version']==version and not cfg.get('scope_types') and not cfg['repo']
+        if mode=='bundle':
+            # Exercise safe rollback when an old selected file is now a directory.
+            chosen=project/'app.js'
+            chosen.unlink()
+            chosen.mkdir()
+            (chosen/'unselected.py').write_bytes(b'unselected')
+            run(src/'setup.py','upgrade',fail=True)
+            assert read(store/'settings.json')==cfg and read(store/'projects.json')==registry
+            assert not (store/'scope.py').exists() and not (store/'maintenance').exists()
+            (chosen/'unselected.py').unlink()
+            chosen.rmdir()
+            chosen.write_bytes(b'let x=1\n')
+        cli('start')
+        wait(lambda:(store/'heartbeat.json').is_file() and (extra/'heartbeat.json').is_file())
+        if mode=='feed':release(load(store,'update'),store,src.parents[1]/'TrailHistory-update.zip',target)
+        else:upgrade_ui(src,version)
+        wait(lambda:all(read(where/'heartbeat.json').get('version')==target for where in (store,extra)))
+        assert read(store/'settings.json')==dict(cfg,version=target,scope_types={'app.js':'file','src':'directory'})
+        registry['second']['scope_types']={'other.js':'file'}
+        assert read(store/'projects.json')==registry
+        assert (extra/'paused').is_file() and not (store/'paused').exists()
+        for path,contents in saved.items():
+            if path.name!='files.json':assert path.read_bytes()==contents,path
+            else:assert read(path).keys()==json.loads(contents).keys()
+        assert not (store/'sync.json').exists() and not (store/'share').exists()
+        assert b'exercise local code' in cli('trace',next((store/'links').glob('*.json')).stem)
+        run(src/'setup.py','check')
+        first=read(store/'last.json')['head']
+        second_head=read(extra/'last.json')['head']
+        script.write_bytes(b'x=3\r\n')
+        (second/'other.js').write_bytes(b'let value=3\n')
+        wait(lambda:read(store/'last.json')['head']!=first)
+        assert read(extra/'last.json')['head']==second_head
+        cli('--project','second','resume')
+        wait(lambda:read(extra/'last.json')['head']!=second_head)
+        rows=json.loads(cli('projects','list','--json'))
+        assert all(row['counts'] is not None and not row['sync'] for row in rows)
+        assert len(rows)==2 and not list(store.glob('*.issue')) and not list(extra.glob('*.issue'))
+        print(version,'to',target,mode,'kept code, prompts, hooks, project scopes, policy, pause and live capture',flush=True)
+    finally:
+        cli('stop')
+        run(store/'setup.py','uninstall')
+
+def main(src):
+    exe=src/('python/python.exe' if os.name=='nt' else 'python/bin/python3.13')
+    for version,commit in PREVIOUS.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            home=root/'demo account'
+            prior=root/'prior'
+            home.mkdir()
+            old=subprocess.check_output(['git','archive','--format=zip',commit],cwd=ROOT)
+            with zipfile.ZipFile(io.BytesIO(old)) as archive:
+                files=json.loads(archive.read('manifest.json'))['runtime']+['setup.py','manifest.json','LICENSE']
+                archive.extractall(prior,members=files)
+            env={k:v for k,v in os.environ.items() if k in ('PATH','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','LANG')}
+            env.update(HOME=str(home),USERPROFILE=str(home),TEMP=str(root),TMP=str(root),TMPDIR=str(root),
+                       APPDATA=str(home/'AppData/Roaming'),XDG_CONFIG_HOME=str(home/'.config'))
+            mode='feed' if version.endswith('.3') else 'bundle'
+            subprocess.run([exe,'-IB',Path(__file__).resolve(),src,prior,version,mode],env=env,check=True,timeout=210)
+
+if __name__=='__main__':
+    if len(sys.argv)==2:main(Path(sys.argv[1]).resolve())
+    else:trial(Path(sys.argv[1]),Path(sys.argv[2]),*sys.argv[3:])

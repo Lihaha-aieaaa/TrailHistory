@@ -42,7 +42,8 @@ export function apply(ctx){
       }
       const msg={cwd,tool_use_id:tickets.get(exec.token??exec),prompt:origin==="subagent"?"":prompt,session_origin:origin,
         parent_session:origin==="subagent"?session.header?.parentSession:undefined,session_id:String(session.id),turn_id:String(turns.get(session)??0),
-        hook_event_name:kind,tool_name:exec.name,tool_input:{command:typeof cmd==="string"?cmd.slice(0,4096):""},
+        hook_event_name:kind,tool_name:exec.name,tool_input:{command:typeof cmd==="string"?cmd.slice(0,4096):"",
+          path:arg.path,file_path:arg.file_path,workdir:arg.workdir},
         tool_response:{exit_code:result.value?.exitCode??result.value?.exit_code??null,tool_error:!!result.isError,
           output:(result.content??[]).filter(c=>c.type==="text").map(c=>c.text).join("\n").slice(-6000)}};
       await new Promise(done=>{

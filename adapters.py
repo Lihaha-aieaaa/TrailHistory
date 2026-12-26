@@ -81,6 +81,14 @@ def status(r):
     if any(r.HOME.glob('*.issue')):print('存在诊断信息，请查看 status')
     print('事件时间仅代表曾收到信号。请用时间线核对实际提示词和测试结果。')
 
+def locations(args):
+    # Keep only paths needed to check scope, never file content.
+    if not isinstance(args,dict):return {}
+    result={key:args[key] for key in ('file_path','path','workdir') if key in args}
+    if 'TargetFile' in args:result['file_path']=args['TargetFile']
+    if 'Cwd' in args:result['workdir']=args['Cwd']
+    return result
+
 def claude_hook(data,env):
     """Normalize Claude Code hooks without passing transcripts or agent replies through."""
     import hashlib
@@ -108,9 +116,9 @@ def claude_hook(data,env):
         if len(pairs)==1:row['_upstream'],row['_launcher'],row['_call']=pairs[0]
     if event in ('PostToolUse','PostToolUseFailure'):
         name=data.get('tool_name')
-        row.update(tool_name=name,tool_use_id=data.get('tool_use_id'))
+        row.update(tool_name=name,tool_use_id=data.get('tool_use_id'),tool_input=locations(data.get('tool_input')))
         if name=='Bash':
-            row['tool_input']=dict(command=(data.get('tool_input') or {}).get('command',''))
+            row['tool_input']['command']=(data.get('tool_input') or {}).get('command','')
             failed=event=='PostToolUseFailure'
             result=data.get('tool_response') or {}
             if not isinstance(result,dict):result={}
@@ -147,7 +155,7 @@ def google_hook(kind,data,env):
         call=(data.get('toolCall') or {}) if ag else data
         tool=call.get('name' if ag else 'tool_name')
         args=call.get('args' if ag else 'tool_input') or {}
-        row['tool_name']=tool
+        row.update(tool_name=tool,tool_input=locations(args))
         if tool==('run_command' if ag else 'run_shell_command'):
             code=None
             if ag:
@@ -156,7 +164,7 @@ def google_hook(kind,data,env):
             else:
                 resp=data.get('tool_response')
                 if isinstance(resp,dict):code=resp.get('exitCode',resp.get('exit_code'))
-            row.update(tool_name='shell',tool_input=dict(command=args.get('CommandLine' if ag else 'command','')),
+            row.update(tool_name='shell',tool_input=dict(row['tool_input'],command=args.get('CommandLine' if ag else 'command','')),
                        tool_response=dict(exit_code=code if type(code)==int else None,tool_error=bool(data.get('error'))))
     return row
 

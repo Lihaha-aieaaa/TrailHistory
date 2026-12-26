@@ -1,35 +1,37 @@
 """Read only new project events. No credentials, model responses or reasoning are copied."""
-import json,sqlite3,time,re,hashlib
+import json,sqlite3,time,re,hashlib,os
 from contextlib import closing
 from pathlib import Path
 
 def key(v):return hashlib.sha256(str(v).encode()).hexdigest()[:16]
-def inside(root,folder):
-    return isinstance(folder,str) and Path(folder).is_absolute() and Path(folder).resolve().is_relative_to(root)
-
-def kimi(base,root,state,emit,mode,cache,classify):
+def kimi(base,r,state,emit,mode,cache,classify):
     idx=base/'session_index.jsonl'
     if not idx.is_file():return
     since=state['since']
     stat=idx.stat()
     stamp=(stat.st_ino,stat.st_size,stat.st_mtime_ns)
     if cache.get('stamp')!=stamp:
-        entries={}
+        entries={};mixed=set()
         with idx.open(encoding='utf-8') as f:
             for line in f:
                 try:row=json.loads(line)
                 except ValueError:continue
                 sid=row.get('sessionId')
-                if sid and inside(root,row.get('workDir')):
-                    entries[sid]={'workDir':row['workDir'],'sessionDir':row['sessionDir']}
+                if not isinstance(sid,str) or not re.fullmatch('[a-zA-Z0-9_-]{1,100}',sid):continue
+                if not r.accepts_directory(row.get('workDir')):
+                    mixed.add(sid)
+                    continue
+                entries[sid]={'workDir':row['workDir'],'sessionDir':row['sessionDir']}
+        for sid in mixed:entries.pop(sid,None)
         cache.update(stamp=stamp,entries=entries)
     entries=cache['entries']
     live=set()
     for sid,row in entries.items():
-        d=Path(row['sessionDir']).resolve()
-        if not d.is_relative_to((base/'sessions').resolve()) or d.name!=sid:continue
+        d=Path(row['sessionDir'])
+        if not d.is_relative_to(base/'sessions') or d.name!=sid or d.resolve()!=d:continue
+        if not r.accepts_directory(row['workDir']) or r.host.linked(d/'agents'):continue
         for path in sorted(d.glob('agents/*/wire.jsonl'),key=lambda p:p.parent.name!='main'):
-            if not path.resolve().is_relative_to(d) or not path.is_file():continue
+            if path.resolve()!=path or not path.is_file():continue
             st=path.stat()
             if st.st_mtime*1000<since:continue
             live.add(key(path))
@@ -74,7 +76,8 @@ def kimi(base,root,state,emit,mode,cache,classify):
                         if turn in (None,''):continue
                         # Store only a test category and project-relative file reference while waiting.
                         command=classify(args.get('command',''))
-                        patharg=relative(root,row['workDir'],args.get('path') or args.get('file_path'))
+                        if not r.scope.accepts(r,dict(cwd=row['workDir'],tool_input=args)):continue
+                        patharg=relative(r,row['workDir'],args.get('path') or args.get('file_path'))
                         if command or name in ('Edit','Write','WriteFile','StrReplaceFile','Bash','Shell','ApplyPatch'):
                             pending[call]=[turn,command,patharg]
                     elif e.get('type')=='tool.result' and call in pending:
@@ -87,12 +90,16 @@ def kimi(base,root,state,emit,mode,cache,classify):
 
     for k in state.get('files',{}).keys()-live:del state['files'][k]
 
-def relative(root,cwd,name):
+def relative(r,cwd,name):
     if not isinstance(name,str) or not name:return ''
-    try:return (Path(cwd)/name).resolve().relative_to(root).as_posix()
+    try:
+        path=Path(cwd)/name
+        rel=path.relative_to(r.ROOT).as_posix()
+        return rel if r.allowed(rel) and path.resolve()==path else ''
     except (ValueError,OSError):return ''
 
-def zcode(path,root,state,emit,classify):
+def zcode(path,r,state,emit,classify):
+    root=r.ROOT
     if not path.is_file():return
     # Live WAL databases must be read via SQLite; never query API headers or model_io.
     uri=path.as_uri()+'?mode=ro'
@@ -102,10 +109,10 @@ def zcode(path,root,state,emit,classify):
         db.execute('pragma trusted_schema=off')
         direct=db.execute("select 1 from sqlite_master where type='table' and name='message'").fetchone()
         rows=db.execute('select id,directory,parent_id,task_type from session where time_updated>=? and (directory=? or substr(directory,1,?)=?)',
-             (state['since'],str(root),len(str(root))+1,str(root)+'/')).fetchall()
+             (state['since'],str(root),len(str(root))+1,str(root)+os.sep)).fetchall()
         for k in state.get('seen',{}).keys()-{key(row[0]) for row in rows}:del state['seen'][k]
         for sid,cwd,parent,task in sorted(rows,key=lambda row:bool(row[2])):
-            if not inside(root,cwd):continue
+            if not r.accepts_directory(cwd):continue
             mode='subagent' if task=='subagent_child' else 'app-cli'
             seen=state.setdefault('seen',{}).setdefault(key(sid),{})
             cut=max(state['since'],seen.get('time',0)-60000)
@@ -127,14 +134,16 @@ def zcode(path,root,state,emit,classify):
                       and json_extract(m.data,'$.metadata.conversationInputIntent.kind')='sendText'
                       and not exists (select 1 from session_input i where i.session_id=u.session_id
                           and i.promoted_message_id=u.user_message_id)""",(sid,cut)):
-                    if isinstance(text,str) and inside(root,cwd_at_turn):
+                    if isinstance(text,str) and r.accepts_directory(cwd_at_turn):
                         batch.append((ts,'p'+str(turn),turn,'start',dict(prompt=text,event_ms=ts)))
             for turn,call,ts,code,name,cmd,file in db.execute("""select u.turn_id,u.tool_call_id,u.completed_at,u.exit_code,u.tool_name,
                 json_extract(p.data,'$.state.input.command'),coalesce(json_extract(p.data,'$.state.input.file_path'),json_extract(p.data,'$.state.input.path'))
                 from tool_usage u left join part p on p.session_id=u.session_id and json_extract(p.data,'$.callID')=u.tool_call_id
                 where u.session_id=? and u.completed_at>=? and u.tool_name in ('Bash','Edit','Write','Shell','ApplyPatch')""",(sid,cut)):
                 command=classify(cmd)
-                batch.append((ts,'t'+str(call),turn,'test' if command else 'activity',dict(command=command,code=code,file=relative(root,cwd,file))))
+                target=relative(r,cwd,file)
+                if file and not target:continue
+                batch.append((ts,'t'+str(call),turn,'test' if command else 'activity',dict(command=command,code=code,file=target)))
             recent=seen.setdefault('recent',{})
             for ts,ident,turn,event,kw in sorted(batch,key=lambda x:x[0]):
                 if key(ident) in recent:continue
@@ -149,13 +158,38 @@ class Reader:
         self.paths={'kimi-cli':home/'.kimi-code','kimi-app':home/'Library/Application Support/kimi-desktop/daimon-share/daimon/runtime/kimi-code/home',
                     'zcode':home/'.zcode/cli/db/db.sqlite'}
         self.path=r.HOME/'sources.json'
+        with r.lock('readers.lock'):self.reload()
+
+    def stamp(self):
+        try:info=self.path.stat()
+        except FileNotFoundError:return None
+        return info.st_ino,info.st_mtime_ns,info.st_size
+
+    def save(self):
+        if self.state!=self.saved:
+            self.r.write(self.path,self.state)
+            self.saved=json.loads(json.dumps(self.state))
+            self.saved_stamp=self.stamp()
+
+    def reload(self):
+        # A reset or undo may replace the cursor file while this watcher stays alive.
+        r=self.r
+        if (r.HOME/'reset.json').exists():
+            with r.lock('capture.lock'):pass
+        self.saved_stamp=self.stamp()
         self.state=r.read(self.path,{})
+        self.saved=json.loads(json.dumps(self.state))
         self.active={}
         self.stamps={}
         for name in self.paths:self.state.setdefault(name,{'since':int(time.time()*1000)})
-        r.write(self.path,self.state)
+        self.save()
 
     def poll(self):
+        with self.r.lock('readers.lock'):
+            if self.stamp()!=self.saved_stamp or (self.r.HOME/'reset.json').exists():self.reload()
+            return self._poll()
+
+    def _poll(self):
         r=self.r
         if (r.HOME/'paused').exists():return
         dirty=False
@@ -183,19 +217,22 @@ class Reader:
                 if label=='zcode':
                     stamps=tuple(x.stat().st_mtime_ns if x.exists() else 0 for x in (path,Path(str(path)+'-wal')))
                     if self.stamps.get(label)==stamps:continue
-                    zcode(path,r.ROOT,state,emit,classify)
+                    zcode(path,r,state,emit,classify)
                     self.stamps[label]=stamps
-                else:kimi(path,r.ROOT,state,emit,label,self.stamps.setdefault(label,{}),classify)
+                else:kimi(path,r,state,emit,label,self.stamps.setdefault(label,{}),classify)
                 r.notice(label)
             except Exception as exc:r.notice(label,exc)
-        if dirty or self.state!=getattr(self,'saved',None):
-            r.write(self.path,self.state)
-            self.saved=json.loads(json.dumps(self.state))
+        self.save()
         self.active={k:v for k,v in self.active.items() if time.monotonic()-v[0]<12}
 
         return dirty
 
     def capture(self):
+        with self.r.lock('readers.lock'):
+            if self.stamp()!=self.saved_stamp or (self.r.HOME/'reset.json').exists():self.reload()
+            return self._capture()
+
+    def _capture(self):
         r=self.r
         if self.active:
             old=r.read(r.HOME/'files.json',{})

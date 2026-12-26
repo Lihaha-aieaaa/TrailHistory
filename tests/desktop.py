@@ -51,7 +51,7 @@ def test(src,root):
         # A new login does not inherit the installer's temporary MinGit PATH.
         if os.name=='nt':os.environ['PATH']=os.environ['SYSTEMROOT']+'\\System32'
         (project/'src/demo.py').write_bytes(b'n=2\r\n')
-        app.call(app.config()['python'],app.STORE/'recorder.py','capture')
+        app.call(app.config()['python'],app.STORE/'recorder.py','--project','default','capture')
         dest=root/'export'
         dest.mkdir()
         filedialog.askdirectory=lambda **kwargs:str(dest)
@@ -79,6 +79,37 @@ def test(src,root):
         press('撤销清空')
         assert json.loads((app.STORE/'last.json').read_bytes())['head']==before
         panel.destroy()
+        other=root/'other project'
+        other.mkdir()
+        (other/'second.js').write_bytes(b'let y=42')
+        app.call(app.config()['python'],app.STORE/'recorder.py','projects','add','second',other,'--scope','second.js')
+        switch.set('English')
+        switch.event_generate('<<ComboboxSelected>>')
+        window.update()
+        def select(name):
+            picker=next(w for w in walk(window) if isinstance(w,ttk.Combobox) and w is not switch)
+            picker.set(name)
+            picker.event_generate('<<ComboboxSelected>>')
+            window.update()
+        select('second')
+        press('Scope and activity…')
+        panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        displayed=next(w for w in walk(panel) if isinstance(w,tk.Listbox)).get(0,'end')
+        assert any('second.js' in item for item in displayed) and not any('main.py' in item for item in displayed)
+        panel.destroy()
+        press('Pause this project')
+        assert (app.STORE/'projects/second/paused').exists() and not (app.STORE/'paused').exists()
+        press('Resume this project')
+        press('Open timeline')
+        assert menu[-1]==(app.STORE/'projects/second/latest.html').as_uri()
+        press('Manage local history…')
+        panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        assert next(w for w in walk(panel) if isinstance(w,ttk.Combobox)).get()=='second'
+        panel.destroy()
+        select('default')
+        switch.set('简体中文')
+        switch.event_generate('<<ComboboxSelected>>')
+        window.update()
         press('客户端、GitHub 与 CommonTraces…')
         runtime=sys.modules['desktop_runtime']
         remote=runtime.extension('remote')

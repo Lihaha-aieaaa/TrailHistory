@@ -1,5 +1,5 @@
 """Interactive installer for the desktop archives. Runs from the extracted package."""
-import hashlib,importlib.util,json,os,shutil,subprocess,sys,tempfile,urllib.request,webbrowser,zipfile
+import hashlib,importlib.util,json,os,shutil,subprocess,sys,tempfile,time,urllib.request,webbrowser,zipfile
 from pathlib import Path
 
 SRC=Path(__file__).resolve().parent
@@ -80,6 +80,39 @@ def install(root,scope,flags):
     if not MAC and '--autostart' not in flags:call(exe,STORE/'recorder.py','start')
 
 EN={
+    '范围与活动…':'Scope and activity…',
+    '暂停此项目':'Pause this project',
+    '继续此项目':'Resume this project',
+    '记录范围':'Recorded scope',
+    '文件':'File',
+    '目录':'Folder',
+    '类型未确认':'Unknown type',
+    '合规顶层文件也会自动纳入':'Other eligible top-level files are included',
+    '仅本地':'Local only',
+    '私有同步':'Private sync',
+    '已开启可选客户端读取':'Optional session readers enabled',
+    '已关闭可选客户端读取':'Optional session readers disabled',
+    '后台运行中':'Running',
+    '暂无近期心跳':'No recent heartbeat',
+    '已暂停':'Paused',
+    '需要检查':'Needs attention',
+    '已归档':'Archived',
+    '文件数':'Files',
+    '上次心跳':'Last heartbeat',
+    '后台检查次数':'Inventory checks',
+    '源码读取次数':'Source reads',
+    '读取字节数':'Bytes read',
+    '源码扫描批次':'Source scans',
+    '新增快照':'Snapshots',
+    '计数仅包括本次后台进程，约每 10 秒写入一次。钩子、手动命令和报告扫描另计。':'Totals from this watcher run, saved about every 10 seconds. Hook processes, manual commands and report scans are excluded.',
+    '暂无后台计数':'No watcher counts yet',
+    '从当前安装包升级':'Upgrade from this package',
+    '保留本地历史、项目选择和配置。安装测试版后，自动更新将跟随测试版渠道。':'Keep history, selected projects and settings. Installing a beta switches automatic updates to the beta channel.',
+    '升级完成':'Upgrade complete',
+    '所有项目':'All projects',
+    '刷新':'Refresh',
+    '时间线正在生成，请稍后再打开。':'The timeline is being generated. Please try again shortly.',
+
     '选择一个项目开始留档':'Choose a project',
     '默认只在本机记录所选源码。按住或点击列表中的条目可调整范围。':'Source history stays local by default. Select files and folders to include.',
     '尚未选择文件夹':'No folder selected',
@@ -117,7 +150,40 @@ def recommended(rows):
     return [i for i,(item,directory) in enumerate(rows)
             if item.lower() in common or not directory]
 
-def cleanup_panel(window,run,tr):
+def scope_panel(window,row,tr):
+    import tkinter as tk
+    from tkinter import ttk
+    panel=tk.Toplevel(window)
+    panel.title(tr('范围与活动…'))
+    panel.transient(window)
+    body=ttk.Frame(panel,padding=18)
+    body.pack(fill='both',expand=True)
+    def label(text):
+        ttk.Label(body,text=text,wraplength=480).pack(anchor='w',pady=3)
+    label(row['root'])
+    label(tr('私有同步' if row['sync'] else '仅本地')+'  ·  '+tr('已开启可选客户端读取' if row['sources'] else '已关闭可选客户端读取'))
+    label(tr('记录范围')+'  ·  '+tr('文件数')+' '+str(row['files']))
+    choices=ttk.Frame(body)
+    choices.pack(fill='both',expand=True,pady=5)
+    listing=tk.Listbox(choices,width=55,height=7,exportselection=False)
+    scroll=ttk.Scrollbar(choices,command=listing.yview)
+    listing.configure(yscrollcommand=scroll.set)
+    scroll.pack(side='right',fill='y')
+    listing.pack(side='left',fill='both',expand=True)
+    for name,kind in sorted(row['scope'].items()):
+        listing.insert('end',tr({'directory':'目录','file':'文件'}.get(kind,'类型未确认'))+'    '+name)
+    if row['include_top']:label(tr('合规顶层文件也会自动纳入'))
+    if row['updated']:
+        label(tr('上次心跳')+'  '+time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(row['updated']))+
+              '  ·  '+(row['mode'] or '—')+'  ·  '+(row['build'] or '—'))
+    if row['counts']:
+        for name,key in [('后台检查次数','inventories'),('源码读取次数','source_reads'),('读取字节数','source_bytes'),
+                         ('源码扫描批次','source_scans'),('新增快照','snapshots')]:
+            label(tr(name)+'   '+str(row['counts'].get(key,'—')))
+    else:label(tr('暂无后台计数'))
+    label(tr('计数仅包括本次后台进程，约每 10 秒写入一次。钩子、手动命令和报告扫描另计。'))
+
+def cleanup_panel(window,run,tr,selected='default'):
     import tkinter as tk
     from tkinter import ttk,messagebox,simpledialog
     panel=tk.Toplevel(window)
@@ -130,13 +196,13 @@ def cleanup_panel(window,run,tr):
     projects=json.loads(registry.read_bytes()) if registry.exists() else {}
     chooser=ttk.Combobox(body,state='readonly',values=['default',*[k for k,v in projects.items() if not v.get('archived')]])
     chooser.pack(fill='x')
-    chooser.current(0)
+    chooser.set(selected)
     area=ttk.Frame(body)
     area.pack(fill='both',expand=True)
-    def refresh(event=None):
+    def refresh(event=None,state=None):
         for widget in area.winfo_children():widget.destroy()
         args=(STORE/'recorder.py','--project',chooser.get(),'cleanup')
-        state=json.loads(run(*args))
+        if state is None:state=json.loads(run(*args))
         def label(text):
             ttk.Label(area,text=text,wraplength=450).pack(anchor='w',pady=5)
         label(state['project'])
@@ -151,8 +217,8 @@ def cleanup_panel(window,run,tr):
                 if op=='purge':
                     if simpledialog.askstring(tr(title),text,parent=panel)!='DELETE':return
                 elif not messagebox.askyesno(tr(title),text,parent=panel,default='no'):return
-                run(*args,op,'--confirm',state['head'] if op=='clear' else state['backup'])
-                refresh()
+                result=run(*args,op,'--confirm',state['head'] if op=='clear' else state['backup'])
+                refresh(state=json.loads(result))
             ttk.Button(area,text=tr(title),command=confirm).pack(fill='x',pady=5)
         if state['backup']:
             if state['can_undo']:action('undo','撤销清空','恢复原时间线，不会改动项目文件。')
@@ -185,7 +251,7 @@ def main():
             if selected:update_count()
     switch.bind('<<ComboboxSelected>>',switch_language)
     window.minsize(530,590)
-    frame=ttk.Frame(window,padding=24)
+    frame=ttk.Frame(window,padding=(20,10))
     frame.pack(fill='both',expand=True)
     def show(text,size=11):
         label=ttk.Label(frame,text=tr(text),wraplength=495,font=('TkDefaultFont',size),justify='left')
@@ -195,10 +261,17 @@ def main():
     def button(text,fn):
         b=ttk.Button(frame,text=tr(text),command=fn)
         b.original=text
-        b.pack(fill='x',pady=4)
+        b.pack(fill='x',pady=3)
         return b
+    current=tk.StringVar(value='default')
     def open_page():
-        webbrowser.open((STORE/'latest.html').as_uri())
+        name=current.get()
+        home=STORE if name=='default' else STORE/'projects'/name
+        page=home/'latest.html'
+        if not page.is_file():
+            messagebox.showinfo('TrailHistory',tr('时间线正在生成，请稍后再打开。'))
+            return
+        webbrowser.open(page.as_uri())
     def replay():
         folder=filedialog.askdirectory(parent=window,title='选择包含 timeline.json 的独立报告文件夹')
         if not folder:return
@@ -213,22 +286,50 @@ def main():
                               env=env,capture_output=True,cwd=STORE)
         if result.returncode:raise ValueError(result.stderr.decode('utf-8','replace')[-500:])
         messagebox.showinfo('已逐步校验并还原源码',str(dest))
-    def manage():
+    spec=importlib.util.spec_from_file_location('package_update',SRC/'update.py')
+    updater=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(updater)
+    scheduled=False
+    def manage(event=None):
+        nonlocal scheduled
         for c in frame.winfo_children():c.destroy()
         cfg=config()
         show(tr('项目留档')+'  ·  v'+cfg['version'],17)
-        show(cfg['root'])
         def run(*args):
             return call(cfg['python'],*args)
         if (STORE/'uninstalled').exists():
             show('已卸载，原来的历史和配置仍保留在本机。')
             button('恢复原有安装',lambda:(run(SRC/'setup.py','restore'),manage()))
             return
-        status=run(STORE/'recorder.py','clients').splitlines()[0]
-        if language.get()=='English':
-            status={'项目监听 运行中':'Running','项目监听 无近期心跳':'No recent heartbeat','项目监听 已暂停':'Paused',
-                    '项目监听 后台版本与本机文件不一致':'Background version mismatch'}.get(status,status)
-        show(status+'  ·  '+run(STORE/'recorder.py','status').splitlines()[0])
+        cli=STORE/'recorder.py'
+        modern=updater.version(cfg['version'])>=updater.version('0.7.0-beta.5')
+        def projects():
+            return {row['name']:row for row in json.loads(run(cli,'projects','list','--json'))}
+        if modern:
+            rows=projects()
+            if current.get() not in rows:current.set('default')
+            row=rows[current.get()]
+            line=ttk.Frame(frame)
+            line.pack(fill='x',pady=4)
+            picker=ttk.Combobox(line,state='readonly',values=list(rows),textvariable=current)
+            picker.pack(side='left',fill='x',expand=True)
+            picker.bind('<<ComboboxSelected>>',manage)
+            ttk.Button(line,text=tr('刷新'),command=manage).pack(side='right',padx=(6,0))
+            state={'attention':'需要检查','archived':'已归档','running':'后台运行中','offline':'暂无近期心跳','paused':'已暂停'}
+            show(tr(state[row['state']])+'  ·  '+tr('文件数')+' '+str(row['files'])+'  ·  '+tr('私有同步' if row['sync'] else '仅本地'))
+            show(row['root'],10)
+            line=ttk.Frame(frame)
+            line.pack(fill='x',pady=4)
+            ttk.Button(line,text=tr('范围与活动…'),command=lambda:scope_panel(window,projects()[current.get()],tr)).pack(side='left',fill='x',expand=True)
+            if row['state']!='archived':
+                paused=row['state']=='paused'
+                def toggle():
+                    run(cli,'--project',current.get(),'resume' if paused else 'pause')
+                    manage()
+                ttk.Button(line,text=tr('继续此项目' if paused else '暂停此项目'),command=toggle).pack(side='left',fill='x',expand=True,padx=(6,0))
+        else:
+            current.set('default')
+            show(cfg['root'])
         button('打开时间线',open_page)
         def connect():
             if not (STORE/'connections.py').exists():
@@ -246,36 +347,40 @@ def main():
                 finally:
                     if restart:run(STORE/'recorder.py','start')
             r.extension('connections').open_panel(window,r,change,manage)
-        button('客户端、GitHub 与 CommonTraces…',connect)
+        if current.get()=='default':button('客户端、GitHub 与 CommonTraces…',connect)
         def export():
             if not messagebox.askyesno('导出独立报告','包含已留档的基线源码、补丁和事件。请先检查隐私与分享权限。'):return
             target=filedialog.askdirectory(parent=window,title='选择本地导出目录')
             if target:
-                path=run(STORE/'recorder.py','report','--standalone','--out',target).strip().splitlines()[-1]
+                path=run(cli,'--project',current.get(),'report','--standalone','--out',target).strip().splitlines()[-1]
                 messagebox.showinfo('已导出',str(Path(path).parent))
         button('导出独立报告',export)
         button('从独立报告还原源码',replay)
-        if (STORE/'cleanup.py').is_file():button('管理本地记录…',lambda:cleanup_panel(window,run,tr))
+        if (STORE/'cleanup.py').is_file() and (not modern or row['state']!='archived'):
+            button('管理本地记录…',lambda:cleanup_panel(window,run,tr,current.get()))
+        ttk.Separator(frame).pack(fill='x',pady=6)
+        show('所有项目',10)
         if cfg['manual']:
             for action,label in [('start','启动后台留档'),('stop','停止后台留档')]:
                 button(label,lambda op=action:(run(STORE/'recorder.py',op),manage()))
+        newer=updater.version(VERSION)>updater.version(cfg['version'])
         def upgrade():
-            if (STORE/'update.py').exists():
-                messagebox.showinfo('更新',run(STORE/'update.py')[-350:])
-            else:
-                restart=cfg['manual'] and '运行中' in run(STORE/'recorder.py','clients')
-                if restart:run(STORE/'recorder.py','stop')
-                try:run(SRC/'setup.py','upgrade')
-                finally:
-                    if restart:run(STORE/'recorder.py','start')
+            if newer:
+                title=tr('从当前安装包升级')
+                text='v'+cfg['version']+'  →  v'+VERSION+'\\n\\n'+tr('保留本地历史、项目选择和配置。安装测试版后，自动更新将跟随测试版渠道。')
+                if not messagebox.askyesno(title,text,parent=window,default='no'):return
+                run(SRC/'update.py','--from-package')
+                messagebox.showinfo(tr('升级完成'),'TrailHistory v'+config()['version'])
+            else:messagebox.showinfo('TrailHistory',run(STORE/'update.py')[-350:])
             manage()
-        button('检查并安装更新',upgrade)
+        button('从当前安装包升级' if newer else '检查并安装更新',upgrade)
         def uninstall():
             if messagebox.askyesno('卸载','停止留档并移除程序入口和本工具的钩子？历史与配置将保留。'):
                 run(SRC/'setup.py','uninstall')
                 manage()
         button('卸载并保留历史',uninstall)
-        if cfg.get('updates') and (STORE/'update.py').exists() and not (STORE/'uninstalled').exists():
+        if not newer and not scheduled and cfg.get('updates') and (STORE/'update.py').exists():
+            scheduled=True
             subprocess.Popen([cfg['python'],'-IB',STORE/'update.py','--scheduled'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def error(typ,exc,tb):
         messagebox.showerror('TrailHistory',str(exc),parent=window)

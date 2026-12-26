@@ -118,7 +118,7 @@ def run(base):
             dict(type='input_text' if role=='user' else 'output_text',text='Please test this synthetic sample using node test.')])))
     file.write_text(''.join(json.dumps(a,ensure_ascii=False)+'\n' for a in rows),encoding='utf-8')
     link=dict(agent='codex',session=sid,round='0123456789')
-    assert share.locate(project,r.SESSIONS,link)==file
+    assert share.locate(r,link)==file
     assert share.cli('check',str(file))['allowed']
     print('CommonTraces 0.4.9 include, list and check OK')
     if os.environ.get('TEST_MODEL_ENV'):
@@ -126,7 +126,7 @@ def run(base):
         cache.mkdir(parents=True,exist_ok=True)
         (cache/'model-env').symlink_to(os.environ['TEST_MODEL_ENV'])
         os.environ['COMMONTRACES_GITLEAKS']=str(r.SCANNER)
-        folder=share.prepare(project,store/'share',file,link['round'])
+        folder=share.prepare(r,store/'share',file,link['round'])
         assert share.validate(folder,file)[0][0]==share.digest(file)
         print('Real local model, no images and Gitleaks OK')
     # Exercise the same manual draft gate with no server or real session.

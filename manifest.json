@@ -1,5 +1,5 @@
 {
-  "version": "0.7.0-beta.4",
+  "version": "0.7.0-beta.5",
   "runtime": [
     "recorder.py",
     "adapters.py",
@@ -26,6 +26,7 @@
     "remote.py",
     "connections.py",
     "versions.py",
-    "cleanup.py"
+    "cleanup.py",
+    "scope.py"
   ]
 }

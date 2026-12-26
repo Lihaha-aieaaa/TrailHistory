@@ -78,3 +78,42 @@ class Installer(unittest.TestCase):
             with patch.object(a.remote,'empty'):a.upgrade(github=repo,expected=72)
         self.assertEqual(a.loader().CFG['repo_id'],72)
         self.assertEqual(a.loader().head(),original)
+    def test_legacy_upgrade_uses_archived_types(self):
+        a=self.app
+        with patch.object(sys,'argv',self.args+['--no-start']):a.main()
+        path=a.base/'settings.json'
+        cfg=json.loads(path.read_bytes())
+        cfg.pop('scope_types',None)
+        cfg.update(version='0.7.0-beta.3')
+        path.write_text(json.dumps(cfg))
+        source=self.root/'game/model.js'
+        source.unlink()
+        source.mkdir()
+        (source/'unrelated.py').write_text('foreign')
+        before=path.read_bytes()
+        with self.assertRaisesRegex(RuntimeError,'type'):a.upgrade()
+        self.assertEqual(path.read_bytes(),before)
+        (source/'unrelated.py').unlink()
+        source.rmdir()
+        source.write_text('x=2')
+        a.upgrade()
+        self.assertEqual(a.loader().CFG['scope_types'],{'model.js':'file'})
+
+    def test_migration_uses_first_tree_even_if_legacy_inventory_widened(self):
+        a=self.app
+        with patch.object(sys,'argv',self.args+['--no-start']):a.main()
+        path=a.base/'settings.json'
+        cfg=json.loads(path.read_bytes())
+        cfg.pop('scope_types')
+        cfg['version']='0.7.0-beta.4'
+        path.write_text(json.dumps(cfg))
+        source=self.root/'game/model.js'
+        source.unlink()
+        source.mkdir()
+        (source/'other.js').write_text('old data')
+        old=a.loader()
+        old.snapshot('filesystem','local','change')
+        self.assertIn('model.js/other.js',old.read(old.HOME/'files.json'))
+        with self.assertRaisesRegex((RuntimeError,ValueError),'type'):a.upgrade()
+        self.assertEqual(json.loads(path.read_bytes()),cfg)
+        self.assertFalse((a.base/'maintenance').exists())

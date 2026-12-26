@@ -54,14 +54,15 @@ def matches(folder,rule):
 def permitted(folder,cfg):
     return any(matches(folder,x) for x in cfg.get('include',[])) and not any(matches(folder,x) for x in cfg.get('exclude',[]))
 
-def rows(root,sessions):
+def rows(r):
+    root,sessions=r.ROOT,r.SESSIONS
     cfg=cli('folders')
     require(permitted(root,cfg),'请先检查 CommonTraces 目录允许及排除列表')
     for row in cli('list','--folder',str(root),'--agent','codex','--all','--no-read'):
         if row.get('harness')!='codex' or not row.get('folder'):continue
-        folder=Path(row['folder']).expanduser().resolve()
+        folder=Path(row['folder']).expanduser()
         path=Path(row['path'])
-        if (folder.is_relative_to(root) and permitted(folder,cfg) and path.is_file()
+        if (r.accepts_directory(folder) and permitted(folder,cfg) and path.is_file()
                 and path.resolve()==path and path.is_relative_to(sessions)):yield row
 
 def closed_sessions(r):
@@ -77,11 +78,11 @@ def closed_sessions(r):
             latest[sid]=row
     return sorted((row for row in latest.values() if row.get('closed')),key=lambda x:-x['time'])
 
-def locate(root,sessions,link):
+def locate(r,link):
     require(not link.get('retrospective'),'补录仅作项目证据，不支持清洗整个原会话')
     require(link.get('agent')=='codex','此客户端只有本地证据，不能用补丁或索引合成原始会话')
-    hits=[Path(row['path']) for row in rows(root,sessions) if row['path'].endswith('-'+link['session']+'.jsonl')]
-    require(len(hits)==1 and (not link.get('rollout') or sessions/link['rollout']==hits[0]),'原始会话缺失或不唯一')
+    hits=[Path(row['path']) for row in rows(r) if row['path'].endswith('-'+link['session']+'.jsonl')]
+    require(len(hits)==1 and (not link.get('rollout') or r.SESSIONS/link['rollout']==hits[0]),'原始会话缺失或不唯一')
     return hits[0]
 
 def digest(path):
@@ -91,10 +92,10 @@ def digest(path):
         for chunk in iter(lambda:f.read(1048576),b''):h.update(chunk)
     return h.hexdigest()
 
-def check(path,root):
+def check(path,r):
     result=cli('check',str(path))
     require(result.get('allowed') is True and result['path']==str(path) and result.get('folder')
-            and Path(result['folder']).resolve().is_relative_to(root),'原会话目录无法核对')
+            and r.accepts_directory(result['folder']),'原会话目录无法核对')
     for tool in ('model','gitleaks'):
         status=cli(tool)
         require(status.get('installed') and not status.get('off') and not status.get('error'),tool+' 不可用')
@@ -117,8 +118,8 @@ def validate(folder,source):
     require({'assistant','user'}<=roles,'缺少真实用户或模型消息')
     return hashes,len(data['unsure'])
 
-def prepare(root,base,source,task):
-    check(source,root)
+def prepare(r,base,source,task):
+    check(source,r)
     before=digest(source)
     base.mkdir(mode=0o700,exist_ok=True)
     require(base.resolve()==base,'无效输出路径')
@@ -137,8 +138,8 @@ def prepare(root,base,source,task):
 def draft(r,link,folder,meta,confirm=None):
     require(confirm is not None or sys.stdin.isatty(),'仅支持交互复核')
     require(folder.parent==r.HOME/'share' and folder.resolve()==folder and folder.name.startswith(link['round']+'-'),'请指定同一轮清洗目录名称')
-    source=locate(r.ROOT,r.SESSIONS,link)
-    check(source,r.ROOT)
+    source=locate(r,link)
+    check(source,r)
     hashes,unsure=validate(folder,source)
     require(hashes==json.loads((folder/'checks.json').read_bytes()),'清洗文件或原件已变化，需重新清洗复核')
     require(all(v.strip() and not v.startswith('-') and not r.BLOCK.search(v) and v.isprintable() for v in meta.values())
@@ -151,7 +152,7 @@ def draft(r,link,folder,meta,confirm=None):
     if confirm is None:print(folder,'疑点',unsure,meta)
     answer=(confirm or input)('确认已逐行复核整份会话、疑点及备注，有权分享且无隐私，发送到 CommonTraces 私有草稿请输入 DRAFT '+code+' > ')
     require(answer=='DRAFT '+code,'已取消')
-    require(locate(r.ROOT,r.SESSIONS,link)==source and validate(folder,source)[0]==hashes,'复核后内容或权限已变化')
+    require(locate(r,link)==source and validate(folder,source)[0]==hashes,'复核后内容或权限已变化')
     result=cli('upload',str(folder/'trace.cleaned.jsonl'),'--no-images','--yes',
                '--title',meta['title'],'--notes',meta['notes'],'--outcome',meta['outcome'])
     require(result.get('uploaded') is True and result['images']==0 and result.get('anonymous') is False
@@ -180,10 +181,10 @@ def main(r,argv):
         if a.draft is not None:
             if not all([a.title,a.notes,a.outcome]):p.error('需要标题、备注和结果')
             return draft(r,link,r.HOME/'share'/a.draft,dict(title=a.title,notes=a.notes,outcome=a.outcome))
-        path=locate(r.ROOT,r.SESSIONS,link)
+        path=locate(r,link)
         if a.prep:
             r.extension('storage').guard(r)
-            prepare(r.ROOT,r.HOME/'share',path,a.round)
+            prepare(r,r.HOME/'share',path,a.round)
         else:print('已定位原会话，未清洗或上传。')
     except (ValueError,RuntimeError,KeyError,OSError,subprocess.TimeoutExpired,EOFError) as exc:
         p.error(str(exc) if type(exc)==ValueError else '核对失败，若已发起上传请先核对网站状态')

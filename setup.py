@@ -10,6 +10,9 @@ spec.loader.exec_module(host)
 spec=importlib.util.spec_from_file_location('remote',src/'remote.py')
 remote=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(remote)
+spec=importlib.util.spec_from_file_location('scope',src/'scope.py')
+scope=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(scope)
 home=Path.home()
 base=home/'.local/share/trail-history'
 binary=home/'.local/bin'/('trail-history.cmd' if host.WINDOWS else 'trail-history')
@@ -131,7 +134,7 @@ def install(a):
     require(not binary.exists() and not binary.is_symlink() and not plist.exists() and not plist.is_symlink(),'Existing command or LaunchAgent')
     for item in a.scope:
         require(host.scope_ok(root,item),'Invalid top-level scope: '+item)
-    cfg=dict(root=str(root),scope=sorted(set(a.scope)),identity=[root.stat().st_dev,root.stat().st_ino],
+    cfg=dict(root=str(root),scope=sorted(set(a.scope)),scope_types=scope.selected(root,a.scope),identity=[root.stat().st_dev,root.stat().st_ino],
         gh='',git=host.git_exe(),repo=a.github,repo_id=None,scanner=host.find_tool(a.scanner),python=sys.executable,
         manual=a.no_start or not host.MAC,codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity)
     if a.autostart:
@@ -148,7 +151,7 @@ def install(a):
         items=r.inventory()
         require(items and all(any(Path(p).parts[0]==s for p in items) for s in a.scope),'Scope contains no eligible source files')
         print('Eligible files:',len(items))
-        r.snapshot('baseline','local','initial')
+        r.snapshot('baseline','local','initial',initial=items)
         if a.github:remote.empty(r)
         r.extension('report').build(r,None,base,True)
         register(cfg)
@@ -171,7 +174,7 @@ def uninstall(cfg):
     print('Archive preserved and paused:',base,'\nRemove any manually registered DeepSeek plugin separately.')
 def upgrade(claude=False,github=None,expected=None,enable=()):
     cfg=json.loads((base/'settings.json').read_text())
-    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3',manifest['version']),'Unsupported version')
+    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3','0.7.0-beta.4',manifest['version']),'Unsupported version')
     require(owned(),'Restore before upgrading')
     if not cfg['manual']:
         require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed')
@@ -196,18 +199,22 @@ def upgrade(claude=False,github=None,expected=None,enable=()):
             with contextlib.ExitStack() as stores,old.lock('push.lock'),old.lock('capture.lock'):
                 if (base/'projects.json').exists():
                     registry=old.extension('projects')
-                    for name in registry.entries(old):
+                    records=registry.entries(old)
+                    upgraded={}
+                    for name,record in records.items():
                         project=registry.bind(old,name)
                         for key in ('watch.lock','push.lock','capture.lock'):
                             stores.enter_context(project.lock(key))
+                        upgraded[name]=scope.migrate(record,project)
+                    if upgraded!=records:replace(tx,base/'projects.json',json.dumps(upgraded).encode())
+                cfg=scope.migrate(cfg,old)
                 requested=set(enable)|({'claude'} if claude else set())
                 added={key:True for key in requested if not cfg.get(key)}
-                if added:old.inventory()
                 cfg.update(added)
                 r=install_files(cfg,tx,True)
                 if github:remote.empty(r)
-                if added:r.extension('hooks').update(dict(root=cfg['root'],python=cfg['python'],**added),runtime,tx)
                 r.inventory()
+                if added:r.extension('hooks').update(dict(root=cfg['root'],python=cfg['python'],**added),runtime,tx)
                 r.git('fsck','--no-dangling')
                 with tempfile.TemporaryDirectory(dir=base) as tmp:
                     (Path(tmp)/'sample.py').write_text('x=1')

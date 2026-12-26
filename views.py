@@ -7,7 +7,7 @@ def list_traces(r,group=None):
     sessions={}
     if r.extension('share').executable():
         try:
-            rows=list(r.extension('share').rows(r.ROOT,r.SESSIONS))
+            rows=list(r.extension('share').rows(r))
         except (RuntimeError,OSError,ValueError,subprocess.TimeoutExpired):
             rows=[]
             print('CommonTraces offline; showing local links only')

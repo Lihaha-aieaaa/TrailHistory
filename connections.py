@@ -214,9 +214,9 @@ def open_panel(parent,r,change,refresh):
             chooser.destroy()
             win.grab_set()
             def work(note):
-                source=share.locate(r.ROOT,r.SESSIONS,link)
+                source=share.locate(r,link)
                 r.extension('storage').guard(r)
-                return link,share.prepare(r.ROOT,r.HOME/'share',source,link['round'])
+                return link,share.prepare(r,r.HOME/'share',source,link['round'])
             job('无图清洗中',work,review)
         ttk.Button(chooser,text='仅在本机清洗，不上传',command=prep).pack(pady=6)
     button('选择会话，清洗与复核…',choose)

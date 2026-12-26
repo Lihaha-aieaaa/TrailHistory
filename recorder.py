@@ -5,8 +5,8 @@ import subprocess, sys, tempfile, time
 import importlib.util
 from pathlib import Path
 
-VERSION='0.7.0-beta.4'
-RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py')
+VERSION='0.7.0-beta.5'
+RUNTIME=('recorder.py','adapters.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','scope.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -22,6 +22,9 @@ def extension(name):
     return mod
 
 host=extension('host')
+scope=extension('scope')
+COUNTS=dict(inventories=0,source_reads=0,source_bytes=0,source_scans=0,snapshots=0)
+
 CFG=globals().get('project_config') or json.loads((BASE/'settings.json').read_text(encoding='utf-8'))
 HOME=Path(CFG.get('home',BASE))
 ROOT=Path(CFG['root'])
@@ -48,46 +51,24 @@ def repo_file(rel):
 def allowed(rel):
     p=Path(rel)
     if p.is_absolute() or not p.parts or '..' in p.parts or BADNAME.search(rel):return False
+    kind=CFG.get('scope_types',{}).get(p.parts[0])
+    if kind and kind!=('file' if len(p.parts)==1 else 'directory'):return False
     if p.parts[0] in SCOPE and repo_file(rel):return True
     if any(x.startswith('.') or x.lower() in SKIP or x.lower().endswith(('.app','.framework','.bundle')) for x in p.parts):return False
     if (len(p.parts)>1 or not CFG.get('include_top')) and p.parts[0] not in SCOPE:return False
     if p.suffix=='.html':return p.name=='index.html' or rel in EXTRA or (len(p.parts)>1 and p.name.isascii())
     return p.suffix in SUFFIX or p.name in SPECIAL or rel in EXTRA or p.name.endswith(('.gd.uid','.gdshader.uid'))
 
+def accepts_directory(folder):
+    return scope.directory(context(),folder)
+
 def inventory():
+    COUNTS['inventories']+=1
     if not ROOT.is_dir() or ROOT.resolve()!=ROOT or not all((ROOT/n).is_file() for n in CFG.get('markers',[])):raise RuntimeError('project not accessible or wrong root')
     if 'identity' in CFG and (ROOT.stat().st_dev,ROOT.stat().st_ino)!=tuple(CFG['identity']):
         raise RuntimeError('project directory replaced')
     items={}
-    def fail(e):raise e
-    def folders():
-        # Explicit scopes never enumerate siblings of the selected roots.
-        if CFG.get('include_top'):
-            # Legacy opt-in to future top-level files, never to future directories.
-            with os.scandir(ROOT) as top:
-                yield ROOT,[],[e.name for e in top if e.name not in SCOPE and not e.is_dir(follow_symlinks=False) and allowed(e.name)]
-        for name in sorted(SCOPE):
-            if name in ('','.','..') or Path(name).name!=name or '/' in name or '\\' in name:
-                raise RuntimeError('invalid scope')
-            if name.startswith('.') and not (repo_file(name) or (name=='.github' and any(repo_file(x) for x in EXTRA))):continue
-            if name.lower() in SKIP or BADNAME.search(name) or name.lower().endswith(('.app','.bundle','.framework')):continue
-            path=ROOT/name
-            if host.linked(path):raise RuntimeError('linked scope')
-            try:mode=path.lstat().st_mode
-            except FileNotFoundError:continue
-            if stat.S_ISDIR(mode):
-                if name=='.github':
-                    for rel in EXTRA:
-                        if rel.startswith('.github/') and repo_file(rel):
-                            file=ROOT/rel
-                            if host.linked(file.parent):raise RuntimeError('linked workflow directory')
-                            if file.exists():yield file.parent,[],[file.name]
-                else:yield from os.walk(path,onerror=fail,followlinks=False)
-            else:yield ROOT,[],[name]
-    for d,dirs,files in folders():
-        w=Path(d)
-        dirs[:]=[s for s in dirs if s.lower() not in SKIP and not s.startswith('.')
-                 and not BADNAME.search(s) and not s.lower().endswith(('.app','.bundle','.framework')) and not host.linked(w/s)]
+    for w,files in scope.folders(context()):
         for n in files:
             p=w/n;r=p.relative_to(ROOT).as_posix()
             if not allowed(r):continue
@@ -134,6 +115,8 @@ def copy_checked(out,items,names=None):
         with host.open_source(p) as f:
             if os.fstat(f.fileno()).st_ino!=st[4]:raise RuntimeError('source changed')
             b=f.read(1024*1024+1)
+            COUNTS['source_reads']+=1
+            COUNTS['source_bytes']+=len(b)
         if len(b)!=st[0] or len(b)>1024*1024:raise RuntimeError('source changed during read')
         s=b.decode('utf-8')
         if blocked_source(rel,s) or BLOCK.search(rel) or Path.home().name.lower() in (s+'\n'+rel).lower():
@@ -141,6 +124,7 @@ def copy_checked(out,items,names=None):
         dest=out/rel;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         dest.write_bytes(b);dest.chmod(0o700 if st[3]&0o111 else 0o600)
     if inventory()!=items:raise RuntimeError('unstable file set, retry')
+    COUNTS['source_scans']+=1
     scan(out)
 
 def scan(out):
@@ -153,8 +137,12 @@ def git(*args,repo=None,stdin=None,timeout=60):
         '-c','credential.helper=', '-c',extension('remote').helper(GH) if GH else 'credential.helper=',
         '-c','http.followRedirects=false',*args],timeout=timeout,stdin=stdin)
 
+@contextlib.contextmanager
 def lock(name):
-    return host.locked(HOME/name)
+    with host.locked(HOME/name):
+        if name=='capture.lock' and (HOME/'reset.json').exists():
+            extension('cleanup').recover(context())
+        yield
 
 def head():
     return git('rev-parse','--verify','refs/heads/main')
@@ -227,8 +215,6 @@ def round_link(kind,task,data,start):
     if task=='local' or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',sid):return {}
     directory=HOME/'links'
     active=HOME/'current'
-    directory.mkdir(mode=0o700,exist_ok=True)
-    active.mkdir(mode=0o700,exist_ok=True)
     path=directory/(task+'.json')
     existing=relationship(task)
     if existing and not start:return existing
@@ -240,6 +226,11 @@ def round_link(kind,task,data,start):
     handoff=re.match(r'^\[接力[:：]([0-9a-f]{10})\]',raw.strip())
     manual=handoff[1] if handoff else ('' if raw.strip().startswith('[接力') else None)
     child=native or manual is not None
+    # Retry detection is confined to one client turn. Never persist a rejected prompt digest.
+    repeat=None
+    if start and not child and raw and data.get('turn_id') not in (None,'') and len(raw)<=8000:
+        repeat=hashlib.sha256(raw.encode()).hexdigest()
+        if existing.get('accepted_prompt')==repeat:return None
     text=prompt_text(raw) if start and not child else ''
     role,group=tags(text)
     matched=''
@@ -249,8 +240,11 @@ def round_link(kind,task,data,start):
         except (OSError,ValueError,TypeError,KeyError,AttributeError) as exc:notice('launches',exc)
     with lock('capture.lock'):
         extension('storage').guard(context())
+        directory.mkdir(mode=0o700,exist_ok=True)
+        active.mkdir(mode=0o700,exist_ok=True)
         existing=relationship(task)
         if existing and (not start or existing.get('parent_round') or existing.get('edge')=='unresolved'):return existing
+        if repeat and existing.get('accepted_prompt')==repeat:return None
         upstream=data.get('_upstream',spec.launcher)
         relation=extension('lineage').resolve(HOME,kind,sid,task,mode,parent,manual,data.get('_launcher'),
                                              matched,group,not (raw and not text),upstream,data.get('_native_round'))
@@ -279,6 +273,9 @@ def round_link(kind,task,data,start):
             commit=git('commit-tree',base+'^{tree}','-p',base,stdin=message.encode())
             git('update-ref','refs/heads/main',commit,base)
             write(HOME/'last.json',dict(head=commit,tool=kind,step=action,count=0,time=int(time.time())))
+            if repeat and text:
+                link['accepted_prompt']=repeat
+                write(path,link)
         if start and not child:
             write(HOME/'prompt.json',dict(time=int(time.time()),task=task,stored=bool(text)))
     return link
@@ -317,16 +314,18 @@ def valid_test_path(path):
 def paths_input(names):
     return b''.join(name.encode('utf-8')+b'\0' for name in names)
 
-def snapshot(kind,task,action,details='',label='',metadata_only=False):
+def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=None):
     with lock('capture.lock'):
         path=HOME/'history.git'
         if not path.exists():
             if kind!='baseline':raise RuntimeError('baseline missing')
             execute([GIT,'init','--bare','-b','main',str(path)])
-        prev=read(HOME/'files.json',{})
-        base=reconcile()["head"] if prev else None
-        if not prev and kind!='baseline':raise RuntimeError('missing inventory')
-        now=prev if metadata_only else inventory()
+        prev=read(HOME/'files.json')
+        if prev is None and kind!='baseline':raise RuntimeError('missing inventory')
+        base=reconcile()['head'] if prev is not None else None
+        if initial is not None and (base or kind!='baseline'):raise ValueError('Unexpected initial inventory')
+        if prev is None:prev={}
+        now=prev if metadata_only else (initial if initial is not None else inventory())
         delta=[n for n,v in now.items() if prev.get(n)!=v]
         removed=prev.keys()-now.keys()
         if len(removed)>max(5,len(prev)//12):raise RuntimeError('large removal requires review')
@@ -358,6 +357,7 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False):
         git('update-ref','refs/heads/main',commit,base or '0'*40)
         write(HOME/'files.json',now)
         write(HOME/'last.json',dict(head=commit,tool=kind,step=action,count=len(paths),time=int(time.time())))
+        COUNTS['snapshots']+=1
         return commit
 
 def private():
@@ -410,8 +410,7 @@ def _notice(where,msg=None):
     write(path,dict(time=int(time.time()),problem=safe))
 
 def record(kind,data,metadata_only=False):
-    cwd=data.get('cwd')
-    if not cwd or not Path(cwd).is_absolute() or not Path(cwd).resolve().is_relative_to(ROOT):return
+    if not scope.accepts(context(),data):return
     if (HOME/'paused').exists() or kind not in extension('adapters').CLIENTS:return
     if 'identity' in CFG and [ROOT.stat().st_dev,ROOT.stat().st_ino]!=CFG['identity']:return
     try:
@@ -420,6 +419,7 @@ def record(kind,data,metadata_only=False):
             return
         e=event(kind,data)
         link=round_link(kind,e[1],data,e[2]=='start')
+        if link is None:return  # repeated delivery of this exact prompt in the same turn
         if link and extension('adapters').CLIENTS[kind].rollout and data.get('hook_event_name') in ('PostToolUse','Stop'):
             extension('calls').complete(context(),link,data)
         if link and data.get('hook_event_name') in ('PreToolUse','PostToolUse'):
@@ -474,12 +474,13 @@ def command(argv):
             (HOME/'previous.git').rename(HOME/'history.git')
         with host.locked(HOME/'watch.lock',timeout=0),contextlib.closing(extension('projects').Workers(context())) as workers:
             extension('monitor').run(context(),workers.tick)
-    elif args.action=='pause':(HOME/'paused').touch();print('paused')
-    elif args.action=='resume':
-        if (HOME/'paused').exists():
-            write(HOME/'resumed.json',{'since':int(time.time()*1000)})
-            (HOME/'paused').unlink(missing_ok=True)
-        print('resumed')
+    elif args.action in ('pause','resume'):
+        with lock('capture.lock'):
+            if args.action=='pause':(HOME/'paused').touch()
+            elif (HOME/'paused').exists():
+                write(HOME/'resumed.json',{'since':int(time.time()*1000)})
+                (HOME/'paused').unlink(missing_ok=True)
+        print(args.action+'d')
     elif args.action=='clients':extension('adapters').status(context())
     elif args.action=='status':
         last=read(HOME/'last.json',{})

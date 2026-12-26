@@ -118,3 +118,68 @@ class Projects(unittest.TestCase):
         self.assertFalse(list((self.other/'links').glob('*.json')))
         self.assertNotIn('other project',self.cmd('log',cwd=self.second))
         self.assertEqual(json.loads(self.cmd('analyze','--json',cwd=self.second))['summary']['versions'],1)
+    def test_no_implicit_default_for_project_commands(self):
+        (self.first/'src/main.py').write_text('changed')
+        before=r.read(self.store/'last.json')
+        for action in ('capture','pause','log','cleanup','report','analyze','storage','traces'):
+            with self.subTest(action=action):self.cmd(action,fail=True)
+        self.assertEqual(r.read(self.store/'last.json'),before)
+        self.assertFalse((self.store/'paused').exists())
+        outside=self.first/'other'
+        outside.mkdir()
+        self.cmd('capture',cwd=outside,fail=True)
+        self.cmd('--project','default','capture')
+        self.assertNotEqual(r.read(self.store/'last.json'),before)
+
+    def test_excluded_cwd_and_edit(self):
+        self.add()
+        (self.second/'other').mkdir()
+        (self.second/'other/skip.py').write_text('outside')
+        (self.second/'src/main.py').write_text('unrelated change')
+        before=r.read(self.other/'last.json')
+        for kind in ['codex','deepseek']:
+            self.event(self.second,kind,'ignore',cwd=str(self.second/'other'))
+            self.event(self.second,kind,'ignore',cwd=str(self.second),hook_event_name='PostToolUse',
+                       tool_name='edit',tool_input=dict(file_path='other/skip.py'))
+        self.assertEqual(before,r.read(self.other/'last.json'))
+        self.assertFalse(list((self.other/'links').glob('*')))
+        self.event(self.second,'codex','in-scope',cwd=str(self.second))
+        self.assertIn('check sample code',self.cmd('log',cwd=self.second)+self.cmd('trace',r.fingerprint('in-scope|one'),cwd=self.second))
+
+    def test_selected_file_cannot_become_directory(self):
+        path=self.second/'unit.py'
+        path.write_text('x=1')
+        self.cmd('projects','add','second',self.second,'--scope',path.name)
+        head=r.read(self.other/'last.json')
+        path.unlink()
+        path.mkdir()
+        (path/'foreign.py').write_text('outside')
+        self.cmd('capture',cwd=self.second,fail=True)
+        self.assertEqual(head,r.read(self.other/'last.json'))
+        self.assertNotIn('unit.py/foreign.py',r.read(self.other/'files.json'))
+        (path/'foreign.py').unlink()
+        path.rmdir()
+        self.cmd('capture',cwd=self.second)
+        path.write_text('x=2')
+        self.cmd('capture',cwd=self.second)
+        self.assertEqual(r.git('show','main:unit.py',repo=self.other/'history.git'),'x=2')
+
+    def test_cached_overview(self):
+        self.add()
+        self.cmd('pause',cwd=self.second)
+        self.second.rename(self.root/'moved')
+        rows=json.loads(self.cmd('projects','list','--json'))
+        self.assertEqual([row['name'] for row in rows],['default','second'])
+        self.assertEqual(rows[1]['state'],'paused')
+        self.assertEqual(rows[1]['scope'],{'src':'directory'})
+        self.assertEqual(rows[1]['files'],1)
+        self.assertFalse(rows[1]['sync'])
+        self.assertNotIn('history.git',json.dumps(rows))
+
+    def test_old_heartbeat_is_not_current(self):
+        r.write(self.store/'heartbeat.json',dict(version='0.7.0-beta.3',time=time.time()))
+        row=json.loads(self.cmd('projects','list','--json'))[0]
+        self.assertEqual(row['state'],'attention')
+        (self.store/'heartbeat.json').unlink()
+        r.write(self.store/'reset.json',dict(phase='invalid'))
+        self.assertEqual(json.loads(self.cmd('projects','list','--json'))[0]['state'],'attention')

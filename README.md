@@ -1,6 +1,14 @@
-# TrailHistory v0.7.0-beta.4 · 开发版
+# TrailHistory v0.7.0-beta.5 · 开发版
 
 **TrailHistory 按项目记录源码变化，把相关的 AI 编程会话编号、工具调用和测试结果放在同一条离线时间线上。** 默认只在本机留档。
+
+## beta.5 升级与范围检查
+
+- **已有安装**　完整解压对应系统的新桌面包，打开表格中的启动文件，点击「从当前安装包升级」，核对前后版本再确认。取消会保留旧版本。升级后请使用新包的启动文件，原项目、历史、扫描规则、钩子及各项目暂停状态保留。程序更新不会下载新的 Python、Git 或扫描器。开发分支不会自动推送到已安装的客户端。
+- **检查一个项目**　在上方选择项目，点「范围与活动…」查看目录、单文件、可选会话读取、同步状态及最近一次后台计数。暂停、继续、时间线、导出和清空按所选项目操作。下方「所有项目」的启停、升级和卸载作用于整个安装。归档项目只能查看和导出。
+- **减少无效读取**　刷新项目列表只读取本地状态。后台每约 10 秒合并保存一次统计。文件清单检查只核对元数据，源码读取次数和字节数单独显示。计数从本次后台启动开始，不含其他进程的钩子、手动命令、提示词和报告扫描。客户端重复发送同一轮、同一条已接收提示时跳过重复检查。
+- **固定范围**　单独选择的文件即使变成同名目录也不会扩展采集。老安装首次迁移时核对最早保留的 Git 树和最近清单，类型冲突或无法确定就中止，保留原安装。压缩或重置之前已经丢失的基线无法推断。遇到冲突应先暂停记录、核对原选项与备份，避免继续用旧版采集异常目录。
+- **会话边界**　钩子只接受项目根目录或所选目录中的工作目录，并检查明确提供的编辑目标。可选读取器按项目筛选会话，Kimi 索引中跨范围的同一会话将跳过。根目录下启动的对话仍可能包含其他主题，程序无法从任意 shell 命令、提示词或原始会话推断全部文件归属。只需源码时不要启用会话接入。完整会话在分享前仍需逐行审阅。
 
 ## 本地版本分析
 
@@ -15,7 +23,7 @@
 
 桌面打开「管理本地记录…」，先选择项目并核对路径、步骤数和占用。清空后保留最后一次已记录的源码树，下一次保存仍会继续记录。旧时间线和会话索引移入一份本地撤销副本。清空本身可能增加占用。没有新增步骤或会话索引时可撤销。要释放空间，需单独键入 DELETE 永久删除这份副本。操作不会删除源文件、原始客户端会话、手动导出、清洗目录、其他项目或远端记录。同步或已归档的项目不能重置。清空前请结束活跃的客户端任务。
 
-`trail-history --project default cleanup` 只预览。清空用 `cleanup clear --confirm <head>`，撤销用 `cleanup undo --confirm <backup>`，永久删除撤销副本用 `cleanup purge --confirm <backup>`。尖括号替换成预览中的完整 ID。命令前保留相同的项目选择参数。遇到中断提示请保留 reset-stage 和 undo-clear 以便恢复。
+`trail-history --project default cleanup` 只预览。清空用 `cleanup clear --confirm <head>`，撤销用 `cleanup undo --confirm <backup>`，永久删除撤销副本用 `cleanup purge --confirm <backup>`。尖括号替换成预览中的完整 ID。命令前保留相同的项目选择参数。从 beta.5 开始，进程中断后下次取得该项目的写入锁时自动恢复。完成标记写入前回滚，写入后完成剩余清理。若旧版没有恢复日志、恢复文件损坏或出现冲突，请保留 reset.json、reset-stage 和 undo-clear，暂停该项目并备份留档目录。强制结束进程的回归测试不覆盖硬盘故障和突然断电。
 
 ## 下载和安装
 
@@ -36,10 +44,10 @@
 ## 启动、更新和重放
 
 - Windows 使用当前账号的启动文件夹，Linux 使用 XDG 桌面自启动，默认勾选。取消后仅在本次安装时启动，注销后可再打开启动器点击启动。macOS 使用用户级 LaunchAgent。无需管理员权限。
-- **自动更新默认关闭。** 启用后，打开管理界面时检查更新，Windows 和 Linux 开启登录自启时也会在登录时检查。每天最多自动检查一次。更新器读取本仓库的 GitHub Releases，核对发布资源的 SHA-256 后安装新版本。测试版可收到更新的测试版，正式版跳过预发布。更新针对留档程序，不升级 Python、Git 或 Gitleaks。可随时使用“检查并安装更新”手动检查。
+- **自动更新默认关闭。** 启用后，打开管理界面时检查更新，Windows 和 Linux 开启登录自启时也会在登录时检查。每天最多自动检查一次。更新器读取本仓库的 GitHub Releases，核对发布资源的 SHA-256 后安装新版本。测试版可收到更新的测试版，正式版跳过预发布。更新针对留档程序，不升级 Python、Git 或 Gitleaks。同版启动器可用「检查并安装更新」手动检查 GitHub Releases。桌面入口和按钮随完整桌面包分发。
 - **跨系统重放**　有源码变化后点击“导出独立报告”。核对权限后，将整个报告文件夹传到另一台机器。在已安装的管理界面选择“从独立报告还原源码”，指定报告目录和目标父目录。程序会校验每步源码树并写入新建的 `TrailHistory-restored` 目录，不覆盖已有目录。源码重放不包含运行环境、数据库或素材。报告内可能含私人源码，不能仅凭校验通过就认定其可信。
 - **卸载与恢复**　管理界面可停止留档并移除本工具的入口和钩子。历史、配置和运行工具保留在本机，重新打开安装包即可恢复。
-- 已有 beta.2 安装的用户请解压新版桌面包，用新版入口点击「检查并安装更新」，再重新打开。旧启动器不会自行出现新按钮。更新保留原项目、设置和历史。不要卸载后重新安装。
+- 同一台机器上从旧版迁移请使用新版入口。升级和卸载前请结束活跃客户端任务。系统间传递源码请选择独立报告，安装目录含本机路径与文件系统标识。
 
 ## 连接账号与分享
 
@@ -78,10 +86,10 @@ tool="$HOME/.local/bin/trail-history"
 "$tool" clients
 ```
 
-- 修改并保存一个纳入范围的文件，等待约 15 秒，再打开或刷新 `~/.local/share/trail-history/latest.html`。Linux 无桌面环境时可直接用 `"$tool" log` 查看近期变化。
+- 修改并保存一个纳入范围的文件，等待约 15 秒，再打开或刷新 `~/.local/share/trail-history/latest.html`。Linux 无桌面环境时可直接用 `"$tool" --project default log` 查看近期变化。
 - 两个平台使用轮询。运行 `start` 后可以关掉启动它的终端，注销或重启后需再次运行 `start`。运行 `stop` 停止监听，使用 `watch` 可改为前台运行。一次启动即可监听所有已登记项目。macOS 默认仍由 LaunchAgent 管理。
 - 上面的命令只记录源码。若需要客户端事件，请在首次安装命令中按需加 `--codex`、`--claude`、`--gemini` 或 `--antigravity`，检查项目钩子再授权。启用后会记录通过筛查的提示词。客户端授权由使用者控制。
-- 导出时在 PowerShell 运行 `& $tool report --standalone`，Linux 运行 `"$tool" report --standalone`。独立报告含受监控的基线源码，请勿直接公开。
+- 导出时在 PowerShell 运行 `& $tool --project default report --standalone`，Linux 运行 `"$tool" --project default report --standalone`。独立报告含受监控的基线源码，请勿直接公开。
 - 升级前先执行 `stop`，在新版本目录运行 `python -IB setup.py upgrade`，然后再执行 `start`。卸载用 `python -IB setup.py uninstall`，保留个人历史，可用 `python -IB setup.py restore` 恢复后重新启动。Linux 请将 `python` 换为 `python3`。
 - Windows 和 Linux 已测试本地 Git 推送、GitHub CLI 凭据助手、CommonTraces 目录筛选和合成数据检查。远端建库、浏览器授权和私有草稿发送使用测试替身，未向真实账号写入。
 
@@ -236,7 +244,7 @@ T="$HOME/.local/bin/trail-history"
 首次安装的项目叫 default。新项目只需要登记一次。下面的 ridge 是示例名，目录和 --scope 改成实际存在的路径。每个 scope 是一个顶层目录或文件。--claude、--codex 和 --sources 均可选，分别控制 Claude Code、Codex 钩子与 Kimi、ZCode 读取。已配置的 DeepSeek 桥会按目录分流。
 
 ```sh
-~/.local/bin/trail-history projects
+~/.local/bin/trail-history projects list --json
 ~/.local/bin/trail-history projects add ridge "/path/to/another-project" --scope src --scope tests --codex --sources
 ~/.local/bin/trail-history --project ridge status
 ~/.local/bin/trail-history --project ridge tree
@@ -246,7 +254,7 @@ T="$HOME/.local/bin/trail-history"
 
 登记时会扫描白名单源码并建立独立 Git 基线。若使用 Codex，首次需在客户端审阅项目钩子。不能将项目嵌套或重复登记。每个额外项目使用独立存储目录、扫描游标、暂停状态和后台进程。主进程在运行时会发现新登记。额外项目仅在本机留档，不继承默认项目的 GitHub 同步。归档会暂停该项目、移除对应钩子、保留历史和注册名。恢复时检查原目录身份。
 
-进入项目目录后按工作目录自动选择，命令行在项目外默认选择 default。钩子收到未登记路径会直接跳过。使用 --project 时把它放在子命令前。watch 只启动一次，由它管理全部项目。projects 列出状态，单独运行 status 核对各项目心跳、历史和诊断。旧版客户端需重启才能加载新桥接。
+在项目根目录或所选子目录按工作目录自动选择。其他位置执行项目命令要显式指定项目，例如 `trail-history --project default report`。安装级启停、项目列表、帮助、status 和 clients 可在其他目录执行。钩子收到未登记路径会直接跳过。watch 只启动一次，由它管理全部项目。projects 列出状态，单独运行 status 核对各项目心跳、历史和诊断。旧版客户端需重启才能加载新桥接。
 
 ## 自动关联与证据
 
@@ -288,12 +296,12 @@ Claude Code、Codex、DeepSeek、Kimi 和 ZCode 共用 adapters.py 的事件入�
 
 ## 安装与升级
 
-在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0、0.6.1、0.7.0-beta.1、0.7.0-beta.2、0.7.0-beta.3 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
+在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0、0.6.1、0.7.0-beta.1、0.7.0-beta.2、0.7.0-beta.3、0.7.0-beta.4 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
 
 本分支为跨平台测试版。manifest.json 为版本与运行文件清单。仅在可信来源取得的包上运行安装器。
 
 ## 开发和许可
 
-从 GitHub 克隆的源码目录可执行 `python3 -IB test_suite.py`。测试在临时目录使用合成事件和本地 Git 远端，需要 macOS、Python 3.10+、命令行 Git 及 Gitleaks。桌面包附带自检，开发测试请用源码。
+从 GitHub 克隆的源码目录可执行 `python3 -IB test_suite.py`。测试在临时目录使用合成事件和本地 Git 远端，需要 macOS、Python 3.10+、命令行 Git 及 Gitleaks。桌面包附带自检，开发测试请用源码。双平台 CI 在 Windows 和 Ubuntu 运行安装、批量修改、登录自启、离线重放、客户端与桌面测试。`tests/upgrades.py` 从 Git 历史提取固定的 beta.3 和 beta.4 程序，在临时用户目录用合成会话测试旧更新器与本地安装包。更新源用本地数据模拟，不需要发布新版本。
 
 本项目按 [MIT + No Capture License 1.1](LICENSE) 公开源码，标识为 `LicenseRef-MITNC-1.1`。该许可依据行为规定排除范围，不符合 OSI 开源定义。使用、修改及分发前请阅读完整条款和[上游说明](https://github.com/the-shop/mitnc/tree/v1.1)。独立重放包内的 LICENSE-TrailHistory 随 replay.py 提供，项目自身的源码和数据仍需单独确认分享权限。

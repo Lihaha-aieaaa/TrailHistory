@@ -1,4 +1,4 @@
-"""Only install newer published code assets from our GitHub release feed."""
+"""Use a single upgrade path for an explicitly opened package or a verified release asset."""
 import hashlib,io,json,importlib.util,re,subprocess,sys,tempfile,time,urllib.request,zipfile
 from pathlib import Path
 
@@ -16,7 +16,7 @@ def candidate(records,current):
     for release in records:
         tag=release['tag_name']
         if release['draft'] or not tag.startswith('v') or version(tag)<=version(current):continue
-        if release['prerelease'] and '-beta.' not in current:continue
+        if (release['prerelease'] or '-beta.' in tag) and '-beta.' not in current:continue
         for asset in release['assets']:
             url=f'https://github.com/{REPO}/releases/download/{tag}/{ASSET}'
             if asset['name']==ASSET and asset['browser_download_url']==url and 0<asset['size']<=MAX:
@@ -36,17 +36,43 @@ def unpack(data,expected,target,folder):
         files=z.infolist()
         if sum(item.file_size for item in files)>MAX:raise ValueError('Update too large')
         for item in files:
-            if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]*',item.filename):raise ValueError('Unexpected update path')
+            if item.filename not in ('LICENSE','manifest.json','bridge.mjs','gitleaks.toml') and not re.fullmatch(
+                    r'[a-zA-Z][a-zA-Z0-9_]*\.py',item.filename):
+                raise ValueError('Unexpected update path')
             with (folder/item.filename).open('xb') as out:out.write(z.read(item))
     manifest=json.loads((folder/'manifest.json').read_bytes())
     if manifest['version']!=target:raise ValueError('Unexpected release version')
     expected_files=set(manifest['runtime'])|{'manifest.json','setup.py','LICENSE'}
     if expected_files!={p.name for p in folder.iterdir()}:raise ValueError('Unexpected update contents')
 
-def check(base,scheduled=False):
+def platform_host():
     spec=importlib.util.spec_from_file_location('host',Path(__file__).with_name('host.py'))
     host=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(host)
+    return host
+
+def install(base,folder,cfg,host):
+    restart=cfg['manual'] and not cfg.get('autostart') and host.running(base)
+    def control(action):
+        subprocess.run([cfg['python'],'-IB',base/'recorder.py',action],cwd=base,check=True)
+    if restart:control('stop')
+    try:subprocess.run([cfg['python'],'-IB',folder/'setup.py','upgrade'],cwd=folder,check=True)
+    finally:
+        if restart:control('start')
+
+def bundled(base,folder):
+    # The user opened this installer. It must never fetch a different release.
+    host=platform_host()
+    with host.locked(base/'update.lock',timeout=0):
+        cfg=json.loads((base/'settings.json').read_bytes())
+        target=json.loads((folder/'manifest.json').read_bytes())['version']
+        if not version(cfg['version']) or version(target)<=version(cfg['version']):
+            raise ValueError('A newer installer is required')
+        if (base/'uninstalled').exists() or (base/'maintenance').exists():raise ValueError('Installation unavailable')
+        install(base,folder,cfg,host)
+
+def check(base,scheduled=False):
+    host=platform_host()
     with host.locked(base/'update.lock',timeout=0):
         apply_newer(base,scheduled,host)
 
@@ -62,16 +88,13 @@ def apply_newer(base,scheduled,host):
         with tempfile.TemporaryDirectory() as tmp:
             folder=Path(tmp)
             unpack(fetch(url),expected,target,folder)
-            restart=cfg['manual'] and not cfg.get('autostart') and host.running(base)
-            def control(action):
-                subprocess.run([cfg['python'],'-IB',base/'recorder.py',action],cwd=base,check=True)
-            if restart:control('stop')
-            try:subprocess.run([cfg['python'],'-IB',folder/'setup.py','upgrade'],cwd=folder,check=True)
-            finally:
-                if restart:control('start')
+            install(base,folder,cfg,host)
         print('Updated to',target)
     else:print('No newer compatible update')
     stamp.touch()
 
 if __name__=='__main__':
-    check(Path(__file__).resolve().parent,'--scheduled' in sys.argv)
+    folder=Path(__file__).resolve().parent
+    if sys.argv[1:]==['--from-package']:
+        bundled(Path.home()/'.local/share/trail-history',folder)
+    else:check(folder,'--scheduled' in sys.argv)

@@ -30,7 +30,7 @@ class Analysis(unittest.TestCase):
             put(4,time=30,session='ok')
             put(5,session='old')
             self.assertEqual([item['session'] for item in share.closed_sessions(r)],['ok'])
-            with self.assertRaises(ValueError):share.locate(None,None,dict(agent='codex',retrospective=True))
+            with self.assertRaises(ValueError):share.locate(None,dict(agent='codex',retrospective=True))
 
 class Archive(unittest.TestCase):
     def setUp(self):

@@ -59,7 +59,7 @@ def add(r,a):
     for item in a.scope:
         if not r.host.scope_ok(root,item):
             raise ValueError('Invalid top-level scope')
-    cfg=dict(root=str(root),scope=sorted(set(a.scope)),identity=[root.stat().st_dev,root.stat().st_ino],
+    cfg=dict(root=str(root),scope=sorted(set(a.scope)),scope_types=r.scope.selected(root,a.scope),identity=[root.stat().st_dev,root.stat().st_ino],
              codex=a.codex,claude=a.claude,gemini=a.gemini,antigravity=a.antigravity,sources=a.sources)
     with contextlib.ExitStack() as tx:
         store.mkdir(parents=True,mode=0o700)
@@ -68,7 +68,7 @@ def add(r,a):
         if a.sources:(store/'sources.enabled').touch()
         items=project.inventory()
         if not set(a.scope)<={Path(p).parts[0] for p in items}:raise ValueError('Empty or ineligible scope')
-        project.snapshot('baseline','local','initial')
+        project.snapshot('baseline','local','initial',initial=items)
         project.extension('report').build(project,None,store,True)
         r.extension('hooks').update(project.CFG,r.BASE/'recorder.py',tx)
         records[a.name]=cfg
@@ -78,10 +78,28 @@ def add(r,a):
     if a.claude:print('Review .claude/settings.local.json and restart Claude Code.')
     if a.codex:print('Review the three project hooks in Codex.')
 
+def overview(r,records):
+    # All values come from installed state. Do not inspect source folders or invoke Git.
+    rows=[]
+    for name,cfg in {'default':r.CFG,**records}.items():
+        home=r.HOME if name=='default' else directory(r,name)
+        beat=r.read(home/'heartbeat.json',{})
+        health='running' if 0<=time.time()-beat.get('time',0)<16 else 'offline'
+        if (any(home.glob('*.issue')) or (home/'reset.json').exists()
+                or (health=='running' and beat.get('version')!=r.VERSION)):health='attention'
+        if (home/'paused').exists():health='paused'
+        if cfg.get('archived'):health='archived'
+        rows.append(dict(name=name,root=cfg['root'],scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
+                         include_top=bool(cfg.get('include_top')),sync=bool(cfg.get('repo')),state=health,
+                         files=len(r.read(home/'files.json',{})),mode=beat.get('mode'),
+                         counts=beat.get('counts'),updated=beat.get('time'),build=beat.get('build'),
+                         sources=(home/'sources.enabled').is_file()))
+    return rows
+
 def main(r,argv):
     p=argparse.ArgumentParser(prog='projects')
     sub=p.add_subparsers(dest='op')
-    sub.add_parser('list')
+    sub.add_parser('list').add_argument('--json',action='store_true')
     new=sub.add_parser('add')
     new.add_argument('name')
     new.add_argument('path')
@@ -126,14 +144,10 @@ def main(r,argv):
                 tx.pop_all()
             print('Archive retained',project.HOME)
             return
-        for name,cfg in {'default':r.CFG,**records}.items():
-            home=r.HOME if name=='default' else directory(r,name)
-            beat=r.read(home/'heartbeat.json',{})
-            health='running' if 0<=time.time()-beat.get('time',0)<15 else 'offline'
-            if any(home.glob('*.issue')):health='attention'
-            if (home/'paused').exists():health='paused'
-            if cfg.get('archived'):health='archived'
-            print(name,health,'private sync' if cfg.get('repo') else 'local',cfg['root'])
+        rows=overview(r,records)
+        if getattr(a,'json',False):return print(json.dumps(rows,ensure_ascii=False))
+        for row in rows:
+            print(row['name'],row['state'],'private sync' if row['sync'] else 'local',row['root'])
 
 class Workers:
     """One watcher per extra root. Reconcile on the existing monitor heartbeat."""
@@ -205,13 +219,22 @@ def dispatch(r,args):
         finally:
             if args[0] in ('gemini','antigravity'):print('{}')
         return
+    implicit=False
     if args[:1]==['--project']:
         if len(args)<2:raise ValueError('Expected project name')
         name=args[1]
         args=args[2:]
     elif args[:1] and args[0] in ('watch','start','stop'):name='default'
-    else:name=select(r,Path.cwd()) or 'default'
+    else:
+        implicit=True
+        name=select(r,Path.cwd())
+        if not name:name='default'
     target=bind(r,name)
+    if (implicit and args and args[0] not in ('clients','status','-h','--help')
+            and not target.accepts_directory(Path.cwd())):
+        raise ValueError('Outside the selected folders. Use --project default or --project NAME.')
+    if (target.HOME/'reset.json').exists():
+        with target.lock('capture.lock'):pass
     if target.CFG.get('archived') and args[:1] not in ([],['status'],['tree'],['collab'],['log'],['report'],['diff'],['analyze']):
         raise ValueError('Archived project')
     if args[:1]==['watch-worker']:

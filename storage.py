@@ -15,13 +15,13 @@ def usage(home):
             totals[label]=totals.get(label,0)+(info.st_blocks*512 if hasattr(info,'st_blocks') else info.st_size)
     return totals
 
-def guard(r,refresh=False):
+def guard(r,refresh=False,*,totals=None):
     limit=r.CFG.get('limit_mib',256)
     if r.REPO and 'limit_mib' not in r.CFG:return
     path=r.HOME/'usage.json'
     stamp=r.read(path,{})
     if refresh or not 0<=time.time()-stamp.get('time',0)<60:
-        stamp=dict(time=time.time(),used=sum(usage(r.HOME).values()))
+        stamp=dict(time=time.time(),used=sum((totals if totals is not None else usage(r.HOME)).values()))
         r.write(path,stamp)
     if stamp['used']>=limit*1048576:
         r.notice('storage',RuntimeError('Storage threshold reached. Run storage --compact or move reviewed exports.'))
@@ -63,5 +63,5 @@ def main(r,argv):
         totals=usage(r.HOME)
         for name,size in sorted(totals.items(),key=lambda x:-x[1])[:10]:print(name,round(size/1048576,2),'MiB')
         print('Total',round(sum(totals.values())/1048576,2),'MiB · threshold',('remote retention' if r.REPO and 'limit_mib' not in r.CFG else str(r.CFG.get('limit_mib',256))+' MiB'))
-        try:guard(r,True)
+        try:guard(r,True,totals=totals)
         except RuntimeError:print('Storage threshold reached. Capture paused until space is available.')

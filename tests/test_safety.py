@@ -48,7 +48,7 @@ class Share(unittest.TestCase):
         self.sent=[]
         self.adapter=patch.object(share,'cli',self.fake)
         self.adapter.start();self.addCleanup(self.adapter.stop)
-        self.folder=share.prepare(r.ROOT,r.HOME/'share',self.source,self.link['round'])
+        self.folder=share.prepare(r,r.HOME/'share',self.source,self.link['round'])
 
     def fake(self,cmd,*args):
         if cmd=='folders':return dict(include=[str(r.ROOT)],exclude=[] if self.allowed else [str(r.ROOT)])
@@ -93,5 +93,15 @@ class Share(unittest.TestCase):
         self.assertFalse(self.sent)
     def test_unsupported(self):
         for agent in ['kimi','deepseek','zcode']:
-            with self.assertRaises(ValueError):share.locate(r.ROOT,r.SESSIONS,dict(self.link,agent=agent))
+            with self.assertRaises(ValueError):share.locate(r,dict(self.link,agent=agent))
+        self.assertFalse(self.sent)
+    def test_legacy_link_outside_selected_directory(self):
+        original=self.fake
+        def redirect(op,*args):
+            data=original(op,*args)
+            if op=='list':data[0]['folder']=str(r.ROOT/'unselected')
+            if op=='check':data['folder']=str(r.ROOT/'unselected')
+            return data
+        with patch.object(share,'cli',redirect):
+            with self.assertRaises(ValueError):self.attempt(lambda prompt:'DRAFT '+prompt.split()[-2])
         self.assertFalse(self.sent)
