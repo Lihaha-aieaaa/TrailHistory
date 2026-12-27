@@ -77,7 +77,7 @@ def clients_panel(parent,row,run,cli,tr,refresh,catalog):
                        for label,surface in catalog.surfaces(key))
         ttk.Label(table,text=text,style='Meta.TLabel').grid(row=i,column=1,sticky='w',padx=(12,4))
     ttk.Label(box,text=tr('DeepSeek 桥接配置')).pack(anchor='w')
-    note(tr('勾选不会改动 DeepSeek 配置。若尚未注册，先备份当前配置，再将下方片段追加到 cordis.patch.yml 并重启该配置。请勿重复注册。'))
+    note(tr('复制更新源到 Harness「发现 → 添加索引源」。更新前等所有任务结束。手动接入可用下方 YAML，两种接法只选一种。'))
     # JSON double quoting is also valid YAML and handles Windows separators and spaces.
     path=json.dumps(str(cli.parent/'bridge.mjs'),ensure_ascii=False)
     yaml='- insert:\n    - id: trail-history\n      name: '+path+'\n'
@@ -88,10 +88,11 @@ def clients_panel(parent,row,run,cli,tr,refresh,catalog):
     field.insert('1.0',yaml.rstrip('\n'))
     field.configure(state='disabled')
     field.pack(fill='both',expand=True,pady=(2,6))
-    def copy():
+    def copy(value,button):
         win.clipboard_clear()
-        win.clipboard_append(yaml)
-        copy_button.configure(text=tr('已复制'))
+        win.clipboard_append(value)
+        button.configure(text=tr('已复制'))
+        win.after(1800,lambda:button.configure(text=tr('复制 YAML' if value==yaml else '复制更新源')))
     def save():
         args=changes()
         if not args:return
@@ -104,7 +105,9 @@ def clients_panel(parent,row,run,cli,tr,refresh,catalog):
         refresh()
     bar=ttk.Frame(box)
     bar.pack(fill='x',pady=(5,0))
-    copy_button=ttk.Button(bar,text=tr('复制 YAML'),width=0,command=copy)
+    index_button=ttk.Button(bar,text=tr('复制更新源'),width=0,command=lambda:copy(catalog.DEEPSEEK_INDEX,index_button))
+    index_button.pack(side='left',padx=(0,5))
+    copy_button=ttk.Button(bar,text=tr('复制 YAML'),width=0,command=lambda:copy(yaml,copy_button))
     copy_button.pack(side='left')
     submit=ttk.Button(bar,text=tr('保存更改'),style='Primary.TButton',state='disabled',width=0,command=save)
     submit.pack(side='right')

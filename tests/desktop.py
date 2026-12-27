@@ -67,6 +67,8 @@ def check_optional_clients(app,window):
         clipboard=[]
         panel.clipboard_clear=clipboard.clear
         panel.clipboard_append=clipboard.append
+        button(panel,tr('复制更新源')).invoke()
+        assert clipboard==['https://raw.githubusercontent.com/Lihaha-aieaaa/trailhistory-deepseek-bridge/main/index.json'] and not calls
         button(panel,tr('复制 YAML')).invoke()
         assert clipboard==[yaml+'\n'] and not calls
         stamps=' '.join(w.cget('text') for w in widgets(panel,ttk.Label))
@@ -527,11 +529,13 @@ def test(src,root):
             with patch.object(search,'open_review',return_value=sample) as opened,\
                     patch.object(simpledialog,'askstring',return_value=folder.name),\
                     patch.object(share,'prepare',side_effect=AssertionError('must reuse copy')):
-                press('打开已有复核副本…')
-                tick()
-                opened.assert_called_once_with(runtime,folder.name)
-                page=next(w for w in walk(window) if isinstance(w,tk.Toplevel) and '本地复核' in w.title())
-                page.destroy()
+                for label,recheck in [('打开已有复核副本…',False),('复核外部脱敏…',True)]:
+                    press(label)
+                    tick()
+                    opened.assert_called_once_with(runtime,folder.name,recheck=recheck)
+                    opened.reset_mock()
+                    page=next(w for w in walk(window) if isinstance(w,tk.Toplevel) and '本地复核' in w.title())
+                    page.destroy()
             expected=dict(summary,blocked=[2])
             page=open_review()
             assert not any(isinstance(w,ttk.Button) and '私有草稿' in w.cget('text') for w in walk(page))

@@ -97,12 +97,13 @@ def history(r):
         if (r.HOME/'reset.json').exists():raise ValueError('Busy')
         return r.extension('report').history(r)
 
-def open_review(r,name):
-    """A verified copy and its corresponding archive index. Never use the raw session."""
+def open_review(r,name,*,recheck=False):
+    """Read the existing copy. Only an explicit external recheck needs the source digest."""
     share=r.extension('share')
     link,folder=share.local_review(r,name)
     index=Index()
-    summary=share.inspect_copy(r,link,folder,index=index)
+    inspect=share.recheck_local if recheck else share.inspect_copy
+    summary=inspect(r,link,folder,index=index)
     events=history(r) if (r.HOME/'history.git').is_dir() else []
     scopes=share.coverage(r,events,[link])
     scope=scopes[0] if scopes else None

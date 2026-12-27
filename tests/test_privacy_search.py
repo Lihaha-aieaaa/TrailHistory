@@ -116,6 +116,78 @@ class ReviewIndex(unittest.TestCase):
         self.assertFalse(self.case.sent)
         self.case.attempt(lambda prompt:'DRAFT '+prompt.split()[-2])
         self.assertEqual(len(self.case.sent),1)
+    def test_external_mask_rebinds_only_reviewed_text(self):
+        old=r.read(self.receipt)
+        before=self.case.source.read_bytes()
+        text=self.clean.read_text().replace('src/','[COMPANY_1]/')
+        self.clean.write_text(text)
+        with self.assertRaises(ValueError):self.search()
+        with self.assertRaisesRegex(ValueError,'recheck'):self.case.attempt(lambda _:self.fail())
+        with patch.object(r,'scan',wraps=r.scan) as scan,patch.object(r,'inventory',side_effect=AssertionError),\
+                patch.object(self.share,'cli',side_effect=lambda cmd: self.case.fake(cmd) if cmd=='folders' else self.fail()):
+            summary=r.extension('privacy_search').open_review(r,self.folder.name,recheck=True)[2]
+            self.assertEqual(summary['pairs'],1)
+            self.assertEqual(summary['reviewed_sha256'],self.share.digest(self.clean))
+            self.assertEqual(self.clean.read_text(),text)
+            self.assertEqual(r.read(self.receipt)['hashes'][::2],old['hashes'][::2])
+            self.assertEqual(self.case.source.read_bytes(),before)
+            self.assertFalse(self.case.sent)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.share.main(r,[self.link['round'],'--recheck',self.folder.name])
+            self.assertIn(summary['reviewed_sha256'],out.getvalue())
+            self.assertNotIn(self.word,out.getvalue())
+            scan.assert_called_once()
+        with self.assertRaises(ValueError):self.share.receipt(r,self.folder,tuple(old['hashes'][1:]))
+        with self.assertRaises(ValueError):self.case.attempt(lambda prompt:'no')
+        self.assertFalse(self.case.sent)
+        def approve(prompt):
+            self.assertIn(summary['reviewed_sha256'][:16],prompt)
+            return 'DRAFT '+prompt.split()[-2]
+        self.case.attempt(approve)
+        self.assertEqual(len(self.case.sent),1)
+        self.clean.write_text(text.replace('exit=1','exit=0'))
+        with self.assertRaises(ValueError):self.share.recheck_local(r,self.link,self.folder)
+        self.assertTrue((self.folder/'draft.attempt').is_file())
+
+    def test_recheck_rejects_changed_inputs_and_scan_failure(self):
+        original=self.receipt.read_bytes()
+        self.clean.write_text(self.clean.read_text().replace('src/','[LAB_1]/'))
+        def recheck():self.share.recheck_local(r,self.link,self.folder)
+        for path in [self.case.source,self.folder/'trace.review.json']:
+            data=path.read_bytes()
+            path.write_bytes(data+b' ')
+            with self.assertRaises(ValueError):recheck()
+            path.write_bytes(data)
+        self.case.allowed=False
+        with self.assertRaises(ValueError):recheck()
+        self.case.allowed=True
+        with patch.object(r,'scan',side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):recheck()
+        with patch.object(r,'scan',side_effect=lambda d:self.clean.write_bytes(b'changed')):
+            with self.assertRaises(ValueError):recheck()
+        self.assertEqual(self.receipt.read_bytes(),original)
+        legacy=json.loads(original)
+        del legacy['structure']
+        r.write(self.receipt,legacy)
+        with self.assertRaisesRegex(ValueError,'旧副本'):recheck()
+        self.assertFalse(self.case.sent)
+
+    def test_external_redaction_pins_role_order_tool_shape_and_blocks_media(self):
+        data=self.clean.read_text()
+        receipt=self.receipt.read_bytes()
+        rows=data.splitlines(keepends=True)
+        for text in [data.replace('run1','run2'),data.replace('"shell"','"changed"'),
+                     data.replace('"tool"','"system"'),data.replace('path','file'),
+                     data.replace('exit=1',self.demo.mail),data.replace('exit=1','data:image/png'),
+                     data.replace('exit=1','x","images":[],"more":"y'),
+                     ''.join(rows[:2]+rows[3:]),''.join(rows[:2]+rows[3:4]+rows[2:3]+rows[4:]),
+                     data+rows[-1],data.replace('0123456789abcdef','changed')]:
+            self.assertNotEqual(text,data)
+            self.clean.write_text(text)
+            with self.assertRaises(ValueError):self.share.recheck_local(r,self.link,self.folder)
+            self.assertEqual(receipt,self.receipt.read_bytes())
+        self.assertFalse(self.case.sent)
+
     def test_no_path_or_revocation_bypass(self):
         for name in ['../'+self.folder.name,str(self.folder),'1234567890-../bogus','..','']:
             with self.assertRaises(ValueError):query('--review',name)

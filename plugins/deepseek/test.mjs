@@ -60,6 +60,8 @@ if (!process.argv[2]) {
   await apply({logger: () => {throw Error("logging unavailable")}});
   create(store, 'export function apply(ctx){ctx.on("default")}');
   await check("default");
+  writeFileSync(join(store, "bridge.mjs"), 'export function apply(ctx){ctx.on("reloaded-module")}');
+  await check("reloaded-module");
   for (const flag of ["uninstalled", "maintenance"]) {
     writeFileSync(join(store, flag), "1");
     await check();

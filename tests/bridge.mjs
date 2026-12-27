@@ -161,5 +161,40 @@ try {
     messages:[{role:"user",source:{kind:"user"},get content(){touched=true;return [];}}]},next);
   assert.equal(touched,false);
   assert.equal(rows().length,enabledCount);
-  console.log("Bridge routing, selected scopes, subagents, invocation IDs and step model isolation OK");
+  writeFileSync(settings,JSON.stringify({...primary,deepseek:true}));
+  function instance() {
+    const handlers={};
+    let close;
+    plugin.apply({on:(key,fn)=>{handlers[key]=fn;},workingDirectory:{get:s=>s.header.cwd},
+      effect:setup=>{close=setup();}});
+    return {handlers,close};
+  }
+  const firstInstance=instance(),old=firstInstance.handlers;
+  const prepare=(agent,turn)=>old["agent/pre-step"]({agent,turn,modelSelection:{model:"deepseek-flash"},
+    messages:[{role:"user",source:{kind:"user"},content:[{type:"text",text:"one turn"}]}]},next);
+  const parentLive={session},childLive={session:sub};
+  await prepare(parentLive,71);
+  await prepare(childLive,4);
+  await prepare(outside,4);
+  const current=rows().length;
+  const running={agent:parentLive,token:{},name:"bash",arguments:{command:"node --test"}};
+  await old["tools/pre-execute"](running,next);
+  const writing=old["tools/post-execute"](running,{value:{exitCode:1}},next);
+  await firstInstance.close();
+  const sent=rows().slice(current);
+  assert.equal(sent[0].tool_response.exit_code,1);
+  await writing;
+  const gaps=sent.filter(r=>r.hook_event_name==="BridgeGap");
+  assert.deepEqual(gaps.map(g=>g.turn_id).sort(),["4","71"]);
+  for(const g of gaps)assert.deepEqual(Object.keys(g).sort(),["cwd","hook_event_name","session_id","turn_id"]);
+  const fresh=instance();
+  const resumed={session,ctx:{agents:{turnBoundaryOf:()=>({lastTurn:71,openTurnStartSeq:8})}}};
+  await fresh.handlers["tools/post-execute"]({agent:resumed,name:"bash",arguments:{command:"node --test"}},{value:{exitCode:0}},next);
+  assert.equal(latest().turn_id,"71");
+  assert.ok(!("model" in latest()));
+  await fresh.handlers["agent/turn-stopping"]({agent:resumed,turn:71});
+  const closedCount=rows().length;
+  await fresh.close();
+  assert.equal(rows().length,closedCount);
+  console.log("Routing, subagents, invocation IDs, model isolation and reload continuity OK");
 } finally {rmSync(dir,{recursive:true,force:true});}

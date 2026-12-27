@@ -199,6 +199,8 @@ def open_panel(parent,r,change,refresh,*,review_only=False):
             ttk.Label(summary_box,text=tr(key).format(**summary),wraplength=555,justify='left').pack(anchor='w',pady=4)
         ttk.Label(summary_box,text='\n'.join(search.evidence(scope,tr)),wraplength=550,justify='left').pack(anchor='w',pady=3)
         note('提示词 {user} 条，模型回复 {assistant} 条，工具调用与返回配对 {pairs} 组，未配对 {unmatched} 项。')
+        if summary.get('reviewed_sha256'):
+            ttk.Label(summary_box,text='SHA-256  '+summary['reviewed_sha256'][:16]+'…').pack(anchor='w')
         if not summary['reply_after_request']:note('最后一条提示词后缺少文字回复。')
         elif not summary['reply_after_tools']:note('最后一次工具调用后缺少文字回复。')
         note('副本含 {aliases} 处本机遮盖。模型标出 {unsure_count} 个待核对项。')
@@ -341,10 +343,14 @@ def open_panel(parent,r,change,refresh,*,review_only=False):
                 return link,folder,summary,index,scope,archive
             job(tr('无图清洗中'),work,review)
         ttk.Button(chooser,text=tr('仅在本机清洗，不上传'),command=prep).pack(pady=6)
-    def reopen():
+    def reopen(recheck=False):
         if not available():return
-        name=ask(tr('打开已有复核副本…'),tr('输入本项目的复核代号。只读取已有副本和留档索引。'))
-        if name and name.strip():job(tr('本地复核'),lambda _:search.open_review(r,name.strip()),review)
+        if recheck:
+            name=ask(tr('复核外部脱敏…'),tr('输入复核代号。仅核对这一份原件、报告和改过的副本，不发送。'))
+        else:
+            name=ask(tr('打开已有复核副本…'),tr('输入本项目的复核代号。只读取已有副本和留档索引。'))
+        if name and name.strip():job(tr('本地复核'),lambda _:search.open_review(r,name.strip(),recheck=recheck),review)
     button(tr('打开已有复核副本…'),reopen)
+    if not review_only:button(tr('复核外部脱敏…'),lambda:reopen(True))
     button(tr('选择会话，清洗与复核…'),choose)
     ttk.Label(box,textvariable=status,wraplength=510).pack(anchor='w',pady=10)

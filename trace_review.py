@@ -35,6 +35,34 @@ def unique(pairs):
     if len(data)!=len(pairs):raise ValueError('Duplicate JSON field')
     return data
 
+REDACTED=re.compile(r'\[[A-Z][A-Z_]*_[0-9]+\]')
+
+def update_shape(digest,obj):
+    """Pin ordered records, roles, tool identities and argument keys, not editable strings."""
+    def argument(value):
+        if isinstance(value,str):return ''
+        if isinstance(value,list):return [argument(x) for x in value]
+        if isinstance(value,dict):return {k:argument(v) for k,v in value.items()}
+        return value
+    if 'message' in obj and isinstance(obj['message'],dict):
+        msg=dict(obj['message'])
+        obj=dict(obj,message=msg)
+        for key in ('content','reasoningContent'):
+            if isinstance(msg.get(key),str):msg[key]=''
+        if 'toolCalls' in msg:
+            calls=[]
+            for call in msg['toolCalls']:
+                fn=dict(call['function'])
+                if 'arguments' in fn:
+                    args=fn['arguments']
+                    if isinstance(args,str) and args.lstrip().startswith(('{','[')):
+                        args=json.dumps(argument(json.loads(args,object_pairs_hook=unique)),sort_keys=True)
+                    else:args=argument(args)
+                    fn['arguments']=args
+                calls.append(dict(call,function=fn))
+            msg['toolCalls']=calls
+    digest.update(json.dumps(obj,sort_keys=True,separators=(',',':'),allow_nan=False).encode()+b'\n')
+
 class Review:
     def __init__(self,r,mask=False,terms=(),index=None):
         self.r=r
@@ -128,8 +156,8 @@ class Review:
             self.counts[role]+=1
             if role=='assistant':
                 self.last_reply=n
-                if self.last_request and TOKENS.sub('',content).strip():self.responded=True
-            elif TOKENS.sub('',content).strip():self.last_request=n
+                if self.last_request and REDACTED.sub('',content).strip():self.responded=True
+            elif REDACTED.sub('',content).strip():self.last_request=n
         if role=='tool':
             cid=msg.get('toolCallId')
             self.last_output=n

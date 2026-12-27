@@ -69,7 +69,7 @@ jobs:
           CLI_BIN: ${{ github.workspace }}/client-fixture/node_modules/.bin
         run: python -IB tests/clients.py
   portable-mac:
-    # Cover a second supported arm64 image. The native app still runs on macOS 26.
+    # Use the available arm64 pool for the app and full suite. Intel 26 covers foreign archives.
     runs-on: macos-15
     timeout-minutes: 20
     steps: *portable-checks
@@ -127,7 +127,7 @@ jobs:
         include:
           - {target: ubuntu-latest, platform: linux}
           - {target: windows-latest, platform: windows}
-          - {target: macos-26, platform: mac}
+          - {target: macos-15, platform: mac}
     runs-on: ${{ matrix.target }}
     timeout-minutes: 15
     steps:

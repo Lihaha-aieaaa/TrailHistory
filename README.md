@@ -1,4 +1,4 @@
-# TrailHistory v1.0.0-rc.5 · 候选版 · build 6（开发分支）
+# TrailHistory v1.0.0-rc.5 · 候选版 · build 7（开发分支）
 
 **TrailHistory 按项目记录源码变化，把相关的 AI 编程会话编号、工具调用和测试结果放在同一条离线时间线上。** 默认只在本机留档。
 
@@ -10,7 +10,7 @@
 
 ## 试用 1.0 候选版
 
-当前源码为 `1.0.0-rc.5` build 6，尚未发布。前五批 RC.5 可以从新桌面包原地升级。拿到桌面包后，完整解压再打开[对应启动器](#下载和安装)。旧版自动更新器会跳过 rc 标签，已有安装请打开**新包**（Mac 点「管理项目…」），点击「从当前安装包升级」。程序包不包含用户设置、项目、会话或留档。无需登录即可记录、分析和重放源码。
+当前源码为 `1.0.0-rc.5` build 7，尚未发布。前六批 RC.5 可以从新桌面包原地升级。拿到桌面包后，完整解压再打开[对应启动器](#下载和安装)。旧版自动更新器会跳过 rc 标签，已有安装请打开**新包**（Mac 点「管理项目…」），点击「从当前安装包升级」。程序包不包含用户设置、项目、会话或留档。无需登录即可记录、分析和重放源码。
 
 - **回到某一步**　在管理界面导出独立报告，选「仅校验」检查全链，或选「按步骤还原…」。0 表示起点，步骤号来自时间线。结果写到新建目录，不覆盖现有文件。管理界面只运行本包内的校验器。
 - **核对证据**　打开时间线看命令摘要、退出码、源码变化和调用关系。工具中断即使附带退出码 0 也会显示为工具异常。外部适配器报告的数值保留为上报值，结果未确认。
@@ -212,7 +212,7 @@ nix-build ./default.nix -o ./initial-runtime
 
 #### 手上已有复核代号
 
-在「文件名与额外遮盖」点「复制复核代号」，只复制短名。关掉窗口后，可在同一项目点「打开已有复核副本…」，粘贴代号即可继续核对，已有遮盖保留。选中代号可以查看首次出现的行。新一轮已经开始、文件有变化、目录权限被撤回或本地历史经过清理时，旧副本不能继续用于发送。
+在「文件名与额外遮盖」点「复制复核代号」，只复制短名。关掉窗口后，可在同一项目点「打开已有复核副本…」，粘贴代号即可继续核对，已有遮盖保留。选中代号可以查看首次出现的行。若在外部补充脱敏，请到「项目钩子与分享 → 复核外部脱敏…」粘贴同一代号。新一轮已经开始、原件或报告有变化、目录权限被撤回或本地历史经过清理时，旧副本不能继续用于发送。
 
 在同一项目用 `trail-history privacy --review 0123456789-abcdefgh`，将示例换成复核窗口中的目录短名。默认显示一页摘要。先看同一会话涉及哪些轮次、最后验证之后还有哪些改动。然后看待核对的副本行号和同名留档步骤。即便文件名完全相同，不同目录也可能存有同名文件。用步骤号回到时间线看提示词和改动说明。本人也可用摘要末尾按轮次列出的命令分行查看正文，默认每轮选最后一个变更步骤，没有改动时选首条输入。如果用自定义入口启动，沿用该入口并从 `--project` 开始复制后面的参数。例如用 `./trail-history` 启动的默认项目可运行 `./trail-history --project default timeline context --step 3`。加 `--json` 可交给本机工具处理。
 
@@ -299,7 +299,8 @@ tool="$HOME/.local/bin/trail-history"
 
 | 版本 | 主要变化 |
 | --- | --- |
-| **v1.0.0-rc.5 · build 6（本地）** | 版本分工卡、可检索的跨客户端协作树、单文件保护与本人验证恢复，以及本机轨迹复核。 |
+| **v1.0.0-rc.5 · build 7（开发分支）** | DeepSeek 插件更新源、重载时等待写入、协作树缺口提示和固定版本回退。CommonTraces 支持复核外部脱敏副本。 |
+| **v1.0.0-rc.5 · build 6** | 版本分工卡、可检索的跨客户端协作树、单文件保护与本人验证恢复，以及本机轨迹复核。 |
 | **v1.0.0-rc.5 · build 5** | 应用内区分会话角色、客户端报告的模型和逐文件匹配。支持按需查看已留档的提示词、复制协作提示词和单步本机说明。 |
 | v1.0.0-rc.5 · build 4 | 本人验证后分段清理本地记录，移除旧的命令行删除和同步自动截短。增加 Nix 安装入口及 NixOS 虚拟机测试。 |
 | v1.0.0-rc.5 · build 3 | 安装、项目设置、接入验证和时间线共用客户端定义。旧版授权不会自动覆盖新客户端。 |
@@ -418,11 +419,15 @@ open ~/.local/share/trail-history/latest.html
 - --github OWNER/REPO 需要已登录的 gh 和新建的空私有仓库。明确启用后自动上传选中的源码历史、合规提示词和步骤摘要。每次同步前检查仓库身份、权限和私有状态。同步后不再自动截短本地历史。纯本地模式使用软阈值。
 - --scanner /absolute/path/to/gitleaks 可以指定扫描器位置。
 
-`--deepseek` 允许本项目接收 DeepSeek Harness 桥接事件。先在 TrailHistory 中登记并启用项目，再到 Harness 插件页粘贴 [独立仓库](https://github.com/Lihaha-aieaaa/trailhistory-deepseek-bridge) 地址，启用后重新加载该配置。在项目里运行一次测试，到时间线核对结果。已手工接入的用户可继续使用原配置，请勿重复注册。
+`--deepseek` 允许本项目接收 DeepSeek Harness 桥接事件。先在 TrailHistory 中登记并启用项目，在项目客户端设置点「复制更新源」。到 Harness 插件页启用实验性「自定义插件索引」，在「发现 → 添加索引源」粘贴地址，选定固定版本并确认。支持 Git 索引的客户端也可直接填下面的 [独立仓库](https://github.com/Lihaha-aieaaa/trailhistory-deepseek-bridge) 地址。在项目里运行一次测试，到时间线核对结果。已手工接入的用户可继续使用原配置，请勿重复注册。
 
 ```text
 https://github.com/Lihaha-aieaaa/trailhistory-deepseek-bridge
 ```
+
+[更新源 JSON](https://raw.githubusercontent.com/Lihaha-aieaaa/trailhistory-deepseek-bridge/main/index.json) 同时保留旧版本。在「发现」刷新并确认更新前，先让所有会话、子代理和测试结束。普通链接直接安装没有固定提交，若无更新按钮，按[迁移说明](https://github.com/Lihaha-aieaaa/trailhistory-deepseek-bridge#readme)切换一次。不要同时安装两份。
+
+插件更新不清理已有记录或设置。正常重载会等待已收到的写入，若仍有活动轮次，协作树会提示可能存在缺口，可搜索 `bridge-gap`。接收中断期间文件监听仍独立工作。热重载、断电和强退可能丢失尚未送达的事件，强退也可能来不及标记。不要把未观察到的工具步骤或验证结果写入分享说明。升级后请核对时间线，必要时重跑验证。
 
 [安装包源码、说明和测试](plugins/deepseek/) 与 [事件处理模块](bridge.mjs) 都在本仓库。插件直接加载随本机 TrailHistory 升级的处理模块，未安装或维护期间不接收事件。
 
@@ -551,7 +556,15 @@ Claude Code、Codex、DeepSeek、Kimi 和 ZCode 共用 adapters.py 的事件入�
 
 同一清洗目录在发起发送时写入空的 `draft.attempt` 标记，阻止双击、网络超时或另一个窗口重复发送。若状态不明先在网站核实，确需重试时重新清洗和人工复核。标记不追踪其他目录和其他设备。
 
-选定后运行 `~/.local/bin/trail-history share 0123456789 --prep`。在本机检查是否允许，要求已装脱敏模型和 Gitleaks，使用 --no-images。输出只存本机 share 子目录。逐行查看整个 trace.cleaned.jsonl、trace.review.json 和 unsure，复核文件名、中文身份信息和内部数据。任何疑问都留在本机。内容变化后需重新清洗复核。
+选定后运行 `~/.local/bin/trail-history share 0123456789 --prep`。在本机检查是否允许，要求已装脱敏模型和 Gitleaks，使用 --no-images。输出只存本机 share 子目录。逐行查看整个 trace.cleaned.jsonl、trace.review.json 和 unsure，复核文件名、中文身份信息和内部数据。任何疑问都留在本机。
+
+如需额外遮盖，优先使用应用里的「仅替换清洗副本…」。也可以用文本编辑器或 `commontraces redact` 只编辑 `trace.cleaned.jsonl`，然后在「项目钩子与分享」选择「复核外部脱敏…」，或运行下面的命令。不要把真实敏感词留在终端命令历史中。
+
+```sh
+~/.local/bin/trail-history share 0123456789 --recheck 0123456789-xxxxxxxx
+```
+
+复核只处理指定副本及对应原件和报告，不上传、不覆盖手工修改。原件、报告、消息结构、角色和工具调用编号必须匹配。改过的副本会重新检查敏感内容、图片和 Gitleaks，旧窗口的确认随之失效。复核不能判断文字改动是否忠实，也不会更新模型在初次清洗时列出的疑点。请重新逐行审阅最终文本，核对确认框里的 SHA-256 前缀。旧版副本没有结构校验时，仍可使用未改过的副本或应用内遮盖。外部编辑请先在新版重新清洗。
 
 仅在审核完成且确定要发私有草稿时，使用下面命令，替换编号、清洗子目录名、标题、备注和结果。标题写任务，备注写要求、交付和验证边界。结果按这次会话的目标填写 worked、partly、failed 或 unsure。
 
@@ -575,6 +588,6 @@ Claude Code、Codex、DeepSeek、Kimi 和 ZCode 共用 adapters.py 的事件入�
 
 ## 开发和许可
 
-在完整源码目录用 `python3 -IB test_suite.py` 运行 macOS 单元和回归测试。使用 `node tests/bridge.mjs python3` 核对模拟桥接，`python3 -IB tests/portable.py` 核对跨平台留档和恢复。测试使用临时账号和合成项目，需要 Git、Gitleaks 和 Python。桌面包附带 `selftest.py`。CI 定义包括三端安装、升级、402 个文件的双向交叉重放及本机模拟模型。CI 配置本身不代表某个版本已经实测通过。`tests/upgrades.py` 从 Git 历史提取 beta.3 至 RC.5 的 16 份旧程序，用独立临时目录和模拟更新源验证。两组测试默认最多并行 3 份，均可加 `--jobs 1` 串行排查。Windows 与 Linux 之间的重放独立进行，不必等 macOS 排队。macOS 15 运行核心检查，macOS 26 验收原生桌面包。同一开发分支连续推送时，CI 只保留最新提交的运行。
+在完整源码目录用 `python3 -IB test_suite.py` 运行 macOS 单元和回归测试。使用 `node tests/bridge.mjs python3` 核对模拟桥接，`python3 -IB tests/portable.py` 核对跨平台留档和恢复。测试使用临时账号和合成项目，需要 Git、Gitleaks 和 Python。桌面包附带 `selftest.py`。CI 定义包括三端安装、升级、402 个文件的双向交叉重放及本机模拟模型。CI 配置本身不代表某个版本已经实测通过。`tests/upgrades.py` 从 Git 历史提取 beta.3 至 RC.5 的 17 份旧程序，用独立临时目录和模拟更新源验证。两组测试默认最多并行 3 份，均可加 `--jobs 1` 串行排查。Windows 与 Linux 之间的重放独立进行，不必等 macOS 排队。macOS 15 运行核心检查和原生桌面包验收，macOS 26 Intel 验证跨平台重放。同一开发分支连续推送时，CI 只保留最新提交的运行。
 
 本项目按 [MIT + No Capture License 1.1](LICENSE) 公开源码，标识为 `LicenseRef-MITNC-1.1`。该许可依据行为规定排除范围，不符合 OSI 开源定义。使用、修改及分发前请阅读完整条款和[上游说明](https://github.com/the-shop/mitnc/tree/v1.1)。独立重放包内的 LICENSE-TrailHistory 随 replay.py 提供，项目自身的源码和数据仍需单独确认分享权限。

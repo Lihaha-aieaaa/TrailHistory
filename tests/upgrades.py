@@ -176,7 +176,8 @@ def main(src,jobs):
     cases=[*PREVIOUS.items(),('1.0.0-rc.5','ea0010922b2631fffd4e95e770e166eb191d82d1'),
                            ('1.0.0-rc.5','b4487954c7dd6eba351084215cbe03a07f35c8a5'),
                            ('1.0.0-rc.5','aabc712ed401f201216a496ac4fb92a477a81b7f'),
-                           ('1.0.0-rc.5','93ea9de541f3907adefd99d47a9a57f6e5547144')]
+                           ('1.0.0-rc.5','93ea9de541f3907adefd99d47a9a57f6e5547144'),
+                           ('1.0.0-rc.5','3f7efb635fb81b9f7a585d1bf340c1e49b6e5bf2')]
     def check(entry):
         version,commit=entry
         with tempfile.TemporaryDirectory() as tmp:

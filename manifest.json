@@ -1,6 +1,6 @@
 {
   "version": "1.0.0-rc.5",
-  "build": 6,
+  "build": 7,
   "runtime": [
     "recorder.py",
     "adapters.py",

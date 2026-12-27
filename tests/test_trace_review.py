@@ -147,6 +147,7 @@ class Review(unittest.TestCase):
         self.assertEqual(result['gap_lines'],[6])
     def test_response_order_and_mask_only_message(self):
         for rows in ([self.rows[0],self.rows[-1],self.rows[1]],
+                     [self.rows[0],self.rows[1],self.message('assistant','[COMPANY_1]')],
                      [self.rows[0],self.rows[1],self.message('assistant',self.mail)]):
             with self.assertRaisesRegex(ValueError,'用户请求之后'):self.prep(rows)
         self.assertFalse(self.case.sent)

@@ -312,6 +312,7 @@ def round_link(kind,task,data,start):
         if not existing and data.get('hook_event_name') in ('Stop','Interrupt'):link['end_only']=True
         prior=existing.get('reported_model')
         if model or prior:link['reported_model']='multiple' if model and prior and model!=prior else model or prior
+        if existing.get('bridge_gap'):link['bridge_gap']=True
         if launcher:link['local_launcher']=launcher
         edge=link['edge']
         link.update(extension('originals').reference(context(),kind,data))
@@ -492,6 +493,21 @@ def _notice(where,msg=None):
     safe=str(msg)[:170] if isinstance(msg,RuntimeError) else type(msg).__name__
     write(path,dict(time=int(time.time()),problem=safe))
 
+def mark_bridge_gap(sid,turn):
+    # A loader may stop in the middle of a turn. Mark only a confirmed local
+    # link, never advance a cursor, resurrect a removed turn or touch the tree.
+    if not isinstance(sid,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',sid):return
+    if not isinstance(turn,str) or not re.fullmatch(r'[0-9]{1,16}',turn):return
+    with lock('capture.lock'):
+        task=turn_key('deepseek',sid,turn)
+        path=HOME/'links'/(task+'.json')
+        if not path.is_file() or path.resolve()!=path:return
+        link=read(path)
+        if (link.get('agent')!='deepseek' or link.get('session')!=sid or link.get('round')!=task
+                or link.get('closed') or link.get('bridge_gap')):return
+        write(path,dict(link,bridge_gap=True))
+        write(HOME/'graph.json',dict(revision=time.time_ns()))
+
 def record(kind,data,metadata_only=False):
     if (HOME/'paused').exists() or kind not in extension('adapters').CLIENTS:return
     if 'identity' in CFG and [ROOT.stat().st_dev,ROOT.stat().st_ino]!=CFG['identity']:return
@@ -502,6 +518,9 @@ def record(kind,data,metadata_only=False):
             and (HOME/'file-guard').is_dir() and scope.directory(context(),data.get('cwd'))):
         extension('file_guard').check_tool(context(),kind,data)
     if not scope.accepts(context(),data):return
+    if data.get('hook_event_name')=='BridgeGap':
+        if kind=='deepseek':mark_bridge_gap(data.get('session_id'),data.get('turn_id'))
+        return
     try:
         if (data.get('hook_event_name') in (None,'PostToolUse') and
                 str(data.get('tool_name','')).lower() in ('read','read_file','glob','grep','list_dir','list_files','view_image')):

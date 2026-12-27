@@ -301,6 +301,12 @@ def build(r,t,*,key=None,latest=False,query=None):
         if relation=='different':tags.append('跨模型 不同模型 cross-model')
         if relation=='same':tags.append('同模型 same-model')
         if link.get('interrupted') is True:tags.append('中断 中斷 interrupted')
+        if source=='deepseek' and link.get('bridge_gap') is True:
+            summary.insert(0,t('桥接可能有缺口','Possible bridge gap','橋接可能有缺口'))
+            detail.append(t('本轮中途桥接停止或重载，可能缺少工具结果。已收到的记录仍保留。',
+                            'Bridge stopped or reloaded during this turn. Some results may be missing. Recorded steps are retained.',
+                            '本輪中途橋接停止或重載，可能缺少工具結果。已收到的記錄仍保留。'))
+            tags.append('桥接 缺口 重载 橋接 重載 bridge-gap reload')
         group=groups_here[0] if len(groups_here)==1 else ''
         rows.append(dict(id=k,short=k[-10:],parent=parent,title=title,group=group,state=edge,status=status,
             check_tone=next((s for s in ('bad','warn','ok') if results[s]),''),

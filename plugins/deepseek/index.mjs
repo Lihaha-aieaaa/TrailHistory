@@ -34,7 +34,7 @@ function localEntry() {
   for (const flag of ["uninstalled", "maintenance"]) {
     if (lstatSync(join(store, flag), {throwIfNoEntry: false})) return;
   }
-  for (const file of ["manifest.json", "settings.json", "recorder.py", "bridge.mjs"]) {
+  for (const file of ["manifest.json", "settings.json", "recorder.py"]) {
     direct(join(store, file));
   }
   const registry = join(store, "projects.json");
@@ -42,7 +42,13 @@ function localEntry() {
   const manifest = JSON.parse(readFileSync(join(store, "manifest.json"), "utf8"));
   if (!Array.isArray(manifest.runtime) || !manifest.runtime.includes("bridge.mjs") ||
       !manifest.runtime.includes("recorder.py")) return;
-  return pathToFileURL(join(store, "bridge.mjs")).href;
+  // The host may reuse its ESM cache across a hot update. Resolve the new
+  // local bridge once on mount. No directory polling or reload in a live turn.
+  const target = join(store, "bridge.mjs");
+  const url = pathToFileURL(target);
+  const stat = direct(target);
+  url.searchParams.set("rev", [stat.ino, stat.mtimeMs, stat.size].join("-"));
+  return url.href;
 }
 
 export async function apply(ctx) {

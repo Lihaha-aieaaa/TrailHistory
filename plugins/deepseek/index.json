@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "title": {"en": "TrailHistory", "zh": "TrailHistory 本地留档"},
+  "plugins": [{
+    "name": "trailhistory-deepseek-bridge",
+    "title": {"en": "TrailHistory for DeepSeek Harness", "zh": "TrailHistory 本地留档"},
+    "description": {
+      "en": "Connect approved projects to the local recorder. Finish all turns before updating.",
+      "zh": "需要本机安装 TrailHistory。更新前请等主会话、子代理及测试结束。"
+    },
+    "author": "Lihaha-aieaaa",
+    "homepage": "https://github.com/Lihaha-aieaaa/trailhistory-deepseek-bridge#readme",
+    "repository": {"url": "https://github.com/Lihaha-aieaaa/trailhistory-deepseek-bridge"},
+    "versions": [
+      {
+        "version": "1.0.0-rc.5.7",
+        "publishTimestamp": 1798379338,
+        "source": {
+          "type": "git",
+          "url": "https://github.com/Lihaha-aieaaa/trailhistory-deepseek-bridge",
+          "commit": "223bec86c48897afbfee4aebb15dee7e8e5e2eda"
+        }
+      },
+      {
+        "version": "1.0.0-rc.5.6",
+        "publishTimestamp": 1798377979,
+        "source": {
+          "type": "git",
+          "url": "https://github.com/Lihaha-aieaaa/trailhistory-deepseek-bridge",
+          "commit": "4772b8967b2ac332cb212d79609b8c67cadf4408"
+        }
+      }
+    ]
+  }]
+}

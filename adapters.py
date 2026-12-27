@@ -3,6 +3,8 @@ import hashlib,json,re
 from pathlib import Path
 from typing import NamedTuple
 
+DEEPSEEK_INDEX="https://raw.githubusercontent.com/Lihaha-aieaaa/trailhistory-deepseek-bridge/main/index.json"
+
 class Adapter(NamedTuple):
     mode:str
     delivery:str

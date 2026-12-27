@@ -154,7 +154,9 @@ def register(r,*,restoring=False):
     if cfg['manual'] and not cfg.get('autostart'):print('Start in background:',binary,'start','\nRun in foreground:',binary,'watch')
     if cfg.get('claude'):print('Review .claude/settings.local.json and restart Claude Code.')
     if cfg['codex']:print('Inspect and trust the three project hooks in Codex.')
-    if r.extension('adapters').enabled('deepseek',cfg):print('Register this DeepSeek Harness plugin:',base/'bridge.mjs')
+    if catalog.enabled('deepseek',cfg):
+        print('DeepSeek Harness → Discover → Add index:',catalog.DEEPSEEK_INDEX)
+        print('Manual alternative (register only once):',base/'bridge.mjs')
 def install(a):
     root=Path(a.project).expanduser().resolve(strict=True)
     require(root.is_dir() and root!=home and root.parent!=root and not base.is_relative_to(root) and not root.is_relative_to(base),'Choose a project folder')

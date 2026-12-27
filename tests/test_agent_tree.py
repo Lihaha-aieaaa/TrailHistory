@@ -25,6 +25,40 @@ class CollaborationTree(unittest.TestCase):
         result=io.StringIO()
         with contextlib.redirect_stdout(result):r.command(['timeline','agents',*args])
         return json.loads(result.getvalue())
+    def test_bridge_reload_keeps_live_round_and_reports_possible_gap(self):
+        sid='reload-sample'
+        turn=self.send('deepseek',sid,turn=5,model='deepseek-flash')
+        child=self.send('deepseek','helper05',turn=2,session_origin='subagent',parent_session=sid)
+        cursor=r.head()
+        original=self.tree()
+        def gap(session=sid,number=5):
+            self.send('deepseek',session,'BridgeGap',str(number),prompt='discard',model='deepseek-chat')
+        with patch.object(r,'inventory',side_effect=AssertionError),patch.object(r,'snapshot',side_effect=AssertionError):
+            gap(number=6)
+            self.assertFalse(r.relationship(r.turn_key('deepseek',sid,6)))
+            gap()
+            gap('helper05',2)
+            with patch.object(r,'write',side_effect=AssertionError):gap()
+        self.assertEqual(cursor,r.head())
+        self.assertEqual(r.relationship(turn)['reported_model'],'deepseek-flash')
+        self.assertEqual(r.relationship(child)['parent_round'],turn)
+        self.assertNotEqual(original['revision'],self.tree()['revision'])
+        self.assertFalse(r.relationship(turn).get('closed'))
+        self.assertTrue(r.relationship(turn)['bridge_gap'])
+        self.send('deepseek',sid,'PostToolUse',5,tool_name='bash',tool_input={'command':'node --test'},tool_response={'exit_code':1})
+        self.send('deepseek',sid,'Stop',5)
+        self.send('deepseek','helper05','Stop',2)
+        self.send('deepseek',sid,turn=6)
+        self.send('deepseek',sid,'Stop',6)
+        gap(number=6)
+        self.assertFalse(r.relationship(r.turn_key('deepseek',sid,6)).get('bridge_gap'))
+        seen=[row for row in self.tree()['rows'] if 'bridge-gap' in row['tags']]
+        self.assertEqual({turn,child},{row['id'] for row in seen})
+        self.assertTrue(all('缺口' in row['summary'] and row['status']=='ended' for row in seen))
+        self.assertIn('exit=1',str(seen))
+        self.assertNotIn('discard',r.git('log','--format=%B'))
+        self.assertTrue(all('缺口' in row['tags'] for row in seen))
+
     def test_new_agent_read_only_finish_duplicates_timeout(self):
         self.send(model='gpt-5.4')
         self.spawn()

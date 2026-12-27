@@ -57,10 +57,34 @@ function externalEdit(cwd,kind,exec,session){
 }
 export function apply(ctx){
   const turns=new WeakMap(),steps=new WeakMap(),inFlight=new WeakMap(),tickets=new Map();
+  // Scope these to one registration. Never keep prompts or tool outputs for replay.
+  const open=new Map(),writes=new Set();
   function current(agent,turn=turns.get(agent?.session)){
     const step=steps.get(agent);
-    return step && step.session===agent.session && step.turn===turn ? step : {turn};
+    if(step && step.session===agent.session && step.turn===turn)return step;
+    if(turn===undefined && agent?.session){
+      // A reload between dispatch and completion loses the in-memory step.
+      // Only an open, client-reported turn can restore that link. No model guess.
+      try {
+        const pos=agent.ctx?.agents?.turnBoundaryOf(agent.session);
+        if(pos?.openTurnStartSeq!=null && Number.isSafeInteger(pos.lastTurn) && pos.lastTurn>0)
+          turn=pos.lastTurn;
+      } catch {} // Older hosts have no projection.
+    }
+    return {turn};
   }
+  ctx.effect?.(()=>async()=>{
+    // Cordis awaits disposal. Drain received events, not live tools that may
+    // themselves be performing the update. Mark only turns still open here.
+    await Promise.allSettled(writes);
+    for(const item of open.values()){
+      try {if(monitored(item.cwd))await deliver({...item,hook_event_name:"BridgeGap"});}catch {}
+    }
+    open.clear();
+  });
+  ctx.on("agent/status",({agent,status})=>{
+    if(status==="idle" && agent?.session)open.delete(String(agent.session.id));
+  });
   // An optional shell service keeps older Harness versions usable. No global env changes.
   ctx.inject?.(["shellEnv"],runtime=>runtime.shellEnv.register({
     name,variables:{DSH_TRAIL_CALL:{description:"Opaque project history invocation identifier"}},
@@ -96,14 +120,21 @@ export function apply(ctx){
           path:arg.path,file_path:arg.file_path,workdir:arg.workdir},
         tool_response:{exit_code:conflict?null:(exitCode??exit_code??null),tool_error:!!result.isError,
           output:(result.content??[]).filter(c=>c.type==="text").map(c=>c.text).join("\n").slice(-6000)}};
+      if(kind==="Stop"){
+        if(open.get(msg.session_id)?.turn_id===msg.turn_id)open.delete(msg.session_id);
+      }else if(Number.isSafeInteger(step.turn) && step.turn>=0 && turns.get(session)===step.turn){
+        open.set(msg.session_id,{cwd,session_id:msg.session_id,turn_id:msg.turn_id});
+      }
       await deliver(msg);
     } catch {} // Recording must not change the tool outcome.
   }
   async function deliver(msg){
-      await new Promise(done=>{
-        const child=execFile(settings.python,["-IB",fileURLToPath(new URL("./recorder.py",import.meta.url)),"deepseek"],{timeout:10000},done);
-        child.stdin.on("error",()=>{});child.stdin.end(JSON.stringify(msg));
-      });
+    const write=new Promise(done=>{
+      const child=execFile(settings.python,["-IB",fileURLToPath(new URL("./recorder.py",import.meta.url)),"deepseek"],{timeout:10000},done);
+      child.stdin.on("error",()=>{});child.stdin.end(JSON.stringify(msg));
+    });
+    writes.add(write);
+    try {await write;} finally {writes.delete(write);}
   }
   ctx.on("agent/pre-step",async ({agent,turn,messages=[],modelSelection},next)=>{
     if(agent?.session){
