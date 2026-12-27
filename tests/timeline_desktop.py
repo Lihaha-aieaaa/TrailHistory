@@ -120,6 +120,15 @@ def test(src):
             if not view.busy and until():return
             if time.monotonic()>deadline:raise TimeoutError(calls[-1])
             time.sleep(.01)
+    def check_toolbar(view):
+        buttons=[*view.modes.values(),view.protect_button,view.traces_button,
+                 view.guide_button,view.refresh,view.report]
+        for b in buttons:
+            x=b.winfo_rootx()-view.winfo_rootx()
+            assert b.winfo_ismapped() and b.winfo_width()>=b.winfo_reqwidth(),(
+                view.lang,b.cget('text'),b.winfo_width(),b.winfo_reqwidth(),view.geometry())
+            assert 0<=x and x+b.winfo_width()<=view.winfo_width()
+        assert view.project.winfo_width()>40 and view.graph.winfo_height()>100
     try:
         for language in ('zh','en','zh-Hant'):
             calls.clear()
@@ -139,6 +148,17 @@ def test(src):
             view.geometry('770x530')
             wait(view)
             assert calls==[('archive',)],calls
+            check_toolbar(view)
+            # Make the action row overflow even on systems with narrow default fonts.
+            actions=[view.protect_button,view.traces_button,view.guide_button,view.refresh,view.report]
+            for b in actions:b.configure(padding=(32,7))
+            for width in (1190,770):
+                view.geometry(f'{width}x530')
+                root.update()
+                check_toolbar(view)
+            for b in actions:b.configure(padding='')
+            root.update()
+            check_toolbar(view)
             protection=view.protect_button
             assert protection.winfo_ismapped() and protection.cget('text')==view.tr('重点文件保护…')
             assert protection.winfo_width()>=protection.winfo_reqwidth()

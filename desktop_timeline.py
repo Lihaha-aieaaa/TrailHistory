@@ -164,22 +164,23 @@ class TimelineView:
         from tkinter import ttk
         bar=ttk.Frame(self,style='Paper.TFrame',padding=(14,12))
         bar.pack(fill='x')
+        # Pack project actions first so they can use the entire next row.
         actions=ttk.Frame(bar,style='Paper.TFrame')
         actions.pack(side='right')
-        self.report=ttk.Button(actions,text=self.tr('离线报告')+' ↗',width=0,command=report)
-        self.report.pack(side='right')
-        self.refresh=ttk.Button(actions,text='↻ '+self.tr('刷新'),width=0,command=self.reload)
-        self.refresh.pack(side='right',padx=(6,8))
-        self.guide_button=ttk.Button(actions,text=self.tr('复制协作提示词'),width=0,command=self.copy_guide)
-        self.guide_button.pack(side='right')
-        if self.traces:
-            self.traces_button=ttk.Button(actions,text=self.tr('上传轨迹…'),width=0,command=self.traces)
-            self.traces_button.pack(side='right',padx=(0,6))
-        # Protection applies to the project, not the selected version. The
-        # toolbar already moves its actions to a second row on compact screens.
         if self.protect:
             self.protect_button=ttk.Button(actions,text=self.tr('重点文件保护…'),width=0,command=self.protect)
-            self.protect_button.pack(side='right',padx=(0,6))
+            self.protect_button.pack(side='left',padx=(0,6))
+        if self.traces:
+            self.traces_button=ttk.Button(actions,text=self.tr('上传轨迹…'),width=0,command=self.traces)
+            self.traces_button.pack(side='left',padx=(0,6))
+        self.guide_button=ttk.Button(actions,text=self.tr('复制协作提示词'),width=0,command=self.copy_guide)
+        self.guide_button.pack(side='left')
+        tools=ttk.Frame(bar,style='Paper.TFrame')
+        tools.pack(side='right',padx=(0,8))
+        self.refresh=ttk.Button(tools,text='↻ '+self.tr('刷新'),width=0,command=self.reload)
+        self.refresh.pack(side='left',padx=(0,6))
+        self.report=ttk.Button(tools,text=self.tr('离线报告')+' ↗',width=0,command=report)
+        self.report.pack(side='left')
         self.archive_button=ttk.Button(bar,text=self.tr('留档版本'),width=0,command=lambda:self.fetch('archive'))
         self.git_button=ttk.Button(bar,text=self.tr('Git 分支'),width=0,command=lambda:self.fetch('git'))
         self.agents_button=ttk.Button(bar,text=self.tr('协作树'),width=0,command=lambda:self.fetch('agents'))
@@ -192,9 +193,15 @@ class TimelineView:
         self.project=ttk.Label(bar,text=title,style='Paper.TLabel',font=self.bold,anchor='w')
         self.project.pack(side='left',fill='x',expand=True)
         def arrange(event):
-            needed=actions.winfo_reqwidth()+sum(button.winfo_reqwidth() for button in self.modes.values())+162
-            side='right' if event.width>=needed else 'bottom'
-            if actions.pack_info()['side']!=side:actions.pack_configure(side=side,anchor='e',pady=0 if side=='right' else (5,0))
+            # Reserve room for the project or branch selector. Measure groups
+            # independently so wrapping never changes the next width decision.
+            needed=sum(b.winfo_reqwidth() for b in self.modes.values())+162
+            for group,gap in ((tools,8),(actions,0)):
+                needed+=group.winfo_reqwidth()+gap
+                side='right' if event.width>=needed else 'bottom'
+                if group.pack_info()['side']!=side:
+                    group.pack_configure(side=side,anchor='e',padx=(0,gap if side=='right' else 0),
+                                         pady=0 if side=='right' else (5,0))
         bar.bind('<Configure>',arrange)
 
     def copy_guide(self):
