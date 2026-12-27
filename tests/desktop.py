@@ -100,11 +100,10 @@ def check_optional_clients(app,window):
 def test(src,root):
     import tkinter as tk
     from tkinter import ttk,messagebox,filedialog
-    manifest=json.loads((src/'manifest.json').read_bytes())
-    allowed=set(manifest['runtime'])|{'LICENSE','manifest.json','setup.py','README.md','selftest.py','launcher.py',
-                                    'python','scanner','TrailHistory.command','TrailHistory.sh','TrailHistory.cmd'}
-    unexpected={p.name for p in src.iterdir()}-allowed
-    assert not unexpected,unexpected
+    required=load('check_packages',Path(__file__).resolve().parent).project_files()|{'python','scanner'}
+    if sys.platform!='darwin':required.add('TrailHistory.cmd' if os.name=='nt' else 'TrailHistory.sh')
+    actual={p.name for p in src.iterdir()}
+    assert actual==required,dict(missing=required-actual,unexpected=actual-required)
     for item in src.rglob('*'):
         assert item.name not in {'history.git','settings.json','links','undo-clear','trace.cleaned.jsonl','latest.html',
                                  'projects.json','sources.json','reconstruction.json','.env','timeline.json'},item.name
