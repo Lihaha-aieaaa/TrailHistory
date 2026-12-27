@@ -125,6 +125,12 @@ def test(src,root):
             yield from walk(child)
     def drive(window):
         window.attributes('-alpha',0)
+        # Preserve the original exception in headless runs; Tk otherwise reports only a TclError.
+        def report_failure(kind,exc,trace):
+            import traceback
+            traceback.print_exception(kind,exc,trace)
+            raise exc
+        window.report_callback_exception=report_failure
         def accessible(parent):
             for control in walk(parent):
                 if isinstance(control,(ttk.Button,ttk.Checkbutton,tk.Listbox)):
@@ -452,7 +458,7 @@ def test(src,root):
         panel.destroy()
         press('Local privacy review…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
-        assert {w.cget('text') for w in walk(panel) if isinstance(w,ttk.Button)}=={
+        assert {w.cget('text') for w in walk(panel) if isinstance(w,ttk.Button) and w.winfo_manager()}=={
             app.languages.translate('en',key) for key in ('选择会话，清洗与复核…','打开已有复核副本…')}
         panel.destroy()
         select('default')
@@ -488,59 +494,122 @@ def test(src,root):
         assert any(isinstance(w,ttk.Label) and 'fixture' in str(w.cget('text')) for w in walk(window))
         # Exercise the actual review controls against a synthetic, local-only trace.
         from unittest.mock import patch
-        folder=root/'0123456789-sample'
-        folder.mkdir()
+        folder=runtime.HOME/'share'/'0123456789-sample'
+        folder.mkdir(parents=True)
         cleaned=folder/'trace.cleaned.jsonl'
         reviewed=folder/'trace.review.json'
-        cleaned.write_text('session\nchange demo.py\nexit=1\n',encoding='utf-8')
-        reviewed.write_text('{}')
+        sample_body=''.join(json.dumps(v)+'\n' for v in (
+            dict(type='session'),dict(message=dict(role='user',content='change demo.py')),
+            dict(message=dict(role='assistant',content='exit=1'))))
+        cleaned.write_bytes(sample_body.encode())
+        reviewed.write_text(json.dumps(dict(unsure=[dict(line=2,label='PERSON',text='private-marker')])))
         def receipt_for_view():
-            runtime.write(folder/'checks.json',dict(hashes=['0'*64,share.digest(cleaned),share.digest(reviewed)],generation=0))
+            runtime.write(folder/'checks.json',dict(hashes=['0'*64,share.digest(cleaned),share.digest(reviewed)],
+                                                     generation=share.generation(runtime)))
         receipt_for_view()
         fake_link=dict(time=12345,mode='cli',session='fixture',round='0123456789')
         coverage=dict(permitted=True,sessions=[dict(round=fake_link['round'],selected_round_steps=[2],
                       other_round_steps=[1,3],checks=1,changes=1,changed_after_check=True,edits_after_check=[3],
                       check_steps=[dict(step=2,exit_code=0,result='passed',evidence='observed')])])
         summary=dict(user=1,assistant=1,pairs=1,unmatched=0,masked=1,aliases=1,unsure_count=1,unsure=[2],gap_lines=[3],
-                     reply_after_tools=False,reply_after_request=True,blocked=[])
-        def mask(r,link,path,terms,*,index,shown):
+                     reply_after_tools=False,reply_after_request=True,blocked=[],
+                     reviewed_sha256=share.digest(cleaned),report_sha256=share.digest(reviewed))
+        def mask(r,link,path,terms,*,index,shown,preview_hash):
             assert path==folder and terms==['demo.py'] and shown==(share.digest(cleaned),share.digest(reviewed))
-            cleaned.write_text('session\nchange [TH_LOCAL_1]\nexit=1\n',encoding='utf-8')
+            assert preview_hash==share.preview_mask(r,folder,cleaned.read_text(),terms,shown=shown)['digest']
+            cleaned.write_bytes(share.preview_mask(r,folder,cleaned.read_text(),terms,shown=shown)['body'].encode())
             receipt_for_view()
-            return dict(summary)
-        def prepare(r,base,source,turn,*,summary,index):
+            return dict(summary,reviewed_sha256=share.digest(cleaned))
+        jobs=runtime.extension('redactions')
+        search=runtime.extension('privacy_search')
+        local=jobs.empty()
+        requests=[]
+        def start(r,turn):
+            requests.append(turn)
+            local['job']=dict(round=turn,phase='cleaning',size=334*1024**2,started=int(time.time())-901,automatic=False)
+        def complete():
+            local['job']=None
+            local['results']=[dict(round=fake_link['round'],state='blocked' if expected['blocked'] else 'ready',
+                                  time=int(time.time()),folder=folder.name,automatic=False)]
+        def preview(r,name,*,recheck=False,allow_blocked=False):
+            assert not recheck and name==folder.name and allow_blocked
+            index=search.Index()
             index.add('change demo.py',2,'user')
-            summary.update(expected)
-            return folder
-        def open_review():
+            scope=coverage['sessions'][0]
+            return fake_link,folder,expected,index,scope,search.archive_for_review(r,fake_events,scope)
+        def begin():
             press('选择会话，清洗与复核…')
+            tick()
             listing=next(w for w in walk(window) if isinstance(w,tk.Listbox) and isinstance(w.master,tk.Toplevel))
+            submit=next(w for w in walk(listing.master) if isinstance(w,ttk.Button) and w.cget('text')=='仅在本机清洗，不上传')
+            assert submit.instate(['disabled']) and not listing.curselection()
+            assert not int(listing.cget('exportselection'))
+            before=len(requests)
+            submit.invoke()
+            assert len(requests)==before
             listing.selection_set(0)
             listing.event_generate('<<ListboxSelect>>')
             window.update()
+            assert not submit.instate(['disabled'])
             assert any(isinstance(w,ttk.Label) and '#1 #3' in w.cget('text') for w in walk(listing.master))
-            press('仅在本机清洗，不上传')
+            submit.invoke()
+            window.update()
+            assert len(requests)==before+1
+            assert any(isinstance(w,ttk.Label) and '334.0 MiB' in w.cget('text') and '15:' in w.cget('text') for w in walk(window))
+        def open_review():
+            complete()
+            until=time.time()+8
+            while time.time()<until:
+                window.update()
+                if any(isinstance(w,ttk.Button) and w.winfo_ismapped() and w.cget('text')=='查看清洗结果' for w in walk(window)):break
+                time.sleep(.03)
+            assert not any(isinstance(w,tk.Toplevel) and '本地复核' in w.title() for w in walk(window))
+            press('查看清洗结果')
             tick()
             return next(w for w in walk(window) if isinstance(w,tk.Toplevel) and '本地复核' in w.title())
         fake_events=[dict(files=[]),dict(files=[]),dict(files=['M\tsrc/demo.py'])]
-        with patch.object(runtime.extension('privacy_search'),'history',return_value=fake_events),\
-             patch.multiple(share,closed_sessions=lambda r:[fake_link],plan=lambda *a:coverage,locate=lambda *a:None,
-                            prepare=prepare,redact_local=mask,draft=lambda *a:failure('unexpected send')):
+        with patch.multiple(search,history=lambda _:fake_events,open_review=preview), \
+             patch.multiple(jobs,start=start,status=lambda _:local), \
+             patch.multiple(share,closed_sessions=lambda r:[fake_link],plan=lambda *a:coverage,
+                            redact_local=mask,draft=lambda *a:failure('unexpected send')):
             expected=dict(summary)
+            begin()
+            # Native close while a job has run longer than the old 900 s limit.
+            pane=busy.winfo_toplevel()
+            pane.tk.call(pane.protocol('WM_DELETE_WINDOW'))
+            window.update()
+            assert not pane.winfo_exists() and window.grab_current() is None
+            # Reopen with the same isolated service fixture, not a new unpatched CLI.
+            with patch.object(app,'desktop_runtime',return_value=runtime):
+                press('项目钩子与分享…')
+            busy=next(w for w in walk(window) if isinstance(w,ttk.Button) and w.cget('text')=='打开已有复核副本…')
+            assert len(requests)==1
+            assert next(w for w in walk(window) if isinstance(w,ttk.Button) and
+                        w.cget('text')=='选择会话，清洗与复核…').instate(['disabled'])
+            assert any(isinstance(w,ttk.Label) and '334.0 MiB' in w.cget('text') for w in walk(window))
             page=open_review()
             tabs=next(w for w in walk(page) if isinstance(w,ttk.Notebook))
-            assert tabs.index('current')==0 and tabs.index('end')==4
+            assert tabs.index('current')==0 and tabs.index('end')==6
+            assert [tabs.tab(i,'text') for i in range(6)]==['会话详情','检查结果','清洗原文','复核报告','额外遮盖','私有草稿']
+            assert not any('private-marker' in w.get('1.0','end') for w in walk(page) if isinstance(w,tk.Text))
+            tabs.select(3)
+            window.update()
+            press('显示本机报告')
+            assert any('private-marker' in w.get('1.0','end') for w in walk(page) if isinstance(w,tk.Text))
             assert any(isinstance(w,ttk.Label) and '#2 exit=0' in w.cget('text') and '未见复测' in w.cget('text') for w in walk(page))
-            picker=next(w for w in walk(page) if isinstance(w,ttk.Combobox) and '记录缺口' in str(w.cget('values')))
+            picker=next(w for w in walk(page) if isinstance(w,ttk.Combobox) and '待核对   #2' in str(w.cget('values')))
+            table=next(w for w in walk(page) if isinstance(w,ttk.Treeview))
             for index,line in enumerate((2,3)):
-                tabs.select(0)
+                tabs.select(1)
                 picker.current(index)
                 picker.event_generate('<<ComboboxSelected>>')
                 window.update()
-                assert tabs.index('current')==1
+                assert tabs.index('current')==0 and table.selection()==(str(line),)
+                press('清洗原文')
+                assert tabs.index('current')==2
                 text=next(w for w in walk(page) if isinstance(w,tk.Text) and w.tag_ranges('target'))
                 assert str(text.tag_ranges('target')[0])==f'{line}.0'
-            tabs.select(3)
+            tabs.select(4)
             window.update()
             listing=next(w for w in walk(page) if isinstance(w,tk.Listbox))
             assert 'F1' in listing.get(0) and 'demo.py' in listing.get(0)
@@ -549,6 +618,30 @@ def test(src,root):
             page.clipboard_append=clipboard.append
             press('复制复核代号')
             assert clipboard==[folder.name]
+            press('复制给模型的复核摘要')
+            assert 'demo.py' not in clipboard[0] and folder.name not in clipboard[0]
+            assert 'F1' in clipboard[0] and '不要' in clipboard[0]
+            packet=json.loads(clipboard[0].splitlines()[-2])
+            assert json.loads(clipboard[0].splitlines()[-1])==dict(review=packet['review'],mask=[])
+            answer=json.dumps(dict(review=packet['review'],mask=['F1']))
+            with patch.object(simpledialog,'askstring',return_value=answer):
+                press('导入模型建议')
+                window.update()
+            suggestions=next(w for w in walk(page) if isinstance(w,tk.Toplevel) and w.title()=='核对模型建议')
+            choices_table=next(w for w in walk(suggestions) if isinstance(w,ttk.Treeview))
+            pre=next(w for w in walk(suggestions) if isinstance(w,ttk.Button) and w.cget('text')=='预览所选遮盖')
+            assert pre.instate(['disabled'])
+            x,y,_,_=choices_table.bbox('F1','#1')
+            choices_table.event_generate('<Button-1>',x=x+5,y=y+5)
+            window.update()
+            assert pre.instate(['!disabled'])
+            pre.invoke()
+            tick()
+            preview_window=next((w for w in walk(page) if isinstance(w,tk.Toplevel) and w.title()=='本机遮盖预览'),None)
+            assert preview_window and preview_window.winfo_viewable(),[w.title() for w in walk(page) if isinstance(w,tk.Toplevel)]
+            preview_window.tk.call(preview_window.protocol('WM_DELETE_WINDOW'))
+            window.update()
+            assert cleaned.read_text()==sample_body and window.grab_current()==page
             show_line=next(w for w in walk(page) if isinstance(w,ttk.Button) and w.cget('text')=='查看首次出现的行')
             assert show_line.instate(['disabled'])
             listing.selection_set(0)
@@ -558,15 +651,19 @@ def test(src,root):
             assert not show_line.instate(['disabled'])
             press('查看首次出现的行')
             window.update()
-            assert tabs.index('current')==1
-            tabs.select(3)
+            assert tabs.index('current')==0 and table.selection()==('2',)
+            tabs.select(4)
             window.update()
             accept=messagebox.askyesno
             messagebox.askyesno=lambda *args,**kw:True
             press('仅替换清洗副本…')
             tick()
+            assert cleaned.read_text()==sample_body
+            press('确认仅替换本机副本')
+            tick()
             messagebox.askyesno=accept
             assert '[TH_LOCAL_1]' in cleaned.read_text()
+            summary.update(reviewed_sha256=share.digest(cleaned))
             page=next(w for w in walk(window) if isinstance(w,tk.Toplevel) and '本地复核' in w.title())
             page.destroy()
             search=runtime.extension('privacy_search')
@@ -577,11 +674,16 @@ def test(src,root):
                 for label,recheck in [('打开已有复核副本…',False),('复核外部脱敏…',True)]:
                     press(label)
                     tick()
-                    opened.assert_called_once_with(runtime,folder.name,recheck=recheck)
+                    opened.assert_called_once_with(runtime,folder.name,recheck=recheck,allow_blocked=not recheck)
                     opened.reset_mock()
                     page=next(w for w in walk(window) if isinstance(w,tk.Toplevel) and '本地复核' in w.title())
                     page.destroy()
             expected=dict(summary,blocked=[2])
+            (folder/'checks.json').unlink()
+            runtime.write(folder/'blocked.json',dict(hashes=[share.digest(cleaned),share.digest(reviewed)],
+                                                     generation=share.generation(runtime),summary=expected))
+            share.display_copy(runtime,folder,True)
+            begin()
             page=open_review()
             assert not any(isinstance(w,ttk.Button) and '私有草稿' in w.cget('text') for w in walk(page))
             page.destroy()

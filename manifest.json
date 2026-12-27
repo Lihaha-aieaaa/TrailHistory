@@ -1,6 +1,6 @@
 {
   "version": "1.0.0-rc.5",
-  "build": 8,
+  "build": 10,
   "runtime": [
     "recorder.py",
     "adapters.py",
@@ -20,6 +20,11 @@
     "report.py",
     "replay.py",
     "share.py",
+    "sent_reviews.py",
+    "redactions.py",
+    "redaction_panel.py",
+    "review_reader.py",
+    "review_advice.py",
     "privacy.py",
     "privacy_search.py",
     "trace_review.py",

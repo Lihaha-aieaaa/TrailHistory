@@ -178,7 +178,7 @@ def apply(r,state,op,lo,hi,window,language):
         raise ValueError('cancelled')
     with contextlib.ExitStack() as locks:
         for path in (r.BASE/'setup.lock',r.BASE/'projects.lock',r.HOME/'readers.lock',
-                     r.HOME/'push.lock',r.HOME/'capture.lock'):
+                     r.HOME/'redacting.lock',r.HOME/'push.lock',r.HOME/'capture.lock'):
             if r.host.linked(path):raise ValueError('stale')
             try:locks.enter_context(r.host.locked(path,timeout=2))
             except TimeoutError:raise ValueError('busy') from None

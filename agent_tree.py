@@ -22,7 +22,10 @@ EDGES={
 STATUS={
     'ended':('已结束','Ended','已結束'),
     'recent':('近期活动','Recent activity','近期活動'),
-    'unknown':('状态未确认','Status unknown','狀態未確認'),
+    'unknown':('缺结束回执','No end event','缺結束回條'),
+    'patch':('补丁匹配','Patch match','補丁相符'),
+    'partial':('部分匹配','Partial match','部分相符'),
+    'path':('仅路径候选','Path only','僅路徑候選'),
     'dispatched':('已派发','Dispatched','已派發')}
 VERDICT={
     'failed':'验证失败 驗證失敗 failed failure',
@@ -177,9 +180,12 @@ def step_rows(view,t,events,layout,groups,names,notes,prompts):
             if e['files']:tags.append('文件变更 檔案變更 changed files')
             if sha in prompts:tags.append('提示词 提示詞 prompt')
             if sha in notes:tags.append('说明 說明 note')
-            if e.get('candidate_session') or e.get('candidate_files'):
-                tags.extend('补丁 补丁匹配 補丁相符 patch' if h['evidence']=='patch' else '路径 路徑 path'
-                            for h in view.candidate_list(e))
+            hints=view.candidate_list(e)
+            if hints:
+                patches=sum(h['evidence']=='patch' for h in hints)
+                if patches:tags.append('补丁 补丁匹配 補丁相符 patch')
+                if patches and patches<len(e['files']):tags.extend(STATUS['partial'])
+                if patches<len(hints):tags.append('路径 路徑 path')
             step.update(version=view.version(i),version_state=state,version_text=t(*view.STATES[state]),time=view.stamp(e['timestamp']),tags=' '.join(dict.fromkeys(tags)))
             by_step[n]=step
     return by_step
@@ -190,9 +196,9 @@ def model_relation(model,parent):
 
 def counts_text(counts,t):
     n,a,b,c,p=(counts[k] for k in ('children','recent','ended','unknown','pending'))
-    return t(f'{n} 个子代理 · 近期 {a} · 已结束 {b} · 未确认 {c} · 待回报 {p}',
-             f'{n} subagents · {a} recent · {b} ended · {c} unknown · {p} pending',
-             f'{n} 個子代理 · 近期 {a} · 已結束 {b} · 未確認 {c} · 待回報 {p}')
+    return t(f'{n} 个子代理 · 近期 {a} · 已结束 {b} · 缺结束回执 {c} · 待回报 {p}',
+             f'{n} subagents · {a} recent · {b} ended · {c} without end event · {p} pending',
+             f'{n} 個子代理 · 近期 {a} · 已結束 {b} · 缺結束回條 {c} · 待回報 {p}')
 
 def build(r,t,*,key=None,latest=False,query=None):
     view=r.extension('version_view')
@@ -249,7 +255,12 @@ def build(r,t,*,key=None,latest=False,query=None):
         relation=model_relation(model,models.get(parent)) if edge in ('native','call') else 'unknown'
         child=first.get('mode') in ('subagent','terminal-child') or edge in ('native','call')
         last=events[nums[-1]-1]['timestamp'] if nums else node.get('observed') or node['sent']
-        if edge=='spawned':
+        if edge=='related':
+            # A related node represents file changes, not the lifetime of a turn.
+            total=sum(len(events[n-1]['files']) for n in nums)
+            patches=sum(h['evidence']=='patch' for n in nums for h in view.candidate_list(events[n-1]))
+            status=people.coverage(patches,total)
+        elif edge=='spawned':
             status='dispatched'
             expiries.append(last+86400)
         elif link.get('closed') is True:status='ended'
@@ -257,7 +268,7 @@ def build(r,t,*,key=None,latest=False,query=None):
             status='recent'
             expiries.append(last+RECENT)
         else:status='unknown'
-        if child and link.get('session'):
+        if child and edge!='related' and link.get('session'):
             identity=source,link['session']
             # A late close belongs only to that turn. A newer turn supersedes
             # the older status, while both remain searchable in history.
@@ -266,13 +277,13 @@ def build(r,t,*,key=None,latest=False,query=None):
         role=t('子代理','Subagent','子代理') if child else ''
         if edge=='related':
             title=view.candidate_label(node['hint'],t,names)
-            if not node['hint'].get('model'):title+=' · '+view.model_label('',t)
         else:
             title=names.get(source,source)
             if edge!='spawned':title+=' · '+view.model_label(model,t)
         label=t(*EDGES[display])
         if child and edge not in ('native',):label=role+' · '+label
         status_text=t(*STATUS[status])
+        if edge=='related' and patches:status_text+=f' {patches}/{total}'
         if link.get('interrupted') is True:status_text=t('已中断','Interrupted','已中斷')
         steps=[by_step[n] for n in nums]
         spans=people.spans(nums)
@@ -292,7 +303,13 @@ def build(r,t,*,key=None,latest=False,query=None):
         if edge=='spawned':
             detail.append(t('仅收到派发回执，未计入子代理数。','Receipt only. Excluded from subagent count.','僅收到派發回條，未計入子代理數。'))
         elif edge=='related':
-            detail.append(t('仅按文件关联，未确定调用或作者。','File evidence only. No call or author inferred.','僅依檔案關聯，未確定呼叫或作者。'))
+            detail.append(t('按每一步的文件变更计数。关联到会话不代表该会话独自完成了全部改动。',
+                            'Counts file changes per step. A session match does not imply sole authorship.',
+                            '按每一步的檔案變更計數。關聯到對話不代表該對話獨自完成了全部修改。'))
+            if node['hint'].get('bound') and not node['hint'].get('model'):
+                detail.append(t('跨目录关联只核对工具调用和改动，没有这轮的型号记录。',
+                                'Cross-folder matching checks tool calls and edits. No model is recorded for this turn.',
+                                '跨目錄關聯只核對工具呼叫和修改，沒有這輪的型號紀錄。'))
         elif status=='recent':
             detail.append(t('近 2 分钟见到留档事件，运行状态未核实。','Recorded in the last 2 minutes. Live status unverified.','近 2 分鐘內有留檔事件，執行狀態未核實。'))
         elif status=='unknown':
@@ -301,8 +318,11 @@ def build(r,t,*,key=None,latest=False,query=None):
             detail.append(t('已观察到回复。','Reply observed.','已觀察到回覆。'))
         if link.get('end_only'):detail.append(t('只收到本轮的结束事件。','End event only.','僅收到本輪結束事件。'))
         if model:detail.append(t('型号由客户端报告。','Client-reported model.','型號由用戶端回報。'))
-        if changed:detail.append(t('变更可能含并发写入。','Concurrent edits possible.','變更可能含並行寫入。'))
-        tags=[source,edge,status,*EDGES[display],*STATUS[status]]
+        if changed and edge!='related':detail.append(t('变更可能含并发写入。','Concurrent edits possible.','變更可能含並行寫入。'))
+        # File coverage belongs to each step. The aggregate badge must not
+        # make a path-only step match a combined query such as "#12 patch".
+        tags=[source,edge,*EDGES[display]]
+        if edge!='related':tags.extend([status,*STATUS[status]])
         if child:tags+=['子代理 subagent child']
         if display=='root':tags.append('主会话 主模型 主代理 main')
         if link.get('reply_observed') is True:tags.append('回复 回覆 reply')
@@ -351,7 +371,8 @@ def build(r,t,*,key=None,latest=False,query=None):
                 refs=[],available=True,truncated=not baseline,revision=mark,expires=min(expiries,default=0))
 
 def agent_index(row):
-    node='\n'.join(row.get(k,'') for k in ('label','short','title','group','state_text','tags'))
+    state='role_text' if row.get('state')=='related' else 'state_text'
+    node='\n'.join(row.get(k,'') for k in ('label','short','title','group',state,'tags'))
     steps=[(s['n'],s['id'],s.get('time',''),'\n'.join(s.get(k,'') for k in ('version','action','tags','time')).casefold()) for s in row['steps']]
     return node.casefold(),steps,row.get('time','')
 

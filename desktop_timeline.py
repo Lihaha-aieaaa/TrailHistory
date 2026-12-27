@@ -793,7 +793,8 @@ class TimelineView:
             text=fit(face,text,limit)
             if text:g.create_text(x,cy,text=text,font=face,fill=fg,anchor='w',tags=tag)
         status=row['status']
-        tone,body={'recent':(self.ok,self.tint[0]),'dispatched':(self.colors[3],self.pending)}.get(status,(self.quiet,self.sheet))
+        tone,body={'recent':(self.ok,self.tint[0]),'patch':(self.colors[0],self.tint[0]),
+                   'unknown':(self.colors[3],self.pending),'dispatched':(self.colors[3],self.pending)}.get(status,(self.quiet,self.sheet))
         badge=row['status_text']
         sw=self.small.measure(badge)+16
         sh=self.small.metrics('linespace')/2+2

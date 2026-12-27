@@ -35,7 +35,8 @@ struct HistoryNode: Decodable {
         switch status {
         case "recent":return tint
         case "dispatched":return caution
-        case "ended":return routeColor(0)
+        case "ended","patch":return routeColor(0)
+        case "unknown","path":return caution
         default:break
         }
         switch state {
@@ -80,7 +81,8 @@ private struct AgentQuery {
         return times.allSatisfy { lo,hi in lo<=hi ? lo<=minute && minute<=hi : lo<=minute || minute<=hi }
     }
     func match(_ row:HistoryNode)->String? {
-        let fields=[row.label,row.short,row.title,row.group,row.state_text,row.tags ?? ""]
+        let state=row.state=="related" ? (row.role_text ?? "") : row.state_text
+        let fields=[row.label,row.short,row.title,row.group,state,row.tags ?? ""]
         let node=fields.joined(separator:"\n").lowercased()
         for key in words where ["同模型","不同模型","跨模型","same-model","cross-model"].contains(key) {
             if !node.split(whereSeparator:{$0.isWhitespace}).contains(Substring(key)) { return nil }

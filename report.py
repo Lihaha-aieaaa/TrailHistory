@@ -6,7 +6,7 @@ def history(r,*,local=False,timeline=False,links=None):
     signals=r.extension('events')
     originals=r.extension('originals')
     legacy={}
-    corrections=r.read(r.HOME/'verified-results.json',{})
+    corrections=r.cached(r.HOME/'verified-results.json',{})
     # The desktop view needs the initial tree and exact per-file identity, in the same log pass.
     names=('--raw','--no-abbrev') if timeline else ('--name-status',)
     rows=r.git('-c','core.quotepath=false','log','--reverse','--format=%x1e%H %P%x09%T%x09%at%x09%s%x1d',*names,'--no-renames','main').split('\x1e')
@@ -165,8 +165,8 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
         with r.lock('capture.lock'):
             actions=r.extension('actions')
             events=history(r,local=auto)
-            evidence=actions.project(actions.load(r))
-            revision=r.read(r.HOME/'graph.json',{}).get('revision',0)
+            evidence=actions.evidence(r)
+            revision=r.cached(r.HOME/'graph.json',{}).get('revision',0)
             if auto:head=r.reconcile()['head']
         tasks=r.extension('tasks')
         first=1
@@ -185,7 +185,7 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
         if auto:
             # Local hints are intentionally absent from the evidence model and all exports.
             try:r.extension('associations').decorate(r,events)
-            except (OSError,ValueError,TypeError) as exc:r.notice('association',exc)
+            except (OSError,ValueError,TypeError,RecursionError) as exc:r.notice('association',exc)
             with tempfile.TemporaryDirectory(dir=r.HOME) as tmp:
                 path=Path(tmp)
                 obj=dict(trailhistory_version=r.VERSION,steps=events,base=events[0]['parent'] if events else None,head=head,
@@ -197,7 +197,7 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
                 # timeline. The watcher will retry from the current snapshot.
                 with r.lock('capture.lock'):
                     if (r.reconcile()['head']!=head or
-                            r.read(r.HOME/'graph.json',{}).get('revision',0)!=revision):return None
+                            r.cached(r.HOME/'graph.json',{}).get('revision',0)!=revision):return None
                     os.replace(path/'index.html',r.HOME/'latest.html')
                 return head
         out.mkdir(mode=0o700,parents=True,exist_ok=True)

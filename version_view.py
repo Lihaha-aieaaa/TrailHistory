@@ -252,7 +252,8 @@ def evidence(r,t,links=None):
     """Read and number the same retained events for both archive views."""
     if links is None:links={}
     baseline,events=retained(r,links)
-    r.extension('associations').decorate(r,events,desktop=True)
+    try:r.extension('associations').decorate(r,events,desktop=True)
+    except (OSError,ValueError,TypeError,RecursionError):pass  # optional local hints only
     catalog=r.extension('adapters')
     names=catalog.names()|{'git':'Git'}
     prompts=prompt_hints(events,prompt_links(events,names),t)

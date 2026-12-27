@@ -123,7 +123,25 @@ def patches(r,after,head):
             if len(additions)>=2 and sum(map(len,additions))>=80:files[name]=additions
         yield int(stamp),sha,files
 
+def literal_commands(text):
+    """Recover a single literal punctuation substitution, without interpreting JS."""
+    if '.replaceAll(' not in text:return
+    # Code containing backticks is often embedded in a JS template via a sentinel.
+    # Do not join template chunks, execute expressions or accept dynamic arguments.
+    for m in re.finditer(r"""`([^`]*)`\.replaceAll\(\s*(['"])([^\w\s\\$'"])\2\s*,\s*(['"])([^\w\s\\$'"])\4\s*\)""",text):
+        literal=m[1].split('$'+'{',1)[0]
+        if '\\' not in literal and m[3] in literal:
+            yield literal.replace(m[3],m[5])
+
 def matching_files(text,files,root):
+    matched=set()
+    for content in (text,*literal_commands(text)):
+        for name in literal_matches(content,files,root):
+            if name not in matched:
+                matched.add(name)
+                yield name
+
+def literal_matches(text,files,root):
     # Normalize just the path comparison. Added code must still match verbatim.
     paths=re.sub(r'\\+','/',text) if '\\' in text else text
     windows=root.drive.endswith(':')

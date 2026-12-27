@@ -288,6 +288,61 @@ class ReviewIndex(unittest.TestCase):
         self.assertEqual(test('exit=0 scope=compound')['result'],'unknown')
         self.assertIsNone(test('exit=1 exit=0')['exit_code'])
 
+    def test_viewer_reuses_verified_bytes_but_edit_send_and_cli_still_check_everything(self):
+        scope=r.extension('privacy_search')
+        checker=r.extension('trace_review')
+        reference=scope.open_review(r,self.folder.name)
+        with patch.object(checker,'unsafe',side_effect=AssertionError('read-only duplicate scan')):
+            viewed=scope.open_review(r,self.folder.name,allow_blocked=True)
+            self.assertEqual(viewed[2],reference[2])
+            self.assertEqual(viewed[3].items,reference[3].items)
+            _,_,shown,reader=r.extension('redaction_panel').prepare_view(r,viewed)
+        # A rule updated since cleaning must still block preview, write, recheck, CLI and send.
+        with patch.object(checker,'unsafe',return_value=True):
+            for op in (lambda:self.share.preview_mask(r,self.folder,reader.body,[self.word],shown=shown),
+                       lambda:self.share.redact_local(r,self.link,self.folder,[self.word],shown=shown),
+                       lambda:self.share.recheck_local(r,self.link,self.folder),lambda:self.search(),
+                       lambda:self.share.prepare_draft(r,self.link,self.folder,self.case.meta,shown=shown)):
+                with self.assertRaises(ValueError):op()
+        self.assertFalse(self.case.sent)
+    def test_viewer_refuses_changed_data_images_and_inconsistent_structure(self):
+        scope=r.extension('privacy_search')
+        def view():return scope.open_review(r,self.folder.name,allow_blocked=True)
+        for path in [self.clean,self.folder/'trace.review.json']:
+            saved=path.read_bytes()
+            path.write_bytes(saved+b' ')
+            with self.assertRaises(ValueError):view()
+            path.write_bytes(saved)
+        images=self.folder/'trace.images'
+        images.mkdir()
+        with self.assertRaises(ValueError):view()
+        images.rmdir()
+        state=r.read(self.receipt)
+        r.write(self.receipt,dict(state,structure='0'*64))
+        with self.assertRaises(ValueError):view()
+        state.pop('structure')
+        r.write(self.receipt,state)
+        with patch.object(r.extension('trace_review'),'unsafe',return_value=True):
+            with self.assertRaises(ValueError):view()
+        self.assertFalse(self.case.sent)
+    def test_reader_never_combines_old_summary_with_replaced_copy(self):
+        search=r.extension('privacy_search')
+        panel=r.extension('redaction_panel')
+        pair=search.open_review(r,self.folder.name)
+        _,docs,original,reader=panel.prepare_view(r,pair)
+        self.assertEqual(reader.body,docs['trace.cleaned.jsonl'])
+        self.assertIn(self.word,reader.body)
+        self.assertEqual(reader.lines,len(reader.body.splitlines()))
+        self.share.redact_local(r,self.link,self.folder,[self.word],shown=original)
+        with self.assertRaisesRegex(ValueError,'复核文件已改变'):
+            panel.prepare_view(r,pair)
+        new,_,verified,reader=panel.prepare_view(r,search.open_review(r,self.folder.name))
+        self.assertEqual(verified,(new[2]['reviewed_sha256'],new[2]['report_sha256']))
+        self.assertNotEqual(verified[0],original[0])
+        self.assertNotIn(self.word,reader.body)
+        self.assertIn('[TH_LOCAL_1]',reader.body)
+        self.assertFalse(self.case.sent)
+
     def test_stale_review_window_cannot_edit_or_submit_new_copy(self):
         docs,original=self.share.display_copy(r,self.folder,False)
         self.assertEqual(docs['trace.cleaned.jsonl'],self.clean.read_text(encoding='utf-8'))

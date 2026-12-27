@@ -3,6 +3,7 @@ import os,re,secrets,stat,subprocess,sys,time
 from pathlib import Path
 
 _ACTIONS={
+    'review-purge':('永久删除选中的已发送草稿在本机的清洗副本和报告','Permanently remove selected sent drafts’ local copies and reports','永久刪除選取的已傳送草稿在本機的清洗副本和報告'),
     'guard-add':('开启所选文件的本机备份和盯防','Enable local backup and monitoring for the selected file','啟用所選檔案的本機備份和監看'),
     'guard-stop':('取消所选文件的盯防，保留保护副本','Stop watching the selected file and keep its backup','取消監看所選檔案，保留保護副本'),
     'guard-purge':('永久删除所选文件的保护副本和事件','Permanently delete the selected file’s backup and events','永久刪除所選檔案的保護副本和事件'),

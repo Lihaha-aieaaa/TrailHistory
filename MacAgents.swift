@@ -3,7 +3,7 @@ import Cocoa
 // These are projections of already recorded steps. A name alone is never a link.
 struct Participant: Decodable {
     let title, role, role_text, work, evidence, id: String
-    let label: String?
+    let label, coverage: String?
 }
 
 // Preorder and depth come from the validated tree. Folding and searching only
@@ -83,7 +83,7 @@ final class AgentOutline {
             let top=CGFloat(i)*height
             let left=inset(node,width),right=width-11
             let box=NSRect(x:left+0.5,y:top+4.5,width:right-left-1,height:height-9)
-            let icon=AgentIcon(node.state)
+            let icon=AgentIcon(node.state=="related" && node.status=="patch" ? "patch" : node.state)
             let active=selected==i
             let match=matches.contains(i)
             let background=active ? focus : (match ? caution.withAlphaComponent(0.055) : paper)
@@ -152,6 +152,7 @@ private struct AgentIcon {
         case "declared":pair=("arrowshape.turn.up.right.fill",1)
         case "reported":pair=("pencil",2)
         case "spawned":pair=("hourglass",3)
+        case "patch":pair=("doc.text.magnifyingglass",0)
         case "related","candidate":pair=("doc.text.magnifyingglass",3)
         default:pair=("questionmark",3)
         }
@@ -220,7 +221,7 @@ final class ParticipantCard:NSButton {
         }
         append(data.work,.systemFont(ofSize:12.5,weight:.medium),ink)
         if !data.evidence.isEmpty {
-            let warn=["candidate","unknown"].contains(data.role)
+            let warn=data.role=="unknown" || (data.role=="candidate" && data.coverage != "patch")
             append("\n"+data.evidence,.systemFont(ofSize:11.5),warn ? caution : secondary)
         }
         body=message
@@ -254,7 +255,7 @@ final class ParticipantCard:NSButton {
                                                             options:[.usesLineFragmentOrigin,.usesFontLeading]).height)
     }
     override func draw(_ rect:NSRect) {
-        let icon=AgentIcon(entry.role)
+        let icon=AgentIcon(entry.coverage=="patch" ? "patch" : entry.role)
         agentPanel(bounds.insetBy(dx:1,dy:1),isHighlighted ? focus : paper,divider)
         icon.paint(13,13,32)
         let top=header(at:bounds.width)

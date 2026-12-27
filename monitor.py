@@ -8,7 +8,7 @@ def render(r,report,build):
             r.extension('associations').refresh(r)
             r.notice('association')
         except Exception as exc:r.notice('association',exc)
-    revision=r.read(r.HOME/'graph.json',{}).get('revision')
+    revision=r.cached(r.HOME/'graph.json',{}).get('revision')
     return report.build(r,None,r.HOME,True,running_build=build),revision
 
 def run(r,tick=None):
@@ -24,7 +24,7 @@ def run(r,tick=None):
     page=None;rendered=None;retry_page=0;revision=None
     # Drain pending report and push work before releasing the process watch lock.
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as jobs, r.extension('watch_backend').open_watcher(r) as (register,wait,files):
-        audit=beat=0
+        audit=beat=redact_at=0
         interval=3
         watching=False;observed=None;dirty_at=None;due=None;blocked=None
         while True:
@@ -58,7 +58,7 @@ def run(r,tick=None):
                             # Includes a revert to the last committed tree. Clear the warning
                             # only after a successful capture, including a verified no-op.
                             if due is None:dirty_at=now;due=now+(2 if watching else 3.1)
-                        elif (observed!=items or watching) and items!=r.read(r.HOME/'files.json',{}):
+                        elif (observed!=items or watching) and items!=r.saved_inventory():
                             if dirty_at is None:dirty_at=now
                             due=min(now+(2 if watching else 3.1),dirty_at+20)
                         observed=items
@@ -92,7 +92,7 @@ def run(r,tick=None):
                         interval=3
                         if sources:sources.capture()
                         else:r.snapshot('filesystem','local','change')
-                        observed=r.read(r.HOME/'files.json',{})
+                        observed=r.saved_inventory() or {}
                         watching=register(observed)
                         now=time.monotonic()
                         audit=now+(60 if watching else 3)
@@ -114,7 +114,7 @@ def run(r,tick=None):
                     last=None
                 if last:
                     age=max(0,time.time()-last['time'])
-                    current=r.read(r.HOME/'graph.json',{}).get('revision')
+                    current=r.cached(r.HOME/'graph.json',{}).get('revision')
                     if not page and now>=retry_page and (last['head']!=rendered or current!=revision) and age>=5:
                         page=jobs.submit(render,r,report,build)
                     if r.REPO:
@@ -124,6 +124,14 @@ def run(r,tick=None):
                             pending=jobs.submit(r.sync);pushes+=1;unsynced_at=None;beat=0
             now=time.monotonic()
             if now>=beat:
+                if now>=redact_at and due is None:
+                    redact_at=now+60
+                    if (r.HOME/'redactions.json').is_file():
+                        try:
+                            r.extension('redactions').tick(r)
+                            if (r.HOME/'redactions.issue').exists():r.notice('redactions')
+                        except Exception:
+                            if not (r.HOME/'redactions.issue').exists():r.notice('redactions',ValueError())
                 with contextlib.suppress(OSError):
                     r.write(r.HOME/'heartbeat.json',dict(time=time.time(),monitored=len(files),
                         mode='kqueue' if watching else 'poll',counts=r.COUNTS.copy(),pushes=pushes,version=r.VERSION,pid=os.getpid(),build=build))

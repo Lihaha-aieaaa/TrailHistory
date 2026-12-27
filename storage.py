@@ -27,8 +27,9 @@ def guard(r,refresh=False,*,totals=None):
     limit=r.CFG.get('limit_mib',256)
     if r.REPO and 'limit_mib' not in r.CFG:return
     path=r.HOME/'usage.json'
-    stamp=r.read(path,{})
-    if refresh or not 0<=time.time()-stamp.get('time',0)<60:
+    stamp=r.cached(path,{})
+    if (refresh or type(stamp.get('time')) not in (float,int) or type(stamp.get('used'))!=int
+            or stamp['used']<0 or not 0<=time.time()-stamp['time']<60):
         stamp=dict(time=time.time(),used=sum((totals if totals is not None else usage(r.HOME)).values()))
         r.write(path,stamp)
     if stamp['used']>=limit*1048576:

@@ -1,20 +1,22 @@
 """Optional desktop controls. No client reads or network calls on open."""
-import json,queue,secrets,threading,time,webbrowser
+import queue,secrets,threading,time,webbrowser
 
 def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
     import tkinter as tk
     from tkinter import ttk,messagebox,simpledialog
-    from tkinter.scrolledtext import ScrolledText
     languages=r.extension('languages')
     language=languages.read(languages.preference())
     def tr(key):return languages.translate(language,key)
     share=r.extension('share')
     if traces_only:share.require_project(r)
     search=r.extension('privacy_search')
+    jobs=r.extension('redactions')
+    panel=r.extension('redaction_panel')
     win=tk.Toplevel(parent)
     if traces_only:win.title(tr('上传轨迹')+' · CommonTraces · '+r.ROOT.name)
     else:win.title('TrailHistory · '+tr('本地复核' if review_only else '连接与分享'))
     if parent.winfo_viewable():win.transient(parent)
+    win.protocol('WM_DELETE_WINDOW',win.destroy)
     win.grab_set()
 
     box=ttk.Frame(win,padding=18)
@@ -28,35 +30,54 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
         b=ttk.Button(box,text=text,command=fn,style=style)
         b.pack(fill='x',pady=3)
         buttons.append(b)
+        return b
     def ask(title,text,**kw):
         return simpledialog.askstring(title,text,parent=win,**kw)
     def yes(title,text):
         return messagebox.askyesno(title,text,parent=win,default='no')
-    def job(title,work,done):
-        # Only the main thread touches Tk. Keep the panel responsive during login and downloads.
+    busy=False
+    timer=poll_timer=None
+    def dispose(event):
+        if event.widget is win:
+            for handle in (timer,poll_timer):
+                if handle is not None:win.after_cancel(handle)
+    win.bind('<Destroy>',dispose,add='+')
+    def job(title,work,done,*,read_only=False,on_error=None):
+        # The thread never holds a Tk object or invokes a Tcl callback.
+        nonlocal busy,poll_timer
+        if busy:return
+        busy=True
         results=queue.Queue()
         def worker():
-            try:results.put((done,work(lambda text:results.put((status.set,text)))))
-            except Exception as exc:results.put((None,str(exc)))
+            try:results.put(('done',work(lambda text:results.put(('status',text)))))
+            except Exception as exc:
+                value=str(exc) if isinstance(exc,ValueError) else ''
+                results.put(('error',value if value and not any(c in value for c in ('/','\\','\n')) else ''))
         def poll():
-            try:callback,value=results.get_nowait()
+            nonlocal busy,poll_timer
+            poll_timer=None
+            try:kind,value=results.get_nowait()
             except queue.Empty:
-                win.after(100,poll)
+                poll_timer=win.after(100,poll)
                 return
-            if callback==status.set:
-                callback(value)
-                win.after(100,poll)
+            if kind=='status':
+                status.set(value)
+                poll_timer=win.after(100,poll)
                 return
+            busy=False
             for b in buttons:b.configure(state='normal')
             win.protocol('WM_DELETE_WINDOW',win.destroy)
-            status.set(tr('操作完成') if callback else tr('操作未完成'))
-            if callback:callback(value)
-            else:messagebox.showerror(title,value,parent=win)
-        win.protocol('WM_DELETE_WINDOW',lambda:status.set(tr('请等待当前操作完成。')))
+            status.set(tr('操作完成') if kind=='done' else tr('操作未完成'))
+            update_job()
+            if kind=='done':done(value)
+            else:
+                parent=on_error() if on_error else win
+                messagebox.showerror(title,tr(value or '操作未完成，请检查本机工具和项目权限。'),parent=parent)
+        if not read_only:win.protocol('WM_DELETE_WINDOW',lambda:status.set(tr('请等待当前操作完成。')))
         for b in buttons:b.configure(state='disabled')
         status.set(title+'…')
         threading.Thread(target=worker,daemon=True).start()
-        win.after(100,poll)
+        poll_timer=win.after(100,poll)
     if not (traces_only or review_only):
         remote=r.extension('remote')
         def finish(_):
@@ -173,47 +194,54 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
                 share.require_project(r)
                 share.cli('include',str(r.ROOT))
         job(tr('准备本地清洗'),work,lambda _:status.set(tr('已就绪，未上传任何会话。')))
-    def review(pair):
+    def review(prepared):
+        pair,docs,shown,reader=prepared
         link,folder,summary,index,scope,archive=pair
-        index.correlate(archive)
-        docs,shown=share.display_copy(r,folder,summary['blocked'])
+        local_only=summary.get('local_only',False)
         page=tk.Toplevel(win)
-        page.title(tr('本地复核')+' · '+link['round'])
+        page.title(tr('本地复核')+' · '+r.ROOT.name+' · '+link['round'])
+        width=min(1010,max(560,page.winfo_screenwidth()-72))
+        height=min(740,max(420,page.winfo_screenheight()-106))
+        page.geometry(f'{width}x{height}')
+        page.minsize(min(width,730),min(height,496))
         page.transient(win)
         page.grab_set()
-        page.protocol('WM_DELETE_WINDOW',lambda:(page.destroy(),win.grab_set()))
-        ttk.Label(page,text=tr('逐行检查完整会话、疑点和备注，尤其是姓名、路径和未公开信息。')).pack(pady=5)
+        def close(_=None):
+            page.destroy()
+            win.grab_set()
+        page.protocol('WM_DELETE_WINDOW',close)
+        ttk.Label(page,text=tr('逐行检查完整会话、疑点和备注，尤其是姓名、路径和未公开信息。'),
+                  wraplength=min(width-38,690),justify='left').pack(anchor='w',padx=13,pady=(10,6))
         if share.generation(r):
-            ttk.Label(page,text=tr('本地清理不会裁剪原始会话。分享整份会话可能再次包含已清理的步骤。'),wraplength=550).pack(pady=4)
-        tabs=ttk.Notebook(page)
-        tabs.pack(fill='both',expand=True)
+            ttk.Label(page,text=tr('本地清理不会裁剪原始会话。分享整份会话可能再次包含已清理的步骤。'),
+                      wraplength=min(width-38,690)).pack(anchor='w',padx=13,pady=4)
+        footer=ttk.Frame(page,padding=(12,6))
+        footer.pack(side='bottom',fill='x')
+        ttk.Button(footer,text=tr('关闭'),style='Inline.TButton',command=close).pack(side='right')
+        ttk.Label(footer,text='SHA-256  '+shown[0][:16]+'…',style='Small.TLabel').pack(side='left')
+        skin=ttk.Style(page)
+        skin.configure('Review.Manager.TNotebook.Tab',padding=(8,8))
+        skin.map('Review.Manager.TNotebook.Tab',padding=[('selected',(8,8))])
+        tabs=ttk.Notebook(page,style='Review.Manager.TNotebook')
+        tabs.pack(fill='both',expand=True,padx=10)
         summary_box=ttk.Frame(tabs,padding=14)
         tabs.add(summary_box,text=tr('检查结果'))
-        clean_text=None
-        for filename,body in docs.items():
-            text=ScrolledText(tabs,width=76,height=16,wrap='word',exportselection=False)
-            tabs.add(text,text=filename)
-            text.insert('end',body)
-            text.configure(state='disabled')
-            if clean_text is None:clean_text=text
-        def show_line(n):
-            tabs.select(clean_text)
-            clean_text.tag_remove('target','1.0','end')
-            clean_text.tag_configure('target',background='#ffe9ab',foreground='#352800')
-            clean_text.tag_add('target',f'{n}.0',f'{n}.end')
-            clean_text.see(f'{n}.0')
+        show_original=panel.document_tab(tabs,tr,tr('清洗原文'),docs['trace.cleaned.jsonl'])
+        panel.document_tab(tabs,tr,tr('复核报告'),docs['trace.review.json'],private=True)
+        show_line=r.extension('review_reader').conversation(tabs,tr,reader,show_original,panel.Document,docs['trace.review.json'])
         def note(key):
             ttk.Label(summary_box,text=tr(key).format(**summary),wraplength=555,justify='left').pack(anchor='w',pady=4)
         ttk.Label(summary_box,text='\n'.join(search.evidence(scope,tr)),wraplength=550,justify='left').pack(anchor='w',pady=3)
         note('提示词 {user} 条，模型回复 {assistant} 条，工具调用与返回配对 {pairs} 组，未配对 {unmatched} 项。')
-        if summary.get('reviewed_sha256'):
-            ttk.Label(summary_box,text='SHA-256  '+summary['reviewed_sha256'][:16]+'…').pack(anchor='w')
         if not summary['reply_after_request']:note('最后一条提示词后缺少文字回复。')
         elif not summary['reply_after_tools']:note('最后一次工具调用后缺少文字回复。')
         note('副本含 {aliases} 处本机遮盖。模型标出 {unsure_count} 个待核对项。')
+        superseded=summary.get('superseded',False)
+        if superseded:note('会话已有新轮次。这是旧副本，只能查看。请在会话结束后重新清洗。')
         if summary['blocked']:note('仍有敏感内容，本次不能发送。')
+        if local_only:note('仅供本机复核。这份副本不能发送。')
         note('点选行号核对清洗副本。工具记录配对不代表任务已经完成。')
-        numbers=sorted(set(summary['blocked']+summary['unsure']+summary['gap_lines']))
+        numbers=sorted(reader.groups['issues']|reader.groups['gap'])
         if numbers:
             picker=ttk.Combobox(summary_box,state='readonly',width=42)
             blocked=set(summary['blocked'])
@@ -226,9 +254,12 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
                 show_line(numbers[picker.current()])
             picker.bind('<<ComboboxSelected>>',jump)
             picker.set(tr('选择要核对的行'))
-        if not summary['blocked']:
+        attempted=(folder/'draft.attempt').exists()
+        if attempted:note('此副本已尝试发送，请在网站核对，勿重复发送。')
+        can_edit=not (superseded or summary['blocked'] or local_only or attempted)
+        if can_edit:
             local=ttk.Frame(tabs,padding=12)
-            tabs.add(local,text=tr('文件名与额外遮盖'))
+            tabs.add(local,text=tr('额外遮盖'))
             ttk.Label(local,text=tr('代号只对本次副本有效。名称仅在此页显示，不会发给模型。'),wraplength=530).pack(anchor='w')
             codebar=ttk.Frame(local)
             codebar.pack(fill='x',pady=3)
@@ -239,8 +270,35 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
                 copy_button.configure(text=tr('已复制代号'))
             copy_button=ttk.Button(codebar,text=tr('复制复核代号'),command=copy_id)
             copy_button.pack(side='right')
-            listing=tk.Listbox(local,exportselection=False,height=6)
-            listing.pack(fill='both',expand=True,pady=3)
+            def preview(terms):
+                page.withdraw()
+                win.grab_set()
+                def restore():
+                    page.deiconify()
+                    page.grab_set()
+                    return page
+                def save(expected):
+                    page.destroy()
+                    win.grab_set()
+                    def work(_):
+                        new_index=search.Index()
+                        result=share.redact_local(r,link,folder,terms,index=new_index,shown=shown,preview_hash=expected)
+                        return panel.prepare_view(r,(link,folder,result,new_index,scope,archive))
+                    job(tr('额外遮盖'),work,review)
+                def ready(result):
+                    restore()
+                    panel.mask_preview(page,tr,reader,result,save)
+                job(tr('正在预览本机遮盖'),lambda _:share.preview_mask(r,folder,reader.body,terms,shown=shown),
+                    ready,read_only=True,on_error=restore)
+            panel.assistance(local,tr,r.extension('review_advice'),r.extension('review_reader'),reader,
+                             docs['trace.review.json'],index,summary,preview,show_line)
+            listbox=ttk.Frame(local)
+            listbox.pack(fill='both',expand=True,pady=3)
+            listing=tk.Listbox(listbox,exportselection=False,height=2,selectmode='browse')
+            scroll=ttk.Scrollbar(listbox,command=listing.yview)
+            scroll.pack(side='right',fill='y')
+            listing.configure(yscrollcommand=scroll.set)
+            listing.pack(side='left',fill='both',expand=True)
             choices=[]
             location=tk.StringVar()
             for (_,name),item in index.items.items():
@@ -267,90 +325,98 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
                 if listing.curselection():show_line(choices[listing.curselection()[0]][1]['positions'][0])
             def apply_mask():
                 term=field.get()
-                if not term.strip():return
-                if not messagebox.askyesno(tr('额外遮盖'),tr('只改本机清洗副本。替换后需重新逐行核对，表单将清空。'),
-                                            parent=page,default='no'):return
-                field.delete(0,'end')
-                page.destroy()
-                win.grab_set()
-                def work(_):
-                    new_index=search.Index()
-                    result=share.redact_local(r,link,folder,[term],index=new_index,shown=shown)
-                    return link,folder,result,new_index,scope,archive
-                job(tr('额外遮盖'),work,review)
+                if term.strip():preview([term])
             controls=ttk.Frame(local)
             controls.pack(fill='x')
             show_button=ttk.Button(controls,text=tr('查看首次出现的行'),state='disabled',command=show_item)
             show_button.pack(side='left')
             ttk.Button(controls,text=tr('仅替换清洗副本…'),command=apply_mask).pack(side='right')
-        if summary['blocked'] or review_only:
-            ttk.Button(page,text=tr('关闭'),command=lambda:(page.destroy(),win.grab_set())).pack(pady=5)
+        if not can_edit or review_only:
+            reason=('已更新，旧副本只读。请清洗最新轮次。' if superseded else
+                    '已尝试发送，请到网站核对。' if attempted else '仍有敏感内容，本次不能发送。' if summary['blocked'] else
+                    '仅本机复核，无法从此页发送。')
+            ttk.Label(footer,text=tr(reason),style='Small.TLabel',wraplength=350).pack(side='left',padx=10)
             return
-        title,notes,outcome=tk.StringVar(),tk.StringVar(),tk.StringVar(value='unsure')
-        for caption,var in [(tr('任务标题'),title),(tr('交付、验证与未测范围'),notes)]:
-            ttk.Label(page,text=caption).pack(anchor='w')
-            ttk.Entry(page,textvariable=var).pack(fill='x')
-        ttk.Combobox(page,textvariable=outcome,values=['worked','partly','failed','unsure'],state='readonly').pack()
+        draft=ttk.Frame(tabs,padding=18)
+        tabs.add(draft,text=tr('私有草稿'))
+        ttk.Label(draft,text=tr('仅发送无图私有草稿'),style='Section.TLabel').pack(anchor='w')
+        ttk.Label(draft,text=tr('草稿会离开本机。请核对分享权、完整副本、疑点和投稿信息。不会自动公开。'),
+                  wraplength=620,justify='left').pack(anchor='w',pady=6)
+        if reader.groups['gap']:
+            ttk.Label(draft,text=tr('有 {n} 行记录缺口，请在备注中说明。').format(n=len(reader.groups['gap'])),
+                      style='Warning.Status.TLabel').pack(anchor='w',pady=4)
+        ttk.Label(draft,text=tr('任务标题')).pack(anchor='w',pady=(7,3))
+        title=ttk.Entry(draft,exportselection=False)
+        title.pack(fill='x')
+        ttk.Label(draft,text=tr('交付、验证与未测范围')).pack(anchor='w',pady=(9,3))
+        from tkinter.scrolledtext import ScrolledText
+        style=ttk.Style(draft)
+        notes=ScrolledText(draft,wrap='word',font='TkDefaultFont',height=4,width=50,exportselection=False,
+                           background=style.lookup('Paper.TFrame','background') or 'white',
+                           foreground=style.lookup('TLabel','foreground') or 'black')
+        notes.pack(fill='both',expand=True)
+        actions=ttk.Frame(draft)
+        actions.pack(fill='x',pady=(10,0))
+        ttk.Label(actions,text=tr('任务结果')).pack(side='left')
+        outcome=ttk.Combobox(actions,values=['worked','partly','failed','unsure'],state='readonly',width=10)
+        outcome.current(3)
+        outcome.pack(side='left',padx=8)
         def send():
-            meta=dict(title=title.get(),notes=notes.get(),outcome=outcome.get())
-            def confirm(prompt):
-                return simpledialog.askstring(tr('仅发送无图私有草稿'),prompt,parent=page) or ''
-            send_button.configure(state='disabled')
-            try:url=share.draft(r,link,folder,meta,confirm,shown=shown)
-            except Exception:
+            meta=dict(title=title.get(),notes=' '.join(notes.get('1.0','end-1c').splitlines()),outcome=outcome.get())
+            def restore():
+                page.deiconify()
+                page.grab_set()
                 send_button.configure(state='normal')
-                raise
-            page.destroy()
+                return page
+            def saved(url):
+                page.destroy()
+                status.set(tr('草稿已保存，未公开。'))
+                button(tr('打开这份私有草稿 ↗'),lambda:webbrowser.open(url))
+            def ready(result):
+                prompt,dispatch=result
+                restore()
+                answer=simpledialog.askstring(tr('仅发送无图私有草稿'),prompt,parent=page)
+                if not answer:return
+                page.withdraw()
+                win.grab_set()
+                job(tr('正在核对并发送私有草稿'),lambda _:dispatch(answer),saved,on_error=restore)
+            send_button.configure(state='disabled')
+            page.withdraw()
             win.grab_set()
-            status.set(tr('草稿已保存，未公开。'))
-            webbrowser.open(url)
-        send_button=ttk.Button(page,text=tr('我已复核，确认发送私有草稿…'),command=send)
-        send_button.pack(pady=6)
+            job(tr('正在核对账号、原件与清洗副本'),
+                lambda _:share.prepare_draft(r,link,folder,meta,shown=shown),ready,read_only=True,on_error=restore)
+        send_button=ttk.Button(actions,text=tr('我已复核，确认发送私有草稿…'),command=send)
+        send_button.pack(side='right')
+    def start(turn):
+        try:jobs.start(r,turn)
+        except Exception:
+            update_job()
+            status.set(tr('请检查是否已有清洗任务，或会话已更新。未上传。'))
+            return
+        status.set('')
+        update_job()
     def choose():
         share.require_project(r)
         if not available():return
-        events=search.history(r)
-        items=share.closed_sessions(r)
-        data=share.plan(r,events,items)
-        if not data['permitted']:raise ValueError(tr('请先检查 CommonTraces 目录允许及排除列表'))
-        coverage={row['round']:row for row in data['sessions']}
-        if not items:raise ValueError(tr('没有已结束且可核对的 Codex 会话。历史补录仅作项目证据。'))
-        chooser=tk.Toplevel(win)
-        chooser.title(tr('选择要在本机清洗的完整会话'))
-        chooser.transient(win)
-        chooser.grab_set()
-        chooser.protocol('WM_DELETE_WINDOW',lambda:(chooser.destroy(),win.grab_set()))
-        ttk.Label(chooser,text=tr('请对照时间线选择轮次。每条对应整个会话，可能含多轮或跨项目内容。'),wraplength=490).pack(pady=8)
-        listing=tk.Listbox(chooser,width=64,height=12)
-        listing.pack(fill='both',expand=True)
-        for item in items:
-            listing.insert('end',time.strftime('%Y-%m-%d %H:%M',time.localtime(item['time']))+
-                           '    '+item['round']+'    '+item.get('mode','unknown'))
-        explanation=tk.StringVar()
-        ttk.Label(chooser,textvariable=explanation,wraplength=495,justify='left').pack(anchor='w',padx=10,pady=5)
-        def describe(_=None):
-            if not listing.curselection():return
-            item=coverage.get(items[listing.curselection()[0]]['round'])
-            lines=search.evidence(item,tr)
-            if item:lines.insert(0,tr('会话留档中有 {changes} 个改动步骤和 {checks} 次验证。').format(**item))
-            explanation.set('\n'.join(lines))
-        listing.bind('<<ListboxSelect>>',describe)
-        def prep():
-            if not listing.curselection():return
-            link=items[listing.curselection()[0]]
-            chooser.destroy()
-            win.grab_set()
-            def work(note):
-                source=share.locate(r,link)
-                r.extension('storage').guard(r)
-                summary={}
-                scope=coverage.get(link['round'])
-                archive=search.archive_for_review(r,events,scope)
-                index=search.Index()
-                folder=share.prepare(r,r.HOME/'share',source,link['round'],summary=summary,index=index)
-                return link,folder,summary,index,scope,archive
-            job(tr('无图清洗中'),work,review)
-        ttk.Button(chooser,text=tr('仅在本机清洗，不上传'),command=prep).pack(pady=6)
+        def load(_):
+            items=share.closed_sessions(r)
+            if not items:raise ValueError(tr('没有已结束且可核对的 Codex 会话。历史补录仅作项目证据。'))
+            data=share.plan(r,search.history(r),items)
+            if not data['permitted']:raise ValueError(tr('请先检查 CommonTraces 目录允许及排除列表'))
+            return items,{row['round']:row for row in data['sessions']}
+        def ready(data):
+            def request(turn):
+                previous=next((i for i in jobs.status(r)['results'] if i['round']==turn and i.get('folder')),None)
+                if previous and not yes(tr('本机清洗记录…'),tr('此轮已有清洗副本，是否仍要重新清洗？选择否将打开现有副本。')):
+                    return inspect(previous['folder'])
+                start(turn)
+            panel.choose(win,tr,*data,search.evidence,request)
+        job(tr('正在核对会话和项目范围'),load,ready,read_only=True)
+    def inspect(name,recheck=False):
+        def load(_):
+            pair=search.open_review(r,name,recheck=recheck,allow_blocked=not recheck)
+            return panel.prepare_view(r,pair)
+        job(tr('正在校验清洗副本，可以关闭窗口') if not recheck else tr('本地复核'),load,review,read_only=not recheck)
     def reopen(recheck=False):
         share.require_project(r)
         if not available():return
@@ -358,8 +424,68 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
             name=ask(tr('复核外部脱敏…'),tr('输入复核代号。仅核对这一份原件、报告和改过的副本，不发送。'))
         else:
             name=ask(tr('打开已有复核副本…'),tr('输入本项目的复核代号。只读取已有副本和留档索引。'))
-        if name and name.strip():job(tr('本地复核'),lambda _:search.open_review(r,name.strip(),recheck=recheck),review)
-    button(tr('选择会话，清洗与复核…'),choose,'Primary.TButton' if traces_only else 'TButton')
+        if name and name.strip():inspect(name.strip(),recheck)
+    choose_button=button(tr('选择会话，清洗与复核…'),choose,'Primary.TButton' if traces_only else 'TButton')
+    activity=ttk.Frame(box,style='Paper.TFrame',padding=(10,7))
+    message=ttk.Label(activity,style='Paper.TLabel',wraplength=464,justify='left')
+    message.pack(fill='x')
+    def view_latest():
+        if not busy:inspect(current_folder)
+    current_folder=None
+    show=ttk.Button(activity,text=tr('查看清洗结果'),command=view_latest,style='Inline.TButton')
+    hide=ttk.Button(activity,text=tr('关闭窗口，后台继续'),command=win.destroy,style='Inline.TButton')
+    def records():
+        if not busy:panel.recent(win,r,jobs,tr,inspect)
+    more=ttk.Button(activity,text=tr('本机清洗记录…'),command=records,style='Inline.TButton')
+    def update_job():
+        nonlocal timer,current_folder
+        if timer is not None:win.after_cancel(timer)
+        timer=None
+        try:data=jobs.status(r)
+        except Exception:
+            status.set(tr('暂时无法核对清洗状态，请稍后重新打开。'))
+            choose_button.configure(state='disabled')
+            return
+        running=bool(data['job'])
+        recent=data['results']
+        choose_button.configure(state='disabled' if running or busy else 'normal')
+        text=panel.progress(data,tr)
+        if data['mode']!='off':
+            mode=tr(panel.MODES[jobs.MODES.index(data['mode'])])
+            if data['mode'] in ('count','either'):mode+=f" ({data['threshold']})"
+            active=data['job'] or {}
+            waiting=len(data['pending'])-int(bool(active) and data['pending'].get(active.get('key'),{}).get('round')==active['round'])
+            text+='\n'+mode+'  ·  '+tr('待清洗 {count} 个会话').format(count=waiting)
+            if data.get('local_only'):text+='\n'+tr('仅限项目根目录，清洗副本不能上传。')
+            if data.get('overflow'):text+='\n'+tr('待办已满，新会话需手动选择。')
+        if data.get('damaged'):
+            text+='\n'+tr('已隔离异常队列记录。其余会话仍会逐条核验。')
+        if text:
+            if not activity.winfo_manager():activity.pack(after=choose_button,fill='x',pady=5)
+            message.configure(text=text.strip())
+            current_folder=recent[0].get('folder') if recent and not running else None
+            for control,visible in ((show,current_folder),(hide,running),(more,recent)):
+                if visible:
+                    if not control.winfo_manager():control.pack(side='left',pady=(5,0),padx=(0,6))
+                    control.configure(state='disabled' if busy else 'normal')
+                else:control.pack_forget()
+        else:activity.pack_forget()
+        if running or data['mode']!='off':
+            timer=win.after(1000 if running else 15000,update_job)
+    if traces_only:
+        def clean_sent():
+            def ready(items):panel.sent(win,r,tr,language,items,update_job)
+            job(tr('核对本机发送回执'),lambda _:r.extension('sent_reviews').list_sent(r),ready,read_only=True)
+        row=ttk.Frame(box)
+        row.pack(fill='x',pady=3)
+        def inline(key,command):
+            control=ttk.Button(row,text=tr(key),command=command,style='Inline.TButton')
+            control.pack(side='left',fill='x',expand=True,padx=3)
+            buttons.append(control)
+        if r.extension('adapters').enabled('codex',r.CFG) or (r.HOME/jobs.STATE).is_file():
+            inline('定期清洗…',lambda:panel.schedule(win,r,jobs,tr,update_job))
+        if r.extension('owner_check').availability():inline('清理已发送副本…',clean_sent)
+    update_job()
     button(tr('打开已有复核副本…'),reopen)
     if not review_only:button(tr('复核外部脱敏…'),lambda:reopen(True))
     if not review_only:

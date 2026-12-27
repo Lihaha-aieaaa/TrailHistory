@@ -55,6 +55,12 @@ class Segments(unittest.TestCase):
     def apply(self,lo,hi,op='trim',state=None):
         return cleanup.apply(r,state or cleanup.preview(r),op,lo,hi,self.window,'zh')
 
+    def test_do_not_trim_during_a_live_local_review_worker(self):
+        state=cleanup.preview(r)
+        with r.extension('redactions').worker_lock(r):
+            with self.assertRaisesRegex(ValueError,'busy'):self.apply(1,1,state=state)
+        self.assertEqual(self.head,r.head())
+
     def test_cli_cannot_mutate_even_with_current_id(self):
         for args in (['clear','--confirm',self.head],['trim','1','2'],['purge'],['undo']):
             with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):

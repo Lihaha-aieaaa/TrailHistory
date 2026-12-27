@@ -99,6 +99,59 @@ class Share(unittest.TestCase):
                 self.assertIn('未发送',str(ex.exception))
                 self.assertNotIn('上传结果不明',str(ex.exception))
             with self.assertRaisesRegex(ValueError,'上传结果不明'):command('upload')
+    def test_no_short_timer_for_local_model_or_private_paths_in_timeout(self):
+        command=self.adapter.temp_original
+        with patch.object(share,'executable',return_value=['local']),patch.object(share.subprocess,'run') as run:
+            run.return_value.returncode=0
+            run.return_value.stdout=b'{}'
+            for op in ('prep','check'):
+                command(op,str(self.source))
+                self.assertIsNone(run.call_args.kwargs['timeout'])
+                self.assertEqual(run.call_args.kwargs['env']['HF_HUB_OFFLINE'],'1')
+            run.side_effect=share.subprocess.TimeoutExpired(['cli',str(self.source)],90)
+            for op in ('folders','prep','upload'):
+                with self.assertRaises(ValueError) as error:command(op,str(self.source))
+                self.assertNotIn(str(self.source),str(error.exception))
+                self.assertIn('上传结果不明' if op=='upload' else '未发送',str(error.exception))
+            self.assertEqual(run.call_args.kwargs['timeout'],90)
+
+
+    def test_pinned_cli_and_local_model_share_a_process_only_for_known_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            script=root/'commontraces.py'
+            script.write_text('example')
+            python=root/'model-env'/('Scripts/python.exe' if os.name=='nt' else 'bin/python')
+            python.parent.mkdir(parents=True)
+            python.write_text('interpreter')
+            python.chmod(0o700)
+            command=['system','-IB',str(script)]
+            with patch.object(share,'LOCAL',script),patch.object(share,'MODEL_CACHE',root):
+                self.assertEqual(share.model_command(command),command)
+                with patch.object(share,'MODULE_SHA',share.digest(script)):
+                    self.assertEqual(share.model_command(command),[str(python),'-IB','-X','utf8',str(script)])
+                    self.assertEqual(share.model_command(['another']),['another'])
+                    python.unlink()
+                    self.assertEqual(share.model_command(command),command)
+
+    def test_other_cli_and_launchers_remain_unchanged(self):
+        for command in (['/nonexistent/commontraces'],['unrelated','--site','test']):
+            self.assertEqual(share.model_command(command),command)
+    def test_model_progress_accepts_only_numeric_signals_without_stderr(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake=Path(tmp)/'mock.py'
+            fake.write_text("""import os,sys
+assert os.environ.get('COMMONTRACES_PROGRESS')=='lines'
+for text in ('private text','@progress 5 0','@progress 10 100','@progress 4 100',
+             '@progress 2 50 unsafe','@progress 100 100','@progress 150 100'):
+    print(text,file=sys.stderr)
+print('{"ok":true}')
+""")
+            calls=[]
+            with patch.object(share,'executable',return_value=[sys.executable,'-IB',str(fake)]):
+                value=self.adapter.temp_original('prep',str(self.source),progress=calls.append)
+            self.assertEqual(value,dict(ok=True))
+            self.assertEqual(calls,[10,100])
     def test_demo_cannot_prepare_or_send_a_draft_even_with_review_files(self):
         with patch.dict(r.CFG,demo=True),patch.object(share,'cli',side_effect=AssertionError):
             self.assertEqual(share.closed_sessions(r),[])
@@ -139,6 +192,25 @@ class Share(unittest.TestCase):
         (r.HOME/'links'/(key+'.json')).unlink()
         with self.assertRaises(ValueError):self.attempt(approve)
         self.assertEqual(1,len(self.sent))
+
+    def test_delayed_draft_confirmation_is_cancellable_and_rechecked(self):
+        prompt,dispatch=share.prepare_draft(r,self.link,self.folder,self.meta)
+        self.assertFalse(self.sent)
+        self.assertFalse((self.folder/'draft.attempt').exists())
+        with self.assertRaisesRegex(ValueError,'取消'):dispatch('')
+        self.assertFalse(self.sent)
+        prompt,dispatch=share.prepare_draft(r,self.link,self.folder,self.meta)
+        self.account='another-user'
+        with self.assertRaisesRegex(ValueError,'账号'):dispatch('DRAFT '+prompt.split()[-2])
+        self.assertFalse(self.sent)
+        self.assertFalse((self.folder/'draft.attempt').exists())
+        prompt,dispatch=share.prepare_draft(r,self.link,self.folder,self.meta)
+        self.meta['title']='changed after user approval'
+        answer='DRAFT '+prompt.split()[-2]
+        self.assertTrue(dispatch(answer).endswith('/example'))
+        with self.assertRaises(ValueError):dispatch(answer)
+        self.assertEqual(len(self.sent),1)
+        self.assertNotIn(self.meta['title'],self.sent[0])
 
     def test_revoked(self):
         def revoke(prompt):

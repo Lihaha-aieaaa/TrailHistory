@@ -70,7 +70,7 @@ def decorate(r,events,*,desktop=False):
             if ref is None:
                 hints[name]=None
                 continue
-            if not (isinstance(ref,dict) and ref.get('client') in r.extension('adapters').CLIENTS
+            if not (isinstance(ref,dict) and isinstance(ref.get('client'),str) and ref['client'] in r.extension('adapters').CLIENTS
                     and isinstance(ref.get('session'),str) and ID.fullmatch(ref['session'])
                     and ref.get('evidence') in EVIDENCE):continue
             info={k:ref[k] for k in ('client','session','evidence')}

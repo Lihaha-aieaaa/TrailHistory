@@ -94,6 +94,12 @@ def forget(r):
             path.unlink()
             r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
 
+def evidence(r):
+    # Broken optional CI metadata must never manufacture a passing result.
+    # Its owner can still inspect or replace it using the strict load path.
+    try:return project(load(r))
+    except (OSError,ValueError,KeyError,TypeError,RecursionError):return {}
+
 def project(data):
     """Export opaque run/workflow keys only. The source repository and commits stay local."""
     def key(kind,n):

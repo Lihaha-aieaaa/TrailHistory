@@ -97,13 +97,14 @@ def history(r):
         if (r.HOME/'reset.json').exists():raise ValueError('Busy')
         return r.extension('report').history(r)
 
-def open_review(r,name,*,recheck=False):
+def open_review(r,name,*,recheck=False,allow_blocked=False):
     """Read the existing copy. Only an explicit external recheck needs the source digest."""
     share=r.extension('share')
     link,folder=share.local_review(r,name)
     index=Index()
-    inspect=share.recheck_local if recheck else share.inspect_copy
-    summary=inspect(r,link,folder,index=index)
+    if recheck:summary=share.recheck_local(r,link,folder,index=index)
+    else:summary=share.inspect_copy(r,link,folder,index=index,allow_blocked=allow_blocked)
+    if summary.get('superseded'):return link,folder,summary,index,None,Index()
     events=history(r) if (r.HOME/'history.git').is_dir() else []
     scopes=share.coverage(r,events,[link])
     scope=scopes[0] if scopes else None
@@ -115,7 +116,9 @@ def search(r,a):
     if a.review is not None:
         _,_,summary,index,scope,archive=open_review(r,a.review)
         index.correlate(archive)
-        common.update(basis='review',trace=summary,coverage=scope,scope='whole_session',
+        # File digests bind the private UI only. Keep them out of agent-facing output.
+        public={k:v for k,v in summary.items() if k not in ('report_sha256','reviewed_sha256')}
+        common.update(basis='review',trace=public,coverage=scope,scope='whole_session',
                       archive_incomplete=not scope or bool(archive.unavailable or archive.truncated))
     else:
         index=Index()
@@ -187,7 +190,7 @@ def describe(r,info):
         print(item['id'],'文件' if item['kind']=='filename' else '目录','×'+str(item['count']),where,flags)
     if info['truncated'] or info['unavailable']:print('列表未覆盖全部内容，仍需逐行检查。')
     if basis=='review':
-        print('下一步请在本机复核窗口检查全文和疑点，在「文件名与额外遮盖」中核对代号。')
+        print('下一步请在本机复核窗口检查全文和疑点，在「额外遮盖」中核对代号。')
         if scope and scope['context_steps']:
             print('仅限本人本机查看提示词和说明，每轮列出最后一次改动或一条输入。')
             print('下方为标准安装命令。如果入口不同，沿用刚才的启动入口，只复制从 --project 开始的部分。')

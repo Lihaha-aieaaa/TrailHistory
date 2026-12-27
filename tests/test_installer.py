@@ -59,6 +59,17 @@ class Installer(unittest.TestCase):
             with ExitStack() as tx:
                 for remove in (False,True):startup.shortcut(r,self.root,tx,remove=remove)
             self.assertEqual(entry.read_text(),'unrelated')
+    def test_upgrade_defers_while_redaction_worker_owns_a_project(self):
+        a=self.app
+        with patch.object(sys,'argv',self.args+['--no-start']):a.main()
+        r=a.loader()
+        original=a.runtime.read_bytes()
+        with r.host.locked(a.base/'redacting.lock',timeout=0),self.assertRaisesRegex(SystemExit,'清洗'):
+            a.upgrade()
+        self.assertFalse((a.base/'maintenance').exists())
+        self.assertFalse((a.base/'paused').exists())
+        self.assertEqual(original,a.runtime.read_bytes())
+        a.upgrade()
     def test_upgrade_failure_and_space(self):
         a=self.app
         exe=self.root/'path with space'

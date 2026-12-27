@@ -34,6 +34,20 @@ class AssociationTests(unittest.TestCase):
     def change(self):
         self.file.write_text(self.a+'\n'+self.b+'\n')
         return r.snapshot('filesystem','local','change')
+    def test_editor_literal_substitutions_are_scoped_and_never_executed(self):
+        matcher=r.extension('patch_match')
+        a=self.a.replace('firstChoice','`firstChoice`')
+        b=self.b.replace('secondChoice','`secondChoice`')
+        cmd="await tools.exec_command({cmd:`"+('game/model.js\n'+a+'\n'+b).replace('`','§')+"`.replaceAll('§','`')})"
+        files={'model.js':{a,b}}
+        with patch.object(r,'execute',side_effect=AssertionError):
+            self.assertTrue(matcher.overlap(cmd,files,r.ROOT))
+            for bad in (cmd.replace('.replaceAll(','.someFn('),cmd.replace('game/','other/'),
+                        cmd.replace('§secondChoice§','no'),cmd.replace(",'`'",",variable"),
+                        cmd.replace(",'`'",",'xx'"),cmd.replace('game/', 'game/$'+'{variable}')):
+                self.assertFalse(matcher.overlap(bad,files,r.ROOT))
+            # Never match additions split between two unrelated commands.
+            self.assertFalse(matcher.overlap(cmd.replace('§secondChoice§','other')+'\n'+b,files,r.ROOT))
     def test_only_explicit_tool_evidence_and_private_by_default(self):
         self.tool()
         sha=self.change()

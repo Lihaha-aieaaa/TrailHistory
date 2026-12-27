@@ -137,7 +137,7 @@ def main(r,argv):
     with r.lock('capture.lock'):
         events=r.extension('report').history(r)
         actions=r.extension('actions')
-        evidence=actions.project(actions.load(r))
+        evidence=actions.evidence(r)
     data=analyze(events,r.extension('adapters').CLIENTS,evidence)
     if a.json:return print(json.dumps(data,ensure_ascii=False))
     print('  '.join(f'{k}={n}' for k,n in data['summary'].items()))

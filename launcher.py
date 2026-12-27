@@ -211,7 +211,8 @@ def main():
         set_policy=ctypes.CFUNCTYPE(ctypes.c_bool,ptr,ptr,ctypes.c_long)(('objc_msgSend',objc))
         set_policy(app,objc.sel_registerName(b'setActivationPolicy:'),1)
         activate=ctypes.CFUNCTYPE(None,ptr,ptr,ctypes.c_bool)(('objc_msgSend',objc))
-        window.after_idle(lambda:activate(app,objc.sel_registerName(b'activateIgnoringOtherApps:'),True))
+        if '--check-panel' not in sys.argv:
+            window.after_idle(lambda:activate(app,objc.sel_registerName(b'activateIgnoringOtherApps:'),True))
     window.title('TrailHistory  ·  '+VERSION)
     window.geometry(f'{min(878,window.winfo_screenwidth()-40)}x{min(650,window.winfo_screenheight()-90)}')
     pref=languages.preference()
@@ -230,7 +231,7 @@ def main():
         window.withdraw()
         if sys.argv[4]=='--traces':
             child=traces_panel(window,sys.argv[3])
-            child.bind('<Destroy>',lambda e:window.after_idle(window.destroy) if e.widget is child else None)
+            child.bind('<Destroy>',lambda e:window.after_idle(window.destroy) if e.widget is child else None,add='+')
         else:child=guard_panel(window,sys.argv[3],code(),window.destroy)
         if sys.argv[5:]==['--check-panel']:
             window.update()

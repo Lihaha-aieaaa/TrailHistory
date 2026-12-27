@@ -28,16 +28,85 @@ def executable():
         if d.is_absolute() and (d/name).is_file() and os.access(d/name,os.X_OK):return [str(d/name)]
     return []
 
-def cli(action,*args):
+# CommonTraces 0.4.9, extracted from the same verified wheel as install().
+# A separate model interpreter otherwise receives a plaintext spans-*/in.txt
+# file. Running that exact CLI in its own model environment keeps input in memory.
+MODULE_SHA='b280f499785027ae35293a5f690c0420a00fbdcaff5e4f52af0cbf2ebcc4d49f'
+MODEL_CACHE=Path((os.getenv('LOCALAPPDATA') or Path.home()) if os.name=='nt' else
+                 (os.getenv('XDG_CACHE_HOME') or Path.home()/'.cache'))/'commontraces'
+
+def model_command(cmd):
+    python=MODEL_CACHE/'model-env'/('Scripts/python.exe' if os.name=='nt' else 'bin/python')
+    if not python.is_file() or not os.access(python,os.X_OK):return cmd
+    try:
+        if cmd[-1]==str(LOCAL):
+            source=LOCAL
+        elif len(cmd)==1 and Path(cmd[0]).is_absolute():
+            # Only this launcher's own virtual environment, never project paths.
+            exe=Path(cmd[0]).resolve(strict=True)
+            if exe.name not in ('commontraces','commontraces.exe') or exe.parent.name not in ('bin','Scripts'):return cmd
+            root=exe.parent.parent
+            if not (root/'pyvenv.cfg').is_file():return cmd
+            files=list(root.glob('Lib/site-packages/commontraces.py' if os.name=='nt' else
+                                 'lib/python*/site-packages/commontraces.py'))
+            if len(files)!=1:return cmd
+            source=files[0]
+        else:return cmd
+        if source.stat().st_size<=1024**2 and digest(source)==MODULE_SHA:
+            return [str(python),'-IB','-X','utf8',str(source)]
+    except (OSError,ValueError):pass
+    return cmd
+
+def model_process(command,env,progress):
+    """Consume only CommonTraces' numeric model signals. Never log stderr or the command."""
+    import threading
+    with subprocess.Popen(command,stdin=subprocess.DEVNULL,cwd=Path.home(),stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE,env=dict(env,COMMONTRACES_PROGRESS='lines')) as proc:
+        def report():
+            last=-1
+            for line in proc.stderr:
+                signal=re.fullmatch(rb'@progress ([0-9]{1,16}) ([0-9]{1,16})',line.strip())
+                if not signal:continue
+                done,total=map(int,signal.groups())
+                if not 0<=done<=total or not total:continue
+                percent=done*100//total
+                if percent<=last:continue
+                last=percent
+                # A failed UI refresh must not interrupt the model or its cleanup.
+                try:progress(percent)
+                except Exception:pass
+        reader=threading.Thread(target=report)
+        reader.start()
+        out=proc.stdout.read()
+        reader.join()
+        return subprocess.CompletedProcess([],proc.wait(),out)
+
+def cli(action,*args,progress=None):
     cmd=executable()
     require(cmd,'请先在管理界面安装 CommonTraces')
     env=dict(os.environ,COMMONTRACES_NO_UPDATE='1',PYTHONUTF8='1',PYTHONIOENCODING='utf-8')
     if args!=('install',):env['HF_HUB_OFFLINE']='1'
+    if action=='prep' and '--model' in args:
+        cmd=model_command(cmd)
+        env.setdefault('HF_HUB_DISABLE_TELEMETRY','1')
+        env.setdefault('TOKENIZERS_PARALLELISM','false')
+    if progress:env.setdefault('COMMONTRACES_THREADS','4')
     scanner=TOOLS/('scanner/gitleaks.exe' if os.name=='nt' else 'scanner/gitleaks')
     if scanner.is_file():env['COMMONTRACES_GITLEAKS']=str(scanner)
     raw=action=='include' or args==('install',)
-    proc=subprocess.run([*cmd,'--site',SITE,action,*args,*([] if raw else ['--json'])],
-        stdin=subprocess.DEVNULL,cwd=Path.home(),capture_output=True,timeout=900 if raw or action=='prep' else 90,env=env)
+    # Local redaction can take much longer than a network request. Killing just
+    # the CLI strands its model subprocess and prevents its scratch-file cleanup.
+    timeout=None if action in ('prep','check') else 900 if raw else 90
+    command=[*cmd,'--site',SITE,action,*args,*([] if raw else ['--json'])]
+    try:
+        if action=='prep' and progress:
+            proc=model_process(command,env,progress)
+        else:
+            proc=subprocess.run(command,stdin=subprocess.DEVNULL,cwd=Path.home(),
+                                capture_output=True,timeout=timeout,env=env)
+    except (subprocess.TimeoutExpired,OSError):
+        raise ValueError('上传结果不明，请先核对网站，勿重复上传' if action=='upload' else
+                         '本机工具未响应或无法启动，未发送会话。请检查工具状态。') from None
     if action=='whoami' and proc.returncode==1 and proc.stdout:
         state=json.loads(proc.stdout)
         if state.get('logged_in') is False:return state
@@ -70,7 +139,8 @@ def current_round(r,sid):
     marker=r.HOME/'current'/r.fingerprint('codex|'+sid)
     if not os.path.lexists(marker):return None
     with r.host.open_source(marker) as f:
-        task=json.loads(f.read(4097)).get('round')
+        value=json.loads(f.read(4097))
+        task=value.get('round') if isinstance(value,dict) else None
     require(isinstance(task,str) and re.fullmatch('[a-f0-9]{10}',task),'当前轮次无效')
     return task
 
@@ -105,6 +175,7 @@ def require_closed(r,link):
 def closed_sessions(r):
     if r.CFG.get('demo'):return []
     latest={}
+    invalid=set()
     for path in (r.HOME/'links').glob('*.json'):
         row=r.relationship(path.stem)
         if row.get('agent')!='codex' or row.get('retrospective'):continue
@@ -114,13 +185,16 @@ def closed_sessions(r):
         previous=latest.get(sid,{})
         if previous.get('time')==stamp:
             # Timestamp resolution is one second. Prefer the actual cursor to directory order.
-            current=current_round(r,sid)
+            try:current=current_round(r,sid)
+            except (OSError,ValueError,RecursionError):
+                invalid.add(sid)
+                continue
             if current:
                 if current==row['round']:latest[sid]=row
                 continue
         if (stamp,not row.get('closed'))>(previous.get('time',0),not previous.get('closed')):
             latest[sid]=row
-    return sorted((row for row in latest.values() if row.get('closed') is True),key=lambda x:-x['time'])
+    return sorted((row for sid,row in latest.items() if sid not in invalid and row.get('closed') is True),key=lambda x:-x['time'])
 
 def locate(r,link):
     require(not link.get('retrospective'),'补录仅作项目证据，不支持清洗整个原会话')
@@ -136,10 +210,11 @@ def digest(path):
         for chunk in iter(lambda:f.read(1048576),b''):h.update(chunk)
     return h.hexdigest()
 
-def check(path,r):
+def check(path,r,*,local_only=False):
     result=cli('check',str(path))
-    require(result.get('allowed') is True and result['path']==str(path) and result.get('folder')
-            and r.accepts_directory(result['folder']),'原会话目录无法核对')
+    require(result['path']==str(path) and result.get('folder') and r.accepts_directory(result['folder']) and
+            (Path(result['folder'])==r.ROOT if local_only else result.get('allowed') is True),
+            '原会话目录无法核对')
     for tool in ('model','gitleaks'):
         status=cli(tool)
         require(status.get('installed') and not status.get('off') and not status.get('error'),tool+' 不可用')
@@ -149,11 +224,54 @@ def review_files(folder,source):
     require(not os.path.lexists(folder/'trace.images'),'检测到图片目录')
     return [source,folder/'trace.cleaned.jsonl',folder/'trace.review.json']
 
-def validate(r,folder,source,*,mask=False,summary=None,index=None,terms=(),expected=None,offset=0,external=None):
+def review_text(audit,original,unsure,initial,terms,offset,structure=None):
+    # The preview and committed copy must run exactly the same transformation.
+    checker=audit.r.extension('trace_review')
+    limit=10*1024**2
+    changed=[]
+    revised=bytearray()
+    for n,line in enumerate(io.BytesIO(original),1):
+        obj=json.loads(line.decode('utf-8'),object_pairs_hook=checker.unique)
+        require(isinstance(obj,dict) and not checker.contains_media(obj),'检测到附件或编码数据')
+        before=audit.counts['masked']
+        audit.accept(obj,n)
+        if structure and not audit.findings:checker.update_shape(structure,obj)
+        if audit.counts['masked']!=before:
+            changed.append(n)
+            line=(json.dumps(obj,ensure_ascii=False)+'\n').encode()
+        if audit.mask:
+            require(len(revised)+len(line)<=limit,'替换后文本过大')
+            revised.extend(line)
+    result=audit.summary(unsure)
+    require(result['responded'] or (initial and result['blocked']),'缺少用户请求之后的模型文字回复，请选择有实际问答的原始会话。')
+    require(initial or not result['blocked'],'清洗副本仍有敏感内容，请重新清洗并逐行核对。')
+    if terms:require(result['masked'] and audit.counts['LOCAL']-offset==len(terms),'所选内容没有全部匹配，请核对后重试')
+    if structure:result['structure']=structure.hexdigest()
+    return result,revised,changed
+
+def preview_mask(r,folder,body,terms,*,shown):
+    # User-selected values only. No log access, model, CLI, disk rewrite or scratch copy.
+    require(terms and shown and folder.parent==r.HOME/'share' and folder.resolve()==folder and
+            not os.path.lexists(folder/'draft.attempt'),'该副本无法修改，请重新打开。')
+    state=receipt(r,folder,shown)
+    require(state.get('generation')==generation(r),'请重新核对原件')
+    raw=body.encode()
+    require(len(raw)<=10*1024**2 and hashlib.sha256(raw).hexdigest()==shown[0],'复核文件已改变')
+    offset=state.get('local_masks',0)
+    audit=r.extension('trace_review').Review(r,True,terms)
+    audit.counts['LOCAL']=offset
+    result,revised,changed=review_text(audit,raw,[],False,terms,offset)
+    return dict(body=revised.decode(),digest=hashlib.sha256(revised).hexdigest(),lines=changed,count=result['masked'])
+
+def validate(r,folder,source,*,mask=False,summary=None,index=None,terms=(),expected=None,offset=0,external=None,
+             preview_hash=None,before_commit=None,view_structure=None):
     """Ordinary inspection uses the receipt. Explicit external edits rehash the selected source."""
     _,clean,review=review_files(folder,source)
     checker=r.extension('trace_review')
-    audit=checker.Review(r,mask or bool(terms),terms,index)
+    if view_structure is not None:
+        require(expected and not (mask or terms or external or preview_hash),'复核文件已改变')
+        audit=checker.VerifiedView(r,index)
+    else:audit=checker.Review(r,mask or bool(terms),terms,index)
     audit.counts['LOCAL']=offset
     with r.host.open_source(review) as f:raw=f.read(16*1024**2+1)
     require(len(raw)<=16*1024**2,'复核文件过大')
@@ -164,7 +282,7 @@ def validate(r,folder,source,*,mask=False,summary=None,index=None,terms=(),expec
     # Bound memory to one no-image copy. No staging directory or second disk write
     # when cleaning did not actually change it.
     hashes=[expected[0] if expected is not None else digest(source),None,hashlib.sha256(raw).hexdigest()]
-    structure=hashlib.sha256() if mask or external else None
+    structure=hashlib.sha256() if mask or external or view_structure is not None else None
     if external:
         require(hashes[::2]==external['hashes'][::2],'原始会话或复核报告已变化，请重新清洗')
     limit=10*1024**2
@@ -174,22 +292,11 @@ def validate(r,folder,source,*,mask=False,summary=None,index=None,terms=(),expec
     hashes[1]=hashlib.sha256(original).hexdigest()
     if expected:
         require(hashes==expected,'复核文件已改变。若仅补充了遮盖，请选择「复核外部脱敏」或 --recheck。')
-    revised=bytearray()
-    for n,line in enumerate(io.BytesIO(original),1):
-        obj=json.loads(line.decode('utf-8'),object_pairs_hook=checker.unique)
-        require(isinstance(obj,dict) and not checker.MEDIA.search(json.dumps(obj)),'检测到附件或编码数据')
-        before=audit.counts['masked']
-        audit.accept(obj,n)
-        if structure and not audit.findings:checker.update_shape(structure,obj)
-        if audit.counts['masked']!=before:line=(json.dumps(obj,ensure_ascii=False)+'\n').encode()
-        if audit.mask:
-            require(len(revised)+len(line)<=limit,'替换后文本过大')
-            revised.extend(line)
-    result=audit.summary(data['unsure'])
-    require(result['responded'] or (mask and result['blocked']),'缺少用户请求之后的模型文字回复，请选择有实际问答的原始会话。')
-    require(mask or not result['blocked'],'清洗副本仍有敏感内容，请重新清洗并逐行核对。')
-    if terms:require(result['masked'] and audit.counts['LOCAL']-offset==len(terms),'所选内容没有全部匹配，请核对后重试')
-    if structure:result['structure']=structure.hexdigest()
+    result,revised,_=review_text(audit,original,data['unsure'],mask,terms,offset,structure)
+    if view_structure is not None:
+        require(result.pop('structure')==view_structure,'复核文件已改变')
+    if preview_hash is not None:
+        require(terms and hashlib.sha256(revised).hexdigest()==preview_hash,'预览已变化，请重新核对。')
     if external:
         require(result['structure']==external.get('structure'),'会话结构已变化或旧副本缺少结构校验，请重新清洗')
     rewrite=audit.mask and result['masked']
@@ -198,10 +305,13 @@ def validate(r,folder,source,*,mask=False,summary=None,index=None,terms=(),expec
             tmp=Path(work)/clean.name
             tmp.write_bytes(revised if rewrite else original)
             r.scan(tmp.parent)
-            require(digest(clean)==hashes[1],'复核期间文件已改变，请重试')
+            output=hashlib.sha256(revised).hexdigest() if rewrite else hashes[1]
+            require(digest(tmp)==output and digest(review)==hashes[2] and digest(clean)==hashes[1],
+                    '复核期间文件已改变，请重试')
+            if before_commit:before_commit()
             if rewrite:
                 os.replace(tmp,clean)
-                hashes[1]=hashlib.sha256(revised).hexdigest()
+                hashes[1]=output
     if summary is not None:summary.update(result)
     return hashes,len(data['unsure'])
 
@@ -217,7 +327,7 @@ def check_link(r,link,stamp):
     require(stamp==generation(r),'本地留档已清理，请重新清洗复核整个原始会话')
     require_closed(r,link)
 
-def prepare(r,base,source,task,*,summary=None,index=None):
+def prepare(r,base,source,task,*,summary=None,index=None,progress=None,local_only=False):
     require(re.fullmatch('[0-9a-f]{10}',task) and base==r.HOME/'share' and source.is_relative_to(r.SESSIONS)
             and source.resolve()==source and not source.name.endswith('.cleaned.jsonl'),'无效的清洗来源或目标')
     stamp=generation(r)
@@ -225,16 +335,24 @@ def prepare(r,base,source,task,*,summary=None,index=None):
     require_closed(r,link)
     require(source.name.endswith('-'+link['session']+'.jsonl') and
             (not link.get('rollout') or r.SESSIONS/link['rollout']==source),'原始会话与轮次不匹配')
-    rules=cli('folders')
-    require(permitted(r.ROOT,rules),'项目目录不允许分享')
-    scoped=check(source,r)
-    require(permitted(scoped,rules),'会话目录不允许分享')
+    if local_only:
+        require(progress and link.get('rollout') and link.get('edge')=='root' and
+                link.get('confidence')=='independent','本机清洗范围未确认')
+        scoped=check(source,r,local_only=True)
+    else:
+        rules=cli('folders')
+        require(permitted(r.ROOT,rules),'项目目录不允许分享')
+        scoped=check(source,r)
+        require(permitted(scoped,rules),'会话目录不允许分享')
     before=digest(source)
     base.mkdir(mode=0o700,exist_ok=True)
     require(base.resolve()==base,'无效输出路径')
     folder=Path(tempfile.mkdtemp(dir=base,prefix=task+'-'))
     clean=folder/'trace.cleaned.jsonl'
-    result=cli('prep',str(source),'--model','--no-images','-o',str(clean))
+    if progress:progress('cleaning',folder=folder.name)
+    options={'progress':lambda percent:progress('cleaning',percent=percent)} if progress else {}
+    result=cli('prep',str(source),'--model','--no-images','-o',str(clean),**options)
+    if progress:progress('validating')
     require(result['source']==str(source) and result['path']==str(clean) and result['harness']=='codex'
         and result['images']==0 and not result['image_dir'] and not result.get('not_a_session')
         and result['secret_lines']==[] and result['model']['ran'] and result['gitleaks']['ran'],'清洗未通过')
@@ -243,13 +361,19 @@ def prepare(r,base,source,task,*,summary=None,index=None):
     require(before==hashes[0],'原始会话有更新，请待会话结束后重新清洗')
     check_link(r,link,stamp)
     # Keep old check lists usable only on never-trimmed archives.
-    if summary['blocked']:
-        if sys.stdout is not None:print('仍有敏感内容，无法发送。请检查行号',summary['blocked'][:20],folder)
+    if summary['blocked'] or local_only:
+        # Viewer receipts contain only the hashes of the two local documents.
+        # They cannot stand in for a source-bound, sendable receipt.
+        summary.pop('structure',None)
+        if local_only:summary['local_only']=True
+        r.write(folder/('local.json' if local_only else 'blocked.json'),
+                dict(hashes=hashes[1:],generation=stamp,summary=summary,scope=scoped.relative_to(r.ROOT).as_posix()))
+        if sys.stdout is not None and not progress:print('仍有敏感内容，无法发送。请检查行号',summary['blocked'][:20],folder)
         return folder
     r.write(folder/'checks.json',dict(hashes=hashes,structure=summary.pop('structure'),generation=stamp,
                               source=source.relative_to(r.SESSIONS).as_posix(),
                               scope=scoped.relative_to(r.ROOT).as_posix()))
-    if sys.stdout is not None:print('仅本机，整个会话。需逐行复核 trace.cleaned.jsonl 和 trace.review.json，疑点',unsure,folder)
+    if sys.stdout is not None and not progress:print('仅本机，整个会话。需逐行复核 trace.cleaned.jsonl 和 trace.review.json，疑点',unsure,folder)
     return folder
 
 def coverage(r,events,items):
@@ -299,6 +423,8 @@ def local_review(r,name):
     return link,folder
 
 def receipt(r,folder,shown=None):
+    require(not any(os.path.lexists(folder/name) for name in ('blocked.json','local.json')),
+            '只允许在本机查看这份副本。')
     with r.host.open_source(folder/'checks.json') as f:
         raw=f.read(4097)
     require(len(raw)<=4096,'请重新清洗')
@@ -310,7 +436,7 @@ def receipt(r,folder,shown=None):
         require(tuple(item['hashes'][1:])==shown,'其他窗口已更改副本，请重新打开并逐行复核。')
     return item
 
-def display_copy(r,folder,blocked):
+def display_copy(r,folder,blocked,*,local_only=False):
     # Bind the two displayed documents to the reviewed bytes. No second disk scan.
     docs={}
     for name,mib in [('trace.cleaned.jsonl',10),('trace.review.json',16)]:
@@ -318,36 +444,89 @@ def display_copy(r,folder,blocked):
         require(len(raw)<=mib*1024**2,'复核文件过大')
         docs[name]=raw
     shown=tuple(hashlib.sha256(raw).hexdigest() for raw in docs.values())
-    if not blocked:receipt(r,folder,shown)
+    if not (blocked or local_only):receipt(r,folder,shown)
+    else:
+        state=viewer_receipt(r,folder,local_only)
+        require(list(shown)==state.get('hashes'),'复核文件已改变')
     return {name:raw.decode('utf-8') for name,raw in docs.items()},shown
 
-def inspect_copy(r,link,folder,*,index=None,terms=(),shown=None,recheck=False):
+def viewer_receipt(r,folder,local_only):
+    name='local.json' if local_only else 'blocked.json'
+    with r.host.open_source(folder/name) as f:raw=f.read(1024*1024+1)
+    require(len(raw)<=1024*1024 and not os.path.lexists(folder/'checks.json') and
+            not os.path.lexists(folder/('blocked.json' if local_only else 'local.json')),'无效复核记录')
+    state=json.loads(raw,object_pairs_hook=r.extension('trace_review').unique)
+    summary=state.get('summary',{})
+    hashes=state.get('hashes')
+    require(state.get('generation')==generation(r) and isinstance(hashes,list) and len(hashes)==2 and
+            all(isinstance(v,str) and re.fullmatch('[0-9a-f]{64}',v) for v in hashes) and
+            isinstance(summary,dict) and summary.get('local_only',False) is local_only and
+            (summary.get('blocked') or local_only) and
+            all(isinstance(summary.get(k),list) and all(type(n)==int and n>0 for n in summary[k])
+                for k in ('blocked','unsure','gap_lines')) and
+            all(type(summary.get(k))==int and summary[k]>=0 for k in
+                ('user','assistant','pairs','unmatched','aliases','unsure_count')) and
+            all(type(summary.get(k))==bool for k in ('reply_after_request','reply_after_tools')),
+            '无效复核记录')
+    return state
+
+def inspect_copy(r,link,folder,*,index=None,terms=(),shown=None,recheck=False,allow_blocked=False,preview_hash=None):
     """Default to read-only, with no raw access. Only an explicit recheck may rebind edited text."""
     actual,expected=local_review(r,folder.name)
     require(expected==folder and actual['session']==link['session'] and actual['round']==link['round'],'轮次已改变')
-    state=receipt(r,folder,shown)
-    check_link(r,actual,state.get('generation'))
+    local_only=os.path.lexists(folder/'local.json')
+    viewer=local_only or os.path.lexists(folder/'blocked.json')
+    if viewer:
+        require(allow_blocked and not (recheck or terms or shown),'只允许在本机查看这份副本。')
+    state=viewer_receipt(r,folder,local_only) if viewer else receipt(r,folder,shown)
+    # A new turn invalidates sharing but not a local, read-only look at the
+    # reviewed bytes. Re-check the project, generation and directory regardless.
+    previous=False
+    if allow_blocked and not (terms or shown or recheck):
+        current=current_round(r,actual['session'])
+        if current and current!=actual['round']:
+            require_project(r)
+            latest=r.relationship(current)
+            require(not r.CFG.get('demo') and latest.get('agent')=='codex' and
+                    latest.get('session')==actual['session'] and state.get('generation')==generation(r),
+                    '无法核对原会话与项目')
+            previous=True
+    if not previous:check_link(r,actual,state.get('generation'))
     scope=state.get('scope')
     require(isinstance(scope,str) and scope and not Path(scope).is_absolute() and '..' not in Path(scope).parts,
             '无法核对原目录')
-    rules=cli('folders')
-    require(permitted(r.ROOT,rules) and permitted(r.ROOT/scope,rules) and r.accepts_directory(r.ROOT/scope),
-            '请检查目录允许及排除列表')
+    if local_only:
+        require(scope=='.' and r.accepts_directory(r.ROOT),'无法核对原目录')
+    else:
+        rules=cli('folders')
+        require(permitted(r.ROOT,rules) and permitted(r.ROOT/scope,rules) and r.accepts_directory(r.ROOT/scope),
+                '请检查目录允许及排除列表')
+    if viewer:
+        return dict(state['summary'],superseded=previous,reviewed_sha256=state['hashes'][0],
+                    report_sha256=state['hashes'][1])
     # Use a path *reference* recorded at prep time, never the path in trace.review.json.
     relative=state.get('source')
     require(isinstance(relative,str) and r.extension('originals').relative_path(relative)
             and r.extension('originals').valid('codex',Path(relative),actual['session'])
             and (not actual.get('rollout') or actual.get('rollout')==relative),'请重新清洗')
     summary={}
+    if terms or recheck:
+        require(not os.path.lexists(folder/'draft.attempt'),'该副本已尝试发送，请先核对网站状态')
     if recheck:
-        require(not terms and not os.path.lexists(folder/'draft.attempt'),'该副本已尝试发送，请先核对网站状态')
-        require(state.get('structure'),'旧副本缺少结构校验，请重新清洗后再做外部遮盖')
+        require(not terms and state.get('structure'),'旧副本缺少结构校验，请重新清洗后再做外部遮盖')
+    def guard_edit():
+        require(not os.path.lexists(folder/'draft.attempt') and receipt(r,folder)==state,'复核记录已改变，请重试')
+        check_link(r,actual,state['generation'])
     hashes,_=validate(r,folder,r.SESSIONS/relative,summary=summary,expected=None if recheck else state['hashes'],
-                      terms=terms,index=index,offset=state.get('local_masks',0),external=state if recheck else None)
+                      terms=terms,index=index,offset=state.get('local_masks',0),external=state if recheck else None,
+                      preview_hash=preview_hash,before_commit=guard_edit,
+                      view_structure=state.get('structure') if allow_blocked and not (terms or shown or recheck) else None)
+    summary.update(reviewed_sha256=hashes[1],report_sha256=hashes[2])
+    if previous:
+        require(state['generation']==generation(r),'请重新核对原件')
+        return dict(summary,superseded=True)
     check_link(r,actual,state['generation'])
-    if recheck:
-        summary.pop('structure')
-        summary['reviewed_sha256']=hashes[1]
+    if recheck:summary.pop('structure')
     if hashes!=state['hashes']:
         require(receipt(r,folder)==state,'复核记录已改变，请重试')
         if terms:state['local_masks']=state.get('local_masks',0)+len(terms)
@@ -358,10 +537,10 @@ def recheck_local(r,link,folder,*,index=None):
     with r.host.locked(r.HOME/'push.lock',timeout=5):
         return inspect_copy(r,link,folder,index=index,recheck=True)
 
-def redact_local(r,link,folder,terms,*,index=None,shown=None):
+def redact_local(r,link,folder,terms,*,index=None,shown=None,preview_hash=None):
     require(bool(terms),'请先提供要替换的内容')
     with r.host.locked(r.HOME/'push.lock',timeout=5):
-        return inspect_copy(r,link,folder,terms=terms,index=index,shown=shown)
+        return inspect_copy(r,link,folder,terms=terms,index=index,shown=shown,preview_hash=preview_hash)
 
 def account():
     state=cli('whoami')
@@ -372,6 +551,14 @@ def account():
 
 def draft(r,link,folder,meta,confirm=None,*,shown=None):
     require(confirm is not None or sys.stdin.isatty(),'仅支持交互复核')
+    prompt,dispatch=prepare_draft(r,link,folder,meta,shown=shown)
+    if confirm is None:print(folder,meta)
+    url=dispatch((confirm or input)(prompt))
+    if confirm is None:print('私有草稿',url)
+    return url
+
+def prepare_draft(r,link,folder,meta,*,shown=None):
+    """Check on a worker, ask on the UI thread, recheck again before dispatch."""
     require(folder.parent==r.HOME/'share' and folder.resolve()==folder and folder.name.startswith(link['round']+'-'),'请指定同一轮清洗目录名称')
     require((folder/'checks.json').is_file(),'缺少有效复核记录，请重新检查隐私。')
     reviewed=receipt(r,folder,shown)
@@ -398,7 +585,6 @@ def draft(r,link,folder,meta,confirm=None,*,shown=None):
         r.scan(Path(tmp))
     owner=account()
     code=os.urandom(6).hex()
-    if confirm is None:print(folder,'疑点',unsure,meta)
     warning='本地已清理，原始会话仍可能包含已清理的步骤。' if stamp else ''
     notice=('仅提交本人有权分享的真实会话。请勿把合成记录当成真实会话。\n'
             '草稿会离开本机。公开后 CC0 仅适用于你的权利，第三方内容仍受原许可约束。\n')
@@ -406,24 +592,32 @@ def draft(r,link,folder,meta,confirm=None,*,shown=None):
         warning+='有未配对的工具记录或缺少后续回复，请在备注说明缺口。\n'
     notice+='清洗副本 SHA-256  '+hashes[1][:16]+'…\n'
     notice+='按本次任务填写结果。失败也有价值，请写明交付、验证证据和未测范围。\n'
-    answer=(confirm or input)('CommonTraces · '+owner+'\n'+warning+notice+
+    notice+='待核对项 '+str(unsure)+'\n'
+    prompt=('CommonTraces · '+owner+'\n'+warning+notice+
             '已逐行核对会话、疑点和备注并移除隐私。仅发送无图私有草稿请输入 DRAFT '+code+' > ')
-    require(answer=='DRAFT '+code,'已取消')
-    with r.lock('push.lock'):
-        unsent()
-        require(account()==owner,'CommonTraces 账号已变化，发送已停止')
-        require(locate(r,link)==source and [digest(p) for p in review_files(folder,source)]==hashes,'复核后内容或权限已变化')
-        check_link(r,link,stamp)
-        # Claim exactly this reviewed copy before dispatch. A timeout can still
-        # mean the server accepted it. Keep no account, URL or trace data here.
-        with attempt.open('xb'):pass
-        result=cli('upload',str(folder/'trace.cleaned.jsonl'),'--no-images','--yes',
-                   '--title',meta['title'],'--notes',meta['notes'],'--outcome',meta['outcome'])
-    require(result.get('uploaded') is True and result['images']==0 and result.get('anonymous') is False
-        and not result.get('published') and not result.get('url') and result.get('review_url','').startswith(SITE+'/'),
-        '草稿状态不明，请在网站核对，不要重复上传')
-    if confirm is None:print('私有草稿',result['review_url'])
-    return result['review_url']
+    def dispatch(answer):
+        nonlocal code
+        expected=code
+        code=None
+        require(expected is not None and answer=='DRAFT '+expected,'已取消')
+        with r.lock('push.lock'):
+            unsent()
+            require(account()==owner,'CommonTraces 账号已变化，发送已停止')
+            require(locate(r,link)==source and [digest(p) for p in review_files(folder,source)]==hashes,'复核后内容或权限已变化')
+            check_link(r,link,stamp)
+            # Claim exactly this reviewed copy before dispatch. A timeout can still
+            # mean the server accepted it. Keep no account, URL or trace data here.
+            with attempt.open('xb'):pass
+            result=cli('upload',str(folder/'trace.cleaned.jsonl'),'--no-images','--yes',
+                       '--title',meta['title'],'--notes',meta['notes'],'--outcome',meta['outcome'])
+            require(result.get('uploaded') is True and result['images']==0 and result.get('anonymous') is False
+                and not result.get('published') and not result.get('url') and result.get('review_url','').startswith(SITE+'/'),
+                '草稿状态不明，请在网站核对，不要重复上传')
+            try:r.extension('sent_reviews').delivered(r,folder,hashes)
+            except (ValueError,OSError):
+                raise ValueError('草稿已发送，本地回执保存失败。请核对网站，不要重复发送。') from None
+        return result['review_url']
+    return prompt,dispatch
 
 def main(r,argv):
     p=argparse.ArgumentParser(prog='share',allow_abbrev=False)
@@ -454,8 +648,10 @@ def main(r,argv):
             return draft(r,link,r.HOME/'share'/a.draft,dict(title=a.title,notes=a.notes,outcome=a.outcome))
         path=locate(r,link)
         if a.prep:
-            r.extension('storage').guard(r)
-            prepare(r,r.HOME/'share',path,a.round)
+            with r.extension('redactions').worker_lock(r):
+                require(not (r.BASE/'maintenance').exists(),'正在更新，请稍后再试。')
+                r.extension('storage').guard(r)
+                prepare(r,r.HOME/'share',path,a.round)
         else:print('已定位原会话，未清洗或上传。')
     except (ValueError,RuntimeError,KeyError,OSError,subprocess.TimeoutExpired,EOFError) as exc:
         failure='核对失败，若已发起上传请先核对网站状态' if a.draft is not None else '核对失败，未发送会话'

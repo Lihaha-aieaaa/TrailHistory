@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 VERSION='1.0.0-rc.5'
-RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','milestones.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
+RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','milestones.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -85,9 +85,32 @@ def inventory():
 
 def write(path,data):
     tmp=path.with_name(f'.{path.name}.{os.getpid()}.{time.monotonic_ns()}.new')
-    tmp.write_text(json.dumps(data,ensure_ascii=False,sort_keys=True),encoding='utf-8');os.replace(tmp,path)
+    try:
+        with tmp.open('x',encoding='utf-8') as stream:
+            stream.write(json.dumps(data,ensure_ascii=False,sort_keys=True))
+        os.replace(tmp,path)
+    except FileExistsError:raise
+    except BaseException:
+        with contextlib.suppress(OSError):tmp.unlink()
+        raise
 def read(path,default=None):
     return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else default
+
+def cached(path,default=None):
+    """Read only replaceable local indexes. Policy, receipts and originals use strict readers."""
+    try:
+        if host.linked(path):return default
+        value=read(path)
+        if isinstance(value,dict):return value
+    except (OSError,ValueError,RecursionError):pass
+    return default
+
+def saved_inventory():
+    items=cached(HOME/'files.json')
+    if items is not None and all(isinstance(v,list) and len(v)==5 and
+            all(type(x)==int for x in v) for v in items.values()):
+        return items
+    return None
 
 class SourceBlocked(RuntimeError):
     """A deterministic privacy rejection. Retry only after the selection changes."""
@@ -98,8 +121,9 @@ def rejection_key(items):
     values=[items,CFG.get('reviewed_lines'),VERSION]
     return hashlib.sha256(json.dumps(values,sort_keys=True).encode()).hexdigest()
 
-def execute(argv,cwd=None,timeout=60,stdin=None):
+def execute(argv,cwd=None,timeout=60,stdin=None,*,index=None):
     env=host.environment()
+    if index is not None:env['GIT_INDEX_FILE']=str(index)
     env.update(GIT_CONFIG_GLOBAL=os.devnull,GIT_CONFIG_NOSYSTEM='1',GIT_ATTR_NOSYSTEM='1',GIT_TERMINAL_PROMPT='0',
                GH_PROMPT_DISABLED='1',GH_NO_UPDATE_NOTIFIER='1',GH_HOST='github.com',LC_ALL='en_US.UTF-8')
     p=subprocess.run(argv,cwd=cwd or HOME,capture_output=True,input=stdin,env=env,timeout=timeout)
@@ -155,12 +179,12 @@ def copy_checked(out,items,names=None):
 def scan(out):
     execute([str(SCANNER),'dir','--redact','--no-banner','--exit-code=23','--ignore-gitleaks-allow','--config',str(Path(__file__).resolve().with_name('gitleaks.toml')),str(out)],timeout=40)
 
-def git(*args,repo=None,stdin=None,timeout=60):
+def git(*args,repo=None,stdin=None,timeout=60,index=None):
     return execute([GIT,'--git-dir='+str(repo or HOME/'history.git'),
         '-c','core.hooksPath='+os.devnull,'-c','core.autocrlf=false','-c','gc.auto=0','-c','core.precomposeunicode=false',
         '-c','user.name=Trail History','-c','user.email=history@localhost',
         '-c','credential.helper=', '-c',extension('remote').helper(GH) if GH else 'credential.helper=',
-        '-c','http.followRedirects=false',*args],timeout=timeout,stdin=stdin)
+        '-c','http.followRedirects=false',*args],timeout=timeout,stdin=stdin,index=index)
 
 @contextlib.contextmanager
 def lock(name):
@@ -182,8 +206,8 @@ def reconcile():
             target=next(line.split()[0] for line in refs if line.endswith(' refs/heads/main'))
         except (FileNotFoundError,StopIteration):target=head()
     if not re.fullmatch('[a-f0-9]{40}',target):target=head()
-    last=read(HOME/'last.json',{})
-    if last.get('head')!=target:
+    last=cached(HOME/'last.json',{})
+    if last.get('head')!=target or type(last.get('time'))!=int or not 0<=last['time']<32503680000:
         stamp,title=git('log','-1','--format=%at%x09%s',target).split('\t',1)
         m=re.match(r'^\[(\w+) [^]]+\] (\w+)',title)
         tool,step=m.groups() if m else ('unknown','recovered')
@@ -192,7 +216,8 @@ def reconcile():
     return last
 
 def synced():
-    return read(HOME/'sync.json',{}).get('head')
+    value=cached(HOME/'sync.json',{}).get('head')
+    if isinstance(value,str) and re.fullmatch('[0-9a-f]{40}',value):return value
 def fingerprint(value):
     return extension('lineage').key(value)
 
@@ -370,7 +395,7 @@ def turn_key(kind,sid,turn):
     if not sid:return 'local'
     token=sid+'|'+str(turn)
     task=fingerprint(token)
-    previous=read(HOME/'links'/(task+'.json'),{})
+    previous=cached(HOME/'links'/(task+'.json'),{})
     return fingerprint(kind+'|'+token) if previous.get('agent',kind)!=kind else task
 
 def event(kind,data):
@@ -390,14 +415,18 @@ def changed_tree(base,now,delta,removed):
     # Persist the baseline so fsck, transport and offline clones can resolve it.
     if not base and not now:return git('mktree',stdin=b''),[]
     with tempfile.TemporaryDirectory(dir=HOME,prefix='scan-') as tmp:
-        stage=Path(tmp)
+        # The disposable index is outside the source stage. A power loss cannot
+        # strand a shared index.lock, and a live Git client's lock is never removed.
+        stage=Path(tmp)/'files'
+        stage.mkdir(mode=0o700)
+        def stage_git(*args,stdin=None):
+            return git('--work-tree='+str(stage),*args,stdin=stdin,index=Path(tmp)/'index')
         if delta:copy_checked(stage,now,delta)
-        if base:git('read-tree',base)
-        else:git('read-tree','--empty')
-        if removed:git('--work-tree='+str(stage),'update-index','--force-remove','-z','--stdin',stdin=paths_input(sorted(removed)))
+        stage_git('read-tree',base or '--empty')
+        if removed:stage_git('update-index','--force-remove','-z','--stdin',stdin=paths_input(sorted(removed)))
         if delta:
-            git('--work-tree='+str(stage),'--literal-pathspecs','add','-f','--pathspec-from-file=-','--pathspec-file-nul',stdin=paths_input(delta))
-        tree=git('write-tree')
+            stage_git('--literal-pathspecs','add','-f','--pathspec-from-file=-','--pathspec-file-nul',stdin=paths_input(delta))
+        tree=stage_git('write-tree')
     paths=list(now) if not base else [p for p in git('diff','--name-only','-z',base,tree).split('\x00') if p]
     if not all(allowed(p) for p in paths):raise RuntimeError('unexpected staged path')
     return tree,paths
@@ -409,12 +438,20 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
             if kind!='baseline':raise RuntimeError('baseline missing')
             execute([GIT,'init','--bare','-b','main',str(path)])
         inventory_path=HOME/'files.json'
+        if host.linked(inventory_path):raise ValueError('Linked inventory')
         if metadata_only:
             if not inventory_path.is_file():raise RuntimeError('missing inventory')
             prev={}
-        else:prev=read(inventory_path)
-        if prev is None and kind!='baseline':raise RuntimeError('missing inventory')
-        base=reconcile()['head'] if prev is not None else None
+        else:prev=saved_inventory()
+        repair=prev is None and kind!='baseline'
+        base=reconcile()['head'] if prev is not None or repair else None
+        if repair:
+            if inventory_path.exists():host.regular_file(inventory_path)
+            # A damaged cache must not become an empty baseline. Recover names from the
+            # archive, then re-read only selected files with every privacy check intact.
+            names=git('ls-tree','-r','--name-only','-z',base).split('\0')
+            prev={name:None for name in names if name}
+            if any(not allowed(name) for name in prev):raise RuntimeError('Archive scope needs review')
         if initial is not None and (base or kind!='baseline'):raise ValueError('Unexpected initial inventory')
         if prev is None:prev={}
         now=prev if metadata_only else (initial if initial is not None else inventory())
@@ -429,7 +466,7 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
         removed=prev.keys()-now.keys()
         if len(removed)>max(5,len(prev)//12):raise RuntimeError('large removal requires review')
         # A selected but still empty source directory needs one baseline tree.
-        refresh=bool(delta or removed) or initial is not None
+        refresh=bool(delta or removed) or initial is not None or repair
         if rejected and not metadata_only and not refresh:notice('capture')
         if not refresh and action!='test':return
         extension('storage').guard(context())
@@ -570,6 +607,9 @@ def record(kind,data,metadata_only=False):
                     closed['reply_observed']=True
                     write(HOME/'graph.json',dict(revision=time.time_ns()))
                 if closed!=current:write(HOME/'links'/(e[1]+'.json'),closed)
+            if kind=='codex' and not current.get('closed') and (HOME/'redactions.json').is_file():
+                try:extension('redactions').closed(context(),closed)
+                except Exception:notice('redactions',ValueError())
         # Readers record their own source timestamp and Kimi surface once in Reader.emit.
         if not metadata_only:
             now=time.time()
@@ -603,6 +643,7 @@ def main():
     extension('projects').dispatch(context(),sys.argv[1:])
 
 def command(argv):
+    if len(argv)==2 and argv[0]=='redaction-worker':return extension('redactions').run(context(),argv[1])
     if argv[:1] in (['adapters'],['ingest']):return extension('protocol').main(context(),argv)
     if argv[:1]==['clients']:return extension('client_access').clients(context(),argv[1:])
     if argv[:1]==['milestone']:return extension('milestones').main(context(),argv[1:])
@@ -659,10 +700,10 @@ def command(argv):
                 (HOME/'paused').unlink(missing_ok=True)
         print(args.action+'d')
     elif args.action=='status':
-        last=read(HOME/'last.json',{})
+        last=cached(HOME/'last.json',{})
         print('TrailHistory',VERSION,'build',build_id())
         print('Paused' if (HOME/'paused').exists() or (HOME/'storage.issue').exists() else 'Enabled',URL)
-        print('HEAD',head()[:12],'verified remote',(synced() or '-')[:12],'files',len(read(HOME/'files.json',{})))
+        print('HEAD',head()[:12],'verified remote',(synced() or '-')[:12],'files',len(saved_inventory() or {}))
         print('Last step',last.get('tool'),last.get('step'),last.get('count'),'changed files')
         guard=extension('file_guard').summary(HOME)
         if any(guard.values()):print('Protected files',guard['watching'],'unread',guard['unread'],'issue',guard['issue'])

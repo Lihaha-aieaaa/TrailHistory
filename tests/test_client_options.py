@@ -175,6 +175,9 @@ class Options(unittest.TestCase):
             self.assertEqual([c.args[1]['event_ms'] for c in record.call_args_list],[20001,40001])
 
     def test_watcher_picks_up_changes_on_existing_heartbeat(self):
+        # An initialized, idle store has an inventory even when its scope is empty.
+        # A missing inventory explicitly requests recovery and an early capture.
+        r.write(r.HOME/'files.json',{})
         monitor=r.extension('monitor')
         now=0
         calls=[]
@@ -190,11 +193,13 @@ class Options(unittest.TestCase):
         clock=SimpleNamespace(monotonic=lambda:now,time=lambda:0)
         with (patch.object(monitor,'time',clock),patch.object(r,'build_id',return_value='test'),
               patch.object(r,'inventory',return_value={}) as inventory,patch.object(r,'reconcile',return_value=None),
+              patch.object(r,'snapshot') as snapshot,
               patch.object(r.extension('watch_backend'),'open_watcher',return_value=watch),
               patch.object(self.sources,'kimi',kimi),patch.object(self.sources,'database_stamp',database)):
             monitor.run(r,lambda:now<35)
         self.assertEqual(sorted(calls),[(10,'kimi-app'),(10,'kimi-cli'),(30,'zcode')])
         self.assertEqual(inventory.call_count,4)
+        snapshot.assert_not_called()
 
 class ClientCLI(unittest.TestCase):
     def test_install_flags(self):

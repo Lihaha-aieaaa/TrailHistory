@@ -39,6 +39,24 @@ class Review(unittest.TestCase):
         self.assertEqual(self.original,self.source.read_bytes())
         self.assertFalse(self.case.sent)
         return summary
+    def test_only_phone_like_hex_call_ids_are_pseudonymized_consistently_during_prep(self):
+        key='call_'+'abceffff'+self.phone+'d'*13
+        self.rows[2]['message']['toolCalls'][0]['id']=key
+        self.rows[3]['message']['toolCallId']=key
+        summary=self.prep()
+        self.assertFalse(summary['blocked'])
+        self.assertEqual(summary['pairs'],1)
+        result=(self.case.folder/'trace.cleaned.jsonl').read_text()
+        self.assertNotIn(self.phone,result)
+        rows=[json.loads(x) for x in result.splitlines()]
+        changed=rows[2]['message']['toolCalls'][0]['id']
+        self.assertEqual(changed,rows[3]['message']['toolCallId'])
+        self.assertNotEqual(key,changed)
+        self.assertEqual(self.source.read_bytes(),self.original)
+        self.assertFalse(share.inspect_copy(r,self.case.link,self.case.folder)['blocked'])
+        self.rows[2]['message']['toolCalls'][0]['id']=self.phone
+        self.rows[3]['message']['toolCallId']=self.phone
+        self.assertTrue(self.prep()['blocked'])
     def test_preserve_useful_feedback_and_call_ids(self):
         summary=self.prep()
         folder=self.case.folder
@@ -108,6 +126,21 @@ class Review(unittest.TestCase):
         except OSError:self.skipTest('No symlink support')
         with self.assertRaises(ValueError):share.validate(r,clean.parent,self.source)
         self.assertEqual(self.source.read_bytes(),self.original)
+    def test_image_code_literals_are_not_image_payloads(self):
+        examples=["const prefix='data:image/jpeg;base64,'","src='data:image/svg+xml;base64,'+encode(data)",
+                  "if x.startswith('data:image/png;base64,iVBOR') and ok: return",
+                  "matcher=/gif|data:image|svg/","draw(\"data:image/png;base64,\"+encoded)"]
+        self.rows[3]['message']['content']='\n'.join(examples)
+        self.rows[2]['message']['toolCalls'][0]['function']['arguments']=json.dumps(dict(script=examples))
+        self.assertFalse(self.prep()['blocked'])
+        text=(self.case.folder/'trace.cleaned.jsonl').read_text()
+        self.assertEqual(text.count('data:image'),len(examples)*2)
+    def test_image_payload_after_code_literal_is_still_rejected(self):
+        for suffix in ('data:image/png;base64,stub',"x.startswith('data:image/png;base64,iVBORabc')",
+                       'data:image/svg+xml,%3Csvg','DATA:IMAGE/JPEG;base64,xx','iVBORw0KGgo','A'*540):
+            with self.subTest(kind=len(suffix)):
+                self.rows[3]['message']['content']="src='data:image/png;base64,'+encode(data)\n"+suffix
+                with self.assertRaisesRegex(ValueError,'附件或编码'):self.prep()
     def test_legacy_receipt_cannot_approve_unmasked_content(self):
         folder=self.case.folder
         clean=folder/'trace.cleaned.jsonl'

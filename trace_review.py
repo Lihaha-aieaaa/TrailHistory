@@ -19,8 +19,21 @@ AUTH_TEXT=re.compile(r"""(?:\b[a-z][a-z0-9+.-]*://[^\s/<>"'@]+@|"""
                      r"""(?:^|\s)(?:-u|--(?:proxy-)?user(?:=|\s+))\s*["']?[^:\s"']+:[^\s"']+)""",re.I)
 CREDENTIAL=re.compile(r'(?:^|[_-])(?:api[_-]?key|token|access[_-]?token|secret|password|passphrase|private[_-]?key|authorization|cookies?|pwd|passcode)$',re.I)
 MEDIA_FIELD=re.compile(r'(?:attachments|images|image_url|image_file|image_data|input_image)',re.I)
-TOKENS=re.compile(r'\[TH_(?:HOME|EMAIL|PHONE|LOCAL)_[0-9]+\]')
+TOKENS=re.compile(r'\[TH_(?:HOME|EMAIL|PHONE|LOCAL|CALL)_[0-9]+\]')
 MEDIA=re.compile(r'(?i)"(?:attachments|images|image_url|image_file|image_data|input_image)"|data:image|iVBORw0KGgo|/9j/4|R0lGOD|UklGR[A-Za-z0-9+/]{6,}|\.images/|(?<![a-z0-9+/])[a-z0-9+/]{500}')
+# Code in a trace can construct or test a URL prefix. Ignore only complete
+# empty literals, bounded prefix tests and regex alternatives, never the rest
+# of a line. Keep every field, signature and long encoded-run check in place.
+IMAGE_CODE=re.compile(r"""(?ix)
+    (?P<quote>['"])data:image/(?:png|jpe?g|svg\+xml|webp|gif);base64,\\*(?P=quote)
+    | \.startswith\(\s*(?P<q>['"])data:image/png;base64,iVBOR\\*(?P=q)\s*\)
+    | (?<=\|)data:image(?=\|)
+""")
+def contains_media(obj):
+    text=json.dumps(obj)
+    if not MEDIA.search(text):return False
+    return bool(MEDIA.search(IMAGE_CODE.sub(' ',text)))
+
 def account_rule():
     user=Path.home().name
     return re.compile(r'(?<![a-z0-9])'+re.escape(user)+r'(?![a-z0-9])',re.I) if user else None
@@ -72,7 +85,7 @@ class Review:
         self.last_request=0
         self.custom=None
         if terms:
-            if len(terms)>100 or any(not isinstance(v,str) or not v.strip() or not v.isprintable() or len(v)>240 or TOKENS.search(v) for v in terms):
+            if len(terms)>100 or any(not isinstance(v,str) or not v.strip() or not v.isprintable() or len(v)>240 or REDACTED.search(v) for v in terms):
                 raise ValueError('Invalid local masks')
             words=sorted(set(terms),key=lambda s:(-len(s),s))
             self.custom=re.compile('(?P<local>'+'|'.join(map(re.escape,words))+')',re.I)
@@ -89,8 +102,9 @@ class Review:
         self.lines=0
 
     def substitute(self,m):
-        raw=m[0]
-        tag=m.lastgroup.upper()
+        return self.alias(m.lastgroup.upper(),m[0])
+
+    def alias(self,tag,raw):
         key=(tag,raw.casefold() if tag=='LOCAL' else raw)
         if key not in self.replacements:
             self.counts[tag]+=1
@@ -108,7 +122,7 @@ class Review:
                 # Existing aliases are part of the trace's structure.
                 pieces=[]
                 start=0
-                for item in TOKENS.finditer(value):
+                for item in REDACTED.finditer(value):
                     pieces.extend((self.custom.sub(self.substitute,value[start:item.start()]),item[0]))
                     start=item.end()
                 value=''.join(pieces)+self.custom.sub(self.substitute,value[start:])
@@ -132,6 +146,16 @@ class Review:
                 if self.check(k) or self.check(v):return True
             return False
         return isinstance(value,int) and not isinstance(value,bool) and bool(MASK.fullmatch(str(value)))
+
+    def call_id(self,entry,key):
+        # Mask the entire opaque ID on both sides. Never drop a phone finding
+        # in message text, a nonstandard identifier, or an external recheck.
+        value=entry.get(key)
+        if self.mask and not self.custom and isinstance(value,str):
+            if value.startswith('[TH_CALL_'):self.block()
+            elif re.fullmatch(r'call_[0-9a-f]{32}',value) and MASK.search(value):
+                entry[key]=self.alias('CALL',value)
+        return entry.get(key)
 
     def argument(self,value):
         # Tool arguments are often JSON inside JSON. Preserve escaping and typed values.
@@ -159,7 +183,7 @@ class Review:
                 if self.last_request and REDACTED.sub('',content).strip():self.responded=True
             elif REDACTED.sub('',content).strip():self.last_request=n
         if role=='tool':
-            cid=msg.get('toolCallId')
+            cid=self.call_id(msg,'toolCallId')
             self.last_output=n
             if isinstance(cid,str) and cid in self.calls:
                 del self.calls[cid]
@@ -172,7 +196,7 @@ class Review:
         for call in calls:
             if not isinstance(call,dict) or not isinstance(call.get('function'),dict):raise ValueError('Invalid tool call')
             self.last_call=n
-            cid=call.get('id')
+            cid=self.call_id(call,'id')
             if not isinstance(cid,str) or not cid.strip() or cid in self.known:
                 self.gaps.add(n)
                 self.counts['unmatched']+=1
@@ -207,3 +231,13 @@ class Review:
                     reply_after_request=self.last_reply>self.last_request,
                     masked=self.counts['masked'],aliases=self.counts['aliases'],blocked=self.findings,
                     unsure=sorted(tagged),unsure_count=len(unsure))
+
+class VerifiedView(Review):
+    """Index a byte-identical local copy for the viewer, never an edit or send."""
+    def __init__(self,r,index):
+        super().__init__(r,index=index)
+
+    def check(self,value):
+        # Role, media, structure and both document hashes remain mandatory.
+        # The current sensitive-text rules run again before every edit and draft.
+        return False

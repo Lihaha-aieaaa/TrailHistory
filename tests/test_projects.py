@@ -94,6 +94,15 @@ class Projects(unittest.TestCase):
         self.assertFalse((self.other/'links'/(r.fingerprint('ignored|one')+'.json')).exists())
         self.cmd('projects','restore','second')
         self.assertIn('second source',self.cmd('trace',key,cwd=self.second))
+    def test_corrupt_secondary_project_display_caches_do_not_hide_default(self):
+        self.add()
+        for file in ('files.json','heartbeat.json','last.json','codex.seen'):
+            (self.other/file).write_bytes(b'{"unfinished')
+        items=json.loads(self.cmd('projects','list','--json'))
+        self.assertEqual({it['name'] for it in items},{'default','second'})
+        self.assertEqual(next(it for it in items if it['name']=='second')['state'],'attention')
+        self.assertEqual((self.other/'files.json').read_bytes(),b'{"unfinished')
+
     def test_gui_snapshot_is_read_only_and_archiving_preserves_pause(self):
         self.add()
         self.cmd('--project','second','pause')

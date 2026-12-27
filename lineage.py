@@ -13,17 +13,30 @@ def role(e,roots=()):
 def key(value):
     return hashlib.sha256(value.encode()).hexdigest()[:10]
 
+def cursor(path):
+    try:
+        if not path.is_file() or path.is_symlink() or path.resolve()!=path or path.stat().st_nlink!=1:return {}
+        data=json.loads(path.read_text(encoding='utf-8'))
+    except (OSError,ValueError,RecursionError):return {}
+    if not isinstance(data,dict):return {}
+    if type(data.get('depth',0))!=int or not 0<=data.get('depth',0)<=64:return {}
+    if any(data.get(k) is not None and not isinstance(data[k],str) for k in
+           ('round','agent','session','mode','edge','parent','parent_round','parent_agent','group','trace',
+            'candidate_parent_session','candidate_parent_round','reported_model','role','confidence','call_id')):return {}
+    if 'time' in data and type(data['time'])!=int:return {}
+    if 'closed' in data and type(data['closed'])!=bool:return {}
+    return data
+
 def lookup(home,task,seen=(),cache=None):
-    if not re.fullmatch('[a-f0-9]{10}',task or '') or task in seen or len(seen)>64:return {}
+    if not isinstance(task,str) or not re.fullmatch('[a-f0-9]{10}',task) or task in seen or len(seen)>64:return {}
     if cache is not None and task in cache:
         link=cache[task]
         return link if len(seen)+link.get('depth',0)<=64 else {}
     path=home/'links'/(task+'.json')
-    if not path.is_file() or path.is_symlink() or path.resolve()!=path:
+    link=cursor(path)
+    if not link or link.get('round',task)!=task:
         if cache is not None:cache[task]={}
         return {}
-    link=json.loads(path.read_text(encoding='utf-8'))
-    if link.get('round',task)!=task:return {}
     link.setdefault('round',task)
     edge=link.get('edge')
     if link.get('agent')=='antigravity' and edge in ('native','unresolved') and link.get('mode')=='subagent':
@@ -51,8 +64,7 @@ def lookup(home,task,seen=(),cache=None):
 def resolve(home,kind,sid,task,mode,parent,manual,launcher,matched,group,inherit,upstream,native_round=None):
     def current(agent,session):
         path=home/'current'/key(agent+'|'+session)
-        if not path.is_file():return {}
-        entry=lookup(home,json.loads(path.read_text(encoding='utf-8')).get('round'))
+        entry=lookup(home,cursor(path).get('round'))
         return entry if entry.get('session')==session and entry.get('agent')==agent else {}
     native=mode=='subagent'
     owner={}
@@ -63,9 +75,15 @@ def resolve(home,kind,sid,task,mode,parent,manual,launcher,matched,group,inherit
     elif native:
         owner=current(kind,parent) if parent else {}
         # Native headers usually prove a session, but not which of multiple turns.
-        if owner and any(p.stem!=owner['round'] and row.get('agent')==kind and row.get('session')==parent
-                         for p in (home/'links').glob('*.json') for row in [json.loads(p.read_text(encoding='utf-8'))]):
-            owner={}
+        if owner:
+            for p in (home/'links').glob('*.json'):
+                if p.stem==owner['round'] or not re.fullmatch('[a-f0-9]{10}',p.stem):continue
+                row=cursor(p)
+                # A missing sibling cannot establish a unique parent. Retain only
+                # native session evidence until a precise turn is available.
+                if not row or (row.get('agent')==kind and row.get('session')==parent):
+                    owner={}
+                    break
     elif manual is not None:
         owner=lookup(home,manual)
     else:

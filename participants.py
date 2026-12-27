@@ -30,6 +30,11 @@ def spans(values):
 def intervals(items):
     return '  '.join(f'#{a}' if a==b else f'#{a}–{b}' for a,b in items)
 
+def coverage(patches,total):
+    """Count file changes (including repeated paths), never agents or lines."""
+    if not patches:return 'path'
+    return 'patch' if patches==total else 'partial'
+
 def work(e,test):
     if 'child_exit' in e:return 'failed' if e['child_exit'] else 'passed'
     if test:
@@ -67,9 +72,11 @@ def roster(turns,notes,t,names,model_label,client,check_labels):
 
     def describe(batch,first,tests):
         rows={}
-        def add(n,kind,title,evidence,activity,ident='',separate='',label='',detail=''):
+        def add(n,kind,title,evidence,activity,ident='',separate='',label='',detail='',proof=''):
             row=rows.setdefault((kind,title,ident,separate,label),dict(title=title,role=kind,id=ident,
                 role_text=label or t(*LABELS[kind]),label=turns[ident]['label'] if ident else '',facts=[],jobs=collections.defaultdict(list)))
+            if proof:
+                row['coverage']=proof if row.get('coverage',proof)==proof else 'partial'
             if evidence and evidence not in row['facts']:row['facts'].append(evidence)
             numbers=row['jobs'][activity,detail]
             if not numbers or n!=numbers[-1]:numbers.append(n)
@@ -106,13 +113,21 @@ def roster(turns,notes,t,names,model_label,client,check_labels):
                 child=hint.get('role')=='subagent'
                 main=hint.get('user_thread') and hint.get('role')=='desktop/IDE'
                 kind='child' if child else 'main' if main else 'candidate'
-                title=identity(hint['client'],hint.get('role'),hint.get('launcher'),hint.get('model'))
+                if hint.get('bound') and not hint.get('model'):
+                    title=client(hint['client'],hint.get('role'),hint.get('launcher'),t,names)
+                else:title=identity(hint['client'],hint.get('role'),hint.get('launcher'),hint.get('model'))
                 groups[hint['session'],kind,title,hint['evidence']].append(name)
             for (session,kind,title,why),matched in groups.items():
-                match=t('补丁匹配','Patch match','補丁相符') if why=='patch' else t('仅路径候选','Path only','僅路徑候選')
-                evidence=match+f" {len(matched)}/{len(paths)} · "+t('作者未核实','Author unverified','作者未核實')
+                proof=coverage(len(matched) if why=='patch' else 0,len(paths))
+                if why=='patch':
+                    match=t('补丁匹配','Patch match','補丁相符')
+                    basis=t('路径与新增内容相符','Path and added lines match','路徑與新增內容相符')
+                else:
+                    match=t('仅路径候选','Path only','僅路徑候選')
+                    basis=t('未核对内容','Content not verified','未核對內容')
+                evidence=match+f" {len(matched)}/{len(paths)} · "+basis
                 add(n,'candidate',title,evidence,'save',separate=session,label=t(*LABELS[kind]),
-                    detail=files_hint(matched,t) if len(matched)==1 else '')
+                    detail=files_hint(matched,t),proof=proof)
             for claim in claims:
                 title=names.get(claim['client'],t('未标客户端','Unspecified client','未標用戶端'))
                 title+=' · '+model_label(claim['model'] if claim['model']!='unknown' else '',t)

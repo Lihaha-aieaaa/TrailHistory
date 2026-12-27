@@ -327,6 +327,61 @@ class CollaborationTree(unittest.TestCase):
         self.assertNotIn('a'*12,str(cards))
         self.assertIn('Self-reported',cards[1]['evidence'])
 
+    def test_evidence_groups_show_file_coverage_not_agent_liveness(self):
+        view=r.extension('version_view')
+        tree=r.extension('agent_tree')
+        a=r.extension('associations')
+        target='pair-lab/maker.gd'
+        self.case.f.write_text('first')
+        one=r.snapshot('filesystem','local','change')
+        self.case.f.write_text('second')
+        (r.ROOT/'model.js').write_text('unlinked')
+        two=r.snapshot('filesystem','local','change')
+        a.record(r,[(sha,'codex','e'*12,'patch',target,'desktop/IDE','') for sha in (one,two)])
+        r.write(r.HOME/a.BINDING,dict(alias='e'*12,role='desktop/IDE',user_thread=True))
+        with patch.object(r,'open_rollout',side_effect=AssertionError),patch.object(r,'inventory',side_effect=AssertionError):
+            data=tree.build(r,view.tr('zh'))
+            rows=view.archive(r,view.tr('zh'))['rows']
+        self.assertEqual(len(data['rows']),1)
+        group=data['rows'][0]
+        self.assertEqual((group['state'],group['status']),('related','partial'))
+        self.assertIn('2/3',group['status_text'])
+        self.assertIn('主会话',group['title'])
+        self.assertNotIn('未报告型号',group['title'])
+        self.assertFalse(tree.select(data['rows'],'状态未确认'))
+        self.assertFalse(tree.select(data['rows'],'#1 部分匹配'))
+        self.assertTrue(tree.select(data['rows'],'#2 部分匹配'))
+        self.assertEqual(data['counts'],dict(children=0,recent=0,ended=0,unknown=0,pending=0))
+        full=next(row for row in rows if row['id']==one)['participants'][0]
+        self.assertEqual(full['role'],'candidate')
+        self.assertEqual(full['role_text'],'主对话')
+        self.assertEqual(full['coverage'],'patch')
+        self.assertNotIn('作者未核实',full['evidence'])
+        self.assertNotIn('未报告型号',full['title'])
+        self.assertIn('1/1',full['evidence'])
+        self.assertIn('1/2',rows[0]['participants'][0]['evidence'])
+        self.assertEqual(rows[0]['participants'][0]['coverage'],'partial')
+        a.record(r,[(two,'codex','e'*12,'patch','model.js','desktop/IDE','')])
+        self.assertEqual(tree.build(r,view.tr('en'))['rows'][0]['status'],'patch')
+
+    def test_path_only_and_missing_end_are_distinct(self):
+        view=r.extension('version_view')
+        tree=r.extension('agent_tree')
+        self.send('deepseek','helper05',turn=2,session_origin='subagent',parent_session='other',model='deepseek-flash')
+        self.case.f.write_text('saved')
+        sha=r.snapshot('filesystem','local','change')
+        r.extension('associations').record(r,[(sha,'codex','c'*12,'file','pair-lab/maker.gd','cli','')])
+        with patch.object(tree.time,'time',return_value=self.clock+3600):
+            data=tree.build(r,view.tr('zh'))
+        self.assertEqual(data['counts']['unknown'],1)
+        groups={row['status']:row for row in data['rows']}
+        self.assertEqual(set(groups),{'unknown','path'})
+        self.assertIn('缺结束回执',groups['unknown']['status_text'])
+        self.assertIn('路径',groups['path']['status_text'])
+        self.assertNotIn('补丁匹配',groups['path']['status_text'])
+        self.assertFalse(groups['path']['parent'])
+        self.assertEqual(tree.select(data['rows'],'缺结束回执')[0]['status'],'unknown')
+
     def test_card_matches_only_its_files_and_a_safe_check_label(self):
         view=r.extension('version_view')
         self.case.f.write_text('two updates')

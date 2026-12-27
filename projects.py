@@ -98,7 +98,22 @@ def overview(r,records):
     adapters=r.extension('adapters')
     for name,cfg in {'default':r.CFG,**records}.items():
         home=r.HOME if name=='default' else directory(r,name)
-        beat=r.read(home/'heartbeat.json',{})
+        # A torn per-project display cache cannot suppress other projects or
+        # silently turn a broken policy file into an empty authorization.
+        damaged=False
+        def display(path):
+            nonlocal damaged
+            obj=r.cached(path)
+            if obj is None:
+                if path.exists():damaged=True
+                return {}
+            if 'time' in obj and type(obj['time']) not in (int,float):
+                damaged=True
+                return {}
+            return obj
+        beat=display(home/'heartbeat.json')
+        count=len(display(home/'files.json'))
+        changed=display(home/'last.json').get('time')
         health='running' if 0<=time.time()-beat.get('time',0)<16 else 'offline'
         if (any(home.glob('*.issue')) or (home/'reset.json').exists()
                 or (health=='running' and beat.get('version')!=r.VERSION)):health='attention'
@@ -115,19 +130,20 @@ def overview(r,records):
         for key in hooks+optional:
             received=[]
             for label,_ in adapters.surfaces(key):
-                stamp=r.read(home/(label+'.seen'),{}).get('time')
+                stamp=display(home/(label+'.seen')).get('time')
                 if type(stamp) in (int,float) and 0<stamp<32503680000:
                     seen[label]=stamp
                     received.append(stamp)
             summary.append(dict(id=key,title=adapters.CLIENTS[key].title,received=max(received,default=None)))
+        if damaged and health not in ('paused','archived'):health='attention'
         rows.append(dict(name=name,root=cfg['root'],hooks=hooks,protection=guard,
                          traceReview=not (cfg.get('demo') or cfg.get('archived')),
                          scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
                          exclusions=cfg.get('excluded_files',[]),clientEvents=seen,optionalClients=optional,clientSummary=summary,
                          include_top=bool(cfg.get('include_top')),sync=bool(cfg.get('repo')),state=health,
-                         files=len(r.read(home/'files.json',{})),mode=beat.get('mode'),
+                         files=count,mode=beat.get('mode'),
                          counts=beat.get('counts'),updated=beat.get('time'),build=beat.get('build'),
-                         sources=bool(readers),lastChange=r.read(home/'last.json',{}).get('time'),
+                         sources=bool(readers),lastChange=changed,
                          captureBlocked=(home/'capture.issue').is_file(),associated=(home/'association.json').is_file()))
     return rows
 

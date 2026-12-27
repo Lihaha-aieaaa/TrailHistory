@@ -203,6 +203,13 @@ def uninstall(cfg):
         if hasattr(r.extension('startup'),'shortcut'):r.extension('startup').shortcut(r,home,tx,remove=True)
         tx.pop_all()
     print('Archive preserved and paused:',base,'\nRemove any manually registered DeepSeek plugin separately.')
+def check_redaction(stores,folder):
+    # Do not swap modules under a running worker. Older releases have no lock.
+    path=folder/'redacting.lock'
+    require(not host.linked(path),'Linked redaction lock')
+    try:stores.enter_context(host.locked(path,timeout=0))
+    except TimeoutError:raise SystemExit('本机正在清洗会话，请完成后再升级。') from None
+
 def upgrade(claude=False,github=None,expected=None,enable=()):
     cfg=json.loads((base/'settings.json').read_text())
     require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3','0.7.0-beta.4','0.7.0-beta.5','0.7.0-beta.6','0.7.0','0.8.0','0.9.0','1.0.0-rc.1','1.0.0-rc.2','1.0.0-rc.3','1.0.0-rc.4',manifest['version']),'Unsupported version')
@@ -233,6 +240,7 @@ def upgrade(claude=False,github=None,expected=None,enable=()):
             # installer's locks and read-only cleanup before swapping files.
             old.host=host
             with contextlib.ExitStack() as stores,old.lock('push.lock'),old.lock('capture.lock'):
+                check_redaction(stores,base)
                 if (base/'projects.json').exists():
                     registry=old.extension('projects')
                     records=registry.entries(old)
@@ -240,6 +248,7 @@ def upgrade(claude=False,github=None,expected=None,enable=()):
                     for name,record in records.items():
                         project=registry.bind(old,name)
                         project.host=host
+                        check_redaction(stores,project.HOME)
                         for key in ('watch.lock','push.lock','capture.lock'):
                             stores.enter_context(project.lock(key))
                         upgraded[name]=scope.migrate(record,project)
