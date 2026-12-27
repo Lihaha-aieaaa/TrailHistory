@@ -108,7 +108,11 @@ def forget(r):
     with r.lock('readers.lock'),r.lock('capture.lock'):
         for k in (INDEX,BINDING):
             if r.host.linked(r.HOME/k):raise ValueError('Linked association state')
-        redraw=(r.HOME/INDEX).exists() and (r.HOME/'latest.html').is_file()
+        page=r.HOME/'latest.html'
+        redraw=(r.HOME/INDEX).exists() and page.is_file()
+        # Invalidate the local cache even if rebuilding it fails or a new
+        # snapshot supersedes it. Never leave a revoked alias on disk.
+        if redraw:page.unlink()
         for k in (INDEX,BINDING):(r.HOME/k).unlink(missing_ok=True)
         r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
         r.notice('association')

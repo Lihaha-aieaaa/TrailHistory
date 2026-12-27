@@ -158,16 +158,16 @@ def preview(r,group=None,task_id=None):
 def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=None):
     if group and not re.fullmatch('[a-zA-Z0-9_-]{1,24}',group):raise ValueError('invalid task')
     if not auto:out=export_parent(r,out)
-    # Pin the bare object store against compaction for exports. Capture only
-    # needs to be locked while reading the index of commits.
-    with r.lock('capture.lock' if auto else 'push.lock'):
+    # Pin retained objects against compaction/cleanup, but never block new
+    # snapshots while rendering HTML or running the privacy scanner.
+    with r.lock('push.lock'):
         r.extension('storage').guard(r)
-        def collect():
+        with r.lock('capture.lock'):
             actions=r.extension('actions')
-            return history(r,local=auto),actions.project(actions.load(r)),r.read(r.HOME/'graph.json',{}).get('revision',0)
-        if auto:events,evidence,revision=collect()
-        else:
-            with r.lock('capture.lock'):events,evidence,revision=collect()
+            events=history(r,local=auto)
+            evidence=actions.project(actions.load(r))
+            revision=r.read(r.HOME/'graph.json',{}).get('revision',0)
+            if auto:head=r.reconcile()['head']
         tasks=r.extension('tasks')
         first=1
         if group or task_id is not None:
@@ -188,13 +188,18 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
             except (OSError,ValueError,TypeError) as exc:r.notice('association',exc)
             with tempfile.TemporaryDirectory(dir=r.HOME) as tmp:
                 path=Path(tmp)
-                obj=dict(trailhistory_version=r.VERSION,steps=events,base=events[0]['parent'] if events else None,head=r.head(),
+                obj=dict(trailhistory_version=r.VERSION,steps=events,base=events[0]['parent'] if events else None,head=head,
                          complete_range=not (r.HOME/'history.git/shallow').exists())
                 obj.update(info)
                 r.extension('timeline').document(path,obj,None,True,data,r.extension('languages'),task_data,assessment,r.extension('artwork').mark())
                 r.scan(path)
-                os.replace(path/'index.html',r.HOME/'latest.html')
-                return obj['head']
+                # Never resurrect a forgotten association or overwrite a newer
+                # timeline. The watcher will retry from the current snapshot.
+                with r.lock('capture.lock'):
+                    if (r.reconcile()['head']!=head or
+                            r.read(r.HOME/'graph.json',{}).get('revision',0)!=revision):return None
+                    os.replace(path/'index.html',r.HOME/'latest.html')
+                return head
         out.mkdir(mode=0o700,parents=True,exist_ok=True)
         prefix=('task-'+task_id if task_id else 'group-'+group if group else 'project')
         dest=out/(prefix+'-'+events[-1]['commit'][:10]+('-v10-'+info['build']+'-'+str(revision)+('-source' if standalone else '')))

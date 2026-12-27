@@ -286,6 +286,17 @@ class AssociationTests(unittest.TestCase):
         with patch.object(r,'open_rollout',side_effect=AssertionError):
             self.lineage.forget(r)
         self.assertNotIn(alias,(r.HOME/'latest.html').read_text())
+    def test_forget_drops_old_page_even_when_rebuild_is_rejected(self):
+        self.tool()
+        self.change()
+        self.lineage.bind(r,self.path,history=True)
+        page=r.HOME/'latest.html'
+        page.write_text(self.lineage.token(r,'codex',self.sid))
+        with patch.object(r,'scan',side_effect=r.SourceBlocked('fixture')):
+            with self.assertRaises(r.SourceBlocked):self.lineage.forget(r)
+        self.assertFalse(page.exists())
+        self.assertFalse(self.lineage.status(r)['linked'])
+
     def test_resume_skips_a_call_from_the_pause(self):
         self.lineage.bind(r,self.path)
         r.command(['pause'])

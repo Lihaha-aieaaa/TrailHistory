@@ -174,6 +174,51 @@ class Watch(unittest.TestCase):
             self.assertTrue((r.HOME/'latest.html').is_file())
             self.assertEqual(build.call_count,1)
 
+    def test_report_scan_allows_capture_and_drops_obsolete_pages(self):
+        from unittest.mock import patch
+        case=test_recorder.Pilot()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        report=r.extension('report')
+        page=r.HOME/'latest.html'
+        page.write_text('previous verified page')
+        scan=r.scan
+        for change in ('source','association'):
+            scanned=[]
+            def interleave(directory):
+                if (directory/'index.html').is_file():
+                    scanned.append(1)
+                    # Probe the real lock at the scan boundary, without timing assumptions.
+                    with r.host.locked(r.HOME/'capture.lock',timeout=0):
+                        self.assertEqual(r.reconcile()['head'],r.head())
+                    if change=='source':
+                        case.f.write_text('changed while checking the report')
+                        self.assertTrue(r.snapshot('filesystem','local','change'))
+                    else:
+                        # No cached hints yet, but forgetting a binding invalidates an in-flight page.
+                        r.write(r.HOME/'association.json',dict(checked=0))
+                        r.extension('associations').forget(r)
+                scan(directory)
+            with patch.object(r,'scan',side_effect=interleave):
+                self.assertIsNone(report.build(r,None,r.HOME,True))
+            self.assertEqual(scanned,[1])
+            self.assertEqual(page.read_text(),'previous verified page')
+        self.assertEqual(report.build(r,None,r.HOME,True),r.head())
+        self.assertIn('maker.gd',page.read_text())
+
+    def test_rejected_report_never_replaces_last_verified_page(self):
+        from unittest.mock import patch
+        case=test_recorder.Pilot()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        page=r.HOME/'latest.html'
+        page.write_text('previous verified page')
+        with patch.object(r,'scan',side_effect=r.SourceBlocked('fixture')) as check:
+            with self.assertRaises(r.SourceBlocked):
+                r.extension('report').build(r,None,r.HOME,True)
+        self.assertEqual(check.call_count,1)
+        self.assertEqual(page.read_text(),'previous verified page')
+
     def test_stop_waits_for_report(self):
         import threading
         from unittest.mock import patch
