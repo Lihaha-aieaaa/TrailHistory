@@ -158,6 +158,13 @@ def guard_panel(window,selected,language,changed):
     return local_module('file_guard_panel').open_panel(window,target.ROOT.name,target.ROOT,language,
         m.load,m.protect,m.save_copy,m.acknowledge,m.remove,changed,m.purge,m.restore,m.save_previous,m.revision)
 
+def traces_panel(window,selected):
+    runtime=desktop_runtime()
+    target=runtime.extension('projects').bind(runtime,selected)
+    if not hasattr(target.extension('share'),'require_project'):
+        raise ValueError('请先点击「检查并安装更新」。')
+    return target.extension('connections').open_panel(window,target,None,None,traces_only=True)
+
 def cleanup_panel(window,tr,selected='default',language='zh'):
     from tkinter import messagebox
     # An earlier installation only knows the old CLI reset. Never fall back to it.
@@ -210,26 +217,34 @@ def main():
     pref=languages.preference()
     language=tk.StringVar(value=languages.NAMES[languages.read(pref)])
     def code():return next(k for k,v in languages.NAMES.items() if v==language.get())
-    if panel and sys.argv[4:5]==['--protected']:
-        # Show only this project's protection panel. The command line cannot
-        # select files or perform any operation.
+    def tr(text):
+        return languages.translate(code(),text)
+    def error(typ,exc,tb):
+        message=str(exc)
+        if 'Busy: watch.lock' in message:
+            message='后台仍在完成写入。请稍后重试。如果正在升级，请从同一安装包重试。'
+        messagebox.showerror('TrailHistory',tr(message),parent=window)
+    window.report_callback_exception=error
+    if panel and sys.argv[4:5] in (['--protected'],['--traces']):
+        # A shortcut may open a project panel, never choose files or send data.
         window.withdraw()
-        protected=guard_panel(window,sys.argv[3],code(),window.destroy)
+        if sys.argv[4]=='--traces':
+            child=traces_panel(window,sys.argv[3])
+            child.bind('<Destroy>',lambda e:window.after_idle(window.destroy) if e.widget is child else None)
+        else:child=guard_panel(window,sys.argv[3],code(),window.destroy)
         if sys.argv[5:]==['--check-panel']:
             window.update()
-            if not protected.winfo_viewable():raise ValueError('Missing protection panel')
-            window.after(80,window.destroy)
+            if not child.winfo_viewable():raise ValueError('Missing project panel')
+            window.after(80,child.destroy if sys.argv[4]=='--traces' else window.destroy)
         window.mainloop()
         return
     top=ttk.Frame(window,style='Paper.TFrame',padding=(18,10))
     top.pack(fill='x')
     ttk.Label(top,image=window.trail_icons[1],style='Paper.TLabel').pack(side='left')
     ttk.Label(top,text='TrailHistory',style='Trail.TLabel').pack(side='left',padx=(8,12))
-    ttk.Label(top,text='v'+VERSION,style='Meta.TLabel').pack(side='left')
+    ttk.Label(top,text='v'+VERSION+'  ·  build '+str(PACKAGE['build']),style='Meta.TLabel').pack(side='left')
     switch=ttk.Combobox(top,textvariable=language,values=list(languages.NAMES.values()),width=12,state='readonly')
     switch.pack(side='right',padx=6)
-    def tr(text):
-        return languages.translate(code(),text)
     def switch_language(event):
         languages.save(pref,code())
         if (STORE/'settings.json').exists():manage()
@@ -280,8 +295,10 @@ def main():
             return json.loads(result.stdout)
         timelines[name]=local_module('desktop_timeline').open_window(
             window,project_titles.get(name,name),language,load,lambda:open_report(name,language),graph,
-            (lambda:guard_panel(timelines[name],name,language,manage)) if name in guard_projects else None)
+            (lambda:guard_panel(timelines[name],name,language,manage)) if name in guard_projects else None,
+            (lambda:traces_panel(timelines[name],name)) if name in trace_projects else None)
     guard_projects=set()
+    trace_projects=set()
     project_titles={}
     def open_report(name,language):
         home=STORE if name=='default' else STORE/'projects'/name
@@ -373,6 +390,8 @@ def main():
         project_titles.update({k:Path(v['root']).name for k,v in rows.items()})
         guard_projects.clear()
         guard_projects.update(k for k,v in rows.items() if v.get('protection') and v['state']!='archived')
+        trace_projects.clear()
+        trace_projects.update(k for k,v in rows.items() if v.get('traceReview'))
         state={'legacy':'需要更新','attention':'需要检查','archived':'已归档','running':'后台运行中','offline':'后台未响应','paused':'已暂停'}
         def select(name):
             current.set(name)
@@ -388,14 +407,16 @@ def main():
         controls,body=dashboard.overview(frame,rows,current.get(),state,tr,select)
         for title,command in ([('添加项目…',add)] if managed else [])+[('刷新',manage)]:
             ttk.Button(controls,text=tr(title),command=command,style='Quiet.TButton' if title=='刷新' else 'TButton').pack(fill='x',pady=3)
-        main=line(body,(15,18))
-        action(main,'打开时间线',open_page,'Primary.TButton')
+        primary=[(tr('打开时间线'),open_page,'Primary.TButton')]
+        secondary=[]
+        if row['name'] in trace_projects:
+            primary.append((tr('上传轨迹…'),lambda:traces_panel(window,row['name']),'Share.TButton'))
         archived=row['state']=='archived'
         protection=row.get('protection')
         if protection and not archived:
             alert=protection['issue'] or protection['unread']>0
             def open_guard():return guard_panel(window,row['name'],code(),manage)
-            action(main,'检查重点文件…' if alert else '重点文件保护…',open_guard,'Risk.TButton' if alert else 'TButton')
+            secondary.append((tr('检查重点文件…' if alert else '重点文件保护…'),open_guard,'Risk.TButton' if alert else 'TButton'))
         if modern and not archived:
             paused=row['state']=='paused'
             def toggle():
@@ -404,7 +425,8 @@ def main():
                     return
                 run(cli,'--project',current.get(),'resume' if paused else 'pause')
                 manage()
-            action(main,'继续此项目' if paused else '暂停此项目',toggle)
+            secondary.append((tr('继续此项目' if paused else '暂停此项目'),toggle,'TButton'))
+        dashboard.toolbar(body,primary,secondary)
         if row.get('captureBlocked') and not archived and (STORE/'privacy.py').is_file():
             warning=line(body)
             note(warning,tr('源码留档被拦截。提示词仍可能单独记录。'))
@@ -412,13 +434,12 @@ def main():
         details,exports,settings=dashboard.sections(body,tr,active_tab)
         path=Path(row['root'])
         display='~/'+path.relative_to(HOME).as_posix() if path.is_relative_to(HOME) else str(path)
-        note(details,display if len(display)<85 else display[:27]+'…'+display[-55:])
         if modern:
-            scope_row=line(details)
-            action(scope_row,'范围与活动…',lambda:scope_panel(window,row,tr))
-            if not archived and (STORE/'client_check.py').is_file():
-                action(scope_row,'验证接入…',lambda:dashboard.verify_clients(window,row,run,cli,tr))
-            if managed and not archived:action(scope_row,'GitHub Actions…',lambda:dashboard.actions_panel(window,row,run,cli,tr))
+            scope_actions=[(tr('范围与活动…'),lambda:scope_panel(window,row,tr))]
+            if managed and not archived:
+                scope_actions.append((tr('GitHub Actions…'),lambda:dashboard.actions_panel(window,row,run,cli,tr)))
+            dashboard.action_group(details,tr('项目留档'),scope_actions,info=display)
+        else:dashboard.action_group(details,tr('项目留档'),[],info=display)
         if modern and not archived:
             seen=row.get('clientEvents',{})
             latest=max(seen,key=seen.get,default=None)
@@ -427,17 +448,14 @@ def main():
                         for ident,surface in catalog.surfaces(key) if ident==latest),latest)
             event=(label+'  '+time.strftime('%m-%d %H:%M',time.localtime(seen[latest]))
                    if latest else tr('尚无事件'))
-            note(details,tr('最近事件')+'    '+event+
-                 ('    /    '+tr('已关联一个对话') if row.get('associated') else ''))
-            session=line(details)
+            session=[]
             if installed>=updater.version('0.9.0'):
-                action(session,'原始会话…',lambda:dashboard.originals_panel(window,row,run,cli,tr))
+                session.append((tr('原始会话…'),lambda:dashboard.originals_panel(window,row,run,cli,tr)))
             if (STORE/'associations.py').is_file():
-                action(session,'跨目录关联…',lambda:dashboard.association_panel(window,row,run,cli,tr))
+                session.append((tr('跨目录关联…'),lambda:dashboard.association_panel(window,row,run,cli,tr)))
+            dashboard.action_group(details,tr('会话来源'),session,info=tr('最近事件')+'  '+event+
+                ('  ·  '+tr('已关联一个对话') if row.get('associated') else ''))
         def connect():
-            if not (STORE/'connections.py').exists():
-                messagebox.showinfo(tr('需要更新'),tr('请先点击「检查并安装更新」。'))
-                return
             r=desktop_runtime()
             def change(*args):
                 restart=cfg['manual'] and not cfg.get('autostart') and updater.platform_host().stop_watcher(STORE,for_upgrade=True)
@@ -447,15 +465,20 @@ def main():
                     if restart:run(STORE/'recorder.py','start')
             r.extension('connections').open_panel(window,r,change,manage)
         if not archived:
-            clients=line(details)
-            action(clients,'Kimi、ZCode、DeepSeek…',lambda:dashboard.clients_panel(window,row,run,cli,tr,manage,catalog))
-            if not custom and current.get()=='default':action(clients,'项目钩子与分享…',connect)
+            clients=[]
+            if 'optionalClients' in row:
+                clients.append((tr('客户端权限…'),lambda:dashboard.clients_panel(window,row,run,cli,tr,manage,catalog)))
+            if not custom and current.get()=='default' and (STORE/'connections.py').is_file():clients.append((tr('项目钩子与分享…'),connect))
             elif (STORE/'privacy_search.py').is_file():
                 def review_only():
                     root=desktop_runtime()
                     target=root.extension('projects').bind(root,row['name'])
                     target.extension('connections').open_panel(window,target,None,None,review_only=True)
-                action(clients,'本地隐私复核…',review_only)
+                clients.append((tr('本地隐私复核…'),review_only))
+            verify=None
+            if modern and (STORE/'client_check.py').is_file():
+                verify=(tr('验证接入…'),lambda:dashboard.verify_clients(window,row,run,cli,tr))
+            if clients or verify:dashboard.action_group(details,tr('客户端接入'),clients,shortcut=verify)
         def export():
             if not messagebox.askyesno(tr('导出独立报告'),tr('包含已留档的基线源码、补丁和事件。请先检查隐私与分享权限。')):return
             target=filedialog.askdirectory(parent=window,title=tr('选择本地导出目录'))
@@ -473,7 +496,7 @@ def main():
         action(replay_row,'从独立报告还原源码',replay)
         note(settings,tr('项目')+'  ·  '+row['name'])
         project_actions=line(settings)
-        if (STORE/'cleanup.py').is_file() and not archived:
+        if not archived and all((STORE/f).is_file() for f in ('cleanup.py','owner_check.py','segments.py')):
             action(project_actions,'管理本地记录…',lambda:cleanup_panel(window,tr,current.get(),code()))
         if managed and row['name']!='default':
             def archive():
@@ -501,12 +524,6 @@ def main():
         if not newer and not scheduled and cfg.get('updates') and (STORE/'update.py').exists():
             scheduled=True
             subprocess.Popen([cfg['python'],'-IB',STORE/'update.py','--scheduled'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    def error(typ,exc,tb):
-        message=str(exc)
-        if 'Busy: watch.lock' in message:
-            message='后台仍在完成写入。请稍后重试。如果正在升级，请从同一安装包重试。'
-        messagebox.showerror('TrailHistory',tr(message),parent=window)
-    window.report_callback_exception=error
     if (STORE/'settings.json').exists():
         manage()
     else:

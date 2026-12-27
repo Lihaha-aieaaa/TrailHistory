@@ -14,6 +14,7 @@ WORDS={
     '未找到对应的协作记录。':('The linked turn is unavailable.','找不到對應的協作記錄。'),
     '清除搜索后可收起命中路径。':('Clear the search to collapse matching paths.','清除搜尋後可收合相符路徑。'),
     '重点文件保护…':('Protected files…','重點檔案保護…'),
+    '上传轨迹…':('Upload traces…','上傳軌跡…'),
     '参与者与分工':('Participants and work','參與者與分工'),
     '空格组合搜索，如 #20–26 DeepSeek 编辑':('Combine terms, e.g. #20–26 DeepSeek edit','以空格組合搜尋，例如 #20–26 DeepSeek 編輯'),
     '全部分支':('All branches','所有分支'),
@@ -78,24 +79,25 @@ def rounded(canvas,left,top,right,bottom,radius,**style):
                           right,bottom-radius,right,bottom,right-radius,bottom,left+radius,bottom,
                           left,bottom,left,bottom-radius,left,top+radius,left,top,smooth=True,**style)
 
-def open_window(parent,title,lang,load,report,agents,protect=None):
+def open_window(parent,title,lang,load,report,agents,protect=None,traces=None):
     # Headless installations import every runtime module during setup.
     from tkinter import Toplevel
     class Timeline(TimelineView,Toplevel):
         pass
-    return Timeline(parent,title,lang,load,report,agents,protect)
+    return Timeline(parent,title,lang,load,report,agents,protect,traces)
 
 def option(key,value):
     # A tracked path or branch may itself look like an option to argparse.
     return (key+'='+value,) if value.startswith('-') else (key,value)
 
 class TimelineView:
-    def __init__(self,parent,title,lang,load,report,agents,protect=None):
+    def __init__(self,parent,title,lang,load,report,agents,protect=None,traces=None):
         import tkinter as tk
         from tkinter import font,ttk
         super().__init__(parent)
         self.agents=agents
         self.protect=protect
+        self.traces=traces
         self.load=load
         self.lang=lang
         self.rows=[]
@@ -170,6 +172,9 @@ class TimelineView:
         self.refresh.pack(side='right',padx=(6,8))
         self.guide_button=ttk.Button(actions,text=self.tr('复制协作提示词'),width=0,command=self.copy_guide)
         self.guide_button.pack(side='right')
+        if self.traces:
+            self.traces_button=ttk.Button(actions,text=self.tr('上传轨迹…'),width=0,command=self.traces)
+            self.traces_button.pack(side='right',padx=(0,6))
         # Protection applies to the project, not the selected version. The
         # toolbar already moves its actions to a second row on compact screens.
         if self.protect:

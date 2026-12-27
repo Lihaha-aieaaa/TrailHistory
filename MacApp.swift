@@ -88,6 +88,7 @@ struct FileProtectionInfo: Decodable {
 
 struct Project: Decodable {
     let protection: FileProtectionInfo?
+    let traceReview: Bool?
     let name, root, state: String
     let files: Int
     let sync: Bool
@@ -205,6 +206,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     var openTitle: String { t("打开 TrailHistory","Open TrailHistory","打開 TrailHistory") }
     var manageTitle: String { t("管理项目…","Manage projects…","管理專案…") }
     var timelineTitle: String { t("打开时间线","Open timeline","打開時間軸") }
+    var tracesTitle: String { t("上传轨迹…","Upload traces…","上傳軌跡…") }
     var quitTitle: String { t("退出界面，保留后台留档","Quit interface, keep recording","結束介面，保留背景留檔") }
     var protectedTitle: String { t("重点文件保护…","Protected files…","重點檔案保護…") }
     func state(_ project: Project) -> String {
@@ -299,7 +301,10 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         if let project = item.representedObject as? Project { openTimeline(project) }
     }
     @objc func protectedFromMenu(_ item: NSMenuItem) {
-        if let project = item.representedObject as? Project { openManager(project.name, protection: true) }
+        if let project = item.representedObject as? Project { openManager(project.name, panel:.protected) }
+    }
+    @objc func tracesFromMenu(_ item: NSMenuItem) {
+        if let project = item.representedObject as? Project { openManager(project.name, panel:.traces) }
     }
     @objc func toggleFromMenu(_ item: NSMenuItem) {
         if let project = item.representedObject as? Project { toggle(project) }
@@ -357,6 +362,9 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             let parent = item(project.title+"   ·   "+state(project),nil)
             let actions = NSMenu()
             actions.addItem(item(timelineTitle,#selector(openFromMenu(_:)),project:project))
+            if project.traceReview == true {
+                actions.addItem(item(tracesTitle,#selector(tracesFromMenu(_:)),project:project))
+            }
             if project.protection != nil {
                 actions.addItem(item(protectedTitle,#selector(protectedFromMenu(_:)),project:project))
             }
@@ -368,9 +376,10 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         if store != nil { menu.addItem(item(manageTitle,#selector(manage))) }
         menu.addItem(item(quitTitle,#selector(quit)))
     }
-    func openManager(_ name: String, protection: Bool = false) {
+    enum Panel: String { case settings="", protected="--protected", traces="--traces" }
+    func openManager(_ name: String, panel: Panel = .settings) {
         guard let store else { return }
-        let key = protection ? name : ""
+        let key = panel == .settings ? "" : panel.rawValue+"/"+name
         if let child = panels[key], child.isRunning {
             NSRunningApplication(processIdentifier:child.processIdentifier)?.activate(options:[.activateIgnoringOtherApps])
             return
@@ -378,7 +387,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let child = Process()
         child.executableURL = python
         child.currentDirectoryURL = resources
-        child.arguments = ["-IB",resources.appendingPathComponent("launcher.py").path,"--mac-panel",store.lastPathComponent,name] + (protection ? ["--protected"] : [])
+        child.arguments = ["-IB",resources.appendingPathComponent("launcher.py").path,"--mac-panel",store.lastPathComponent,name] + (panel == .settings ? [] : [panel.rawValue])
         child.standardError = FileHandle.nullDevice
         child.standardOutput = FileHandle.nullDevice
         child.terminationHandler = { [weak self] task in
@@ -389,7 +398,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
                     self.alert(self.t("管理窗口打开失败。请检查应用包和本地安装。","Cannot open manager. Check the app bundle and local installation.","管理視窗開啟失敗。請檢查應用程式和本機安裝。"))
                 }
                 self.refresh()
-                if !protection { self.show() }
+                if panel == .settings { self.show() }
             }
         }
         do { try child.run(); panels[key] = child }
@@ -409,7 +418,9 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let graph = HistoryWindow(project:project,language:language,historyFolder:folder,request:{ [weak self] args,done in
             self?.invoke(["--project",key,"timeline","--lang",self?.language ?? "zh"]+args,done)
         },report:{ [weak self] in self?.openReport(project) },protect:{ [weak self] in
-            self?.openManager(key,protection:true)
+            self?.openManager(key,panel:.protected)
+        },traces:{ [weak self] in
+            self?.openManager(key,panel:.traces)
         },closed:{ [weak self] in
             self?.timelines[key] = nil
         })
@@ -524,6 +535,14 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let mode = NSImageView(image:NSImage(systemSymbolName:symbol,accessibilityDescription:storage) ?? NSImage())
         mode.contentTintColor = secondary
         let headline = stack([name,health,spacer(),stack([mode,storageLabel],spacing:5)])
+        if project.traceReview == true {
+            let upload = Click(tracesTitle,symbol:"square.and.arrow.up") { [weak self] in
+                self?.openManager(project.name,panel:.traces)
+            }
+            upload.toolTip = "CommonTraces · " + project.title
+            upload.setContentCompressionResistancePriority(.required, for:.horizontal)
+            headline.addArrangedSubview(upload)
+        }
         let count = "\(project.files) " + t("个文件",project.files == 1 ? "file" : "files","個檔案")
         let extra = project.associated == true ? "    ·    " + t("已关联对话","Conversation linked","已關聯對話") : ""
         var detail = count
@@ -540,7 +559,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         if project.state != "archived" {
             if let info = project.protection {
                 let protect = Click(protectedTitle,symbol:info.alert ? "exclamationmark.shield.fill" : "shield") { [weak self] in
-                    self?.openManager(project.name, protection: true)
+                    self?.openManager(project.name,panel:.protected)
                 }
                 protect.toolTip = t("正在盯防的文件数 ","Files monitored ","監看檔案數 ") + String(info.watching)
                 actions.addArrangedSubview(protect)
@@ -670,7 +689,9 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             let enabled = status.button?.image != nil && status.menu?.delegate != nil && !issue && sizesOK
                 && actions.count == projects.filter({ $0.state != "archived" }).count
                 && zip(actions,projects.filter { $0.state != "archived" }).allSatisfy { action, project in
-                    action.submenu?.items.count == (project.protection == nil ? 2 : 3)
+                    let menu=action.submenu
+                    return menu?.items.count == (project.protection == nil ? 2 : 3) + (project.traceReview == true ? 1 : 0)
+                        && (menu?.item(withTitle:tracesTitle) != nil) == (project.traceReview == true)
                 }
             print("Native window",Int(content.bounds.width),"x",Int(content.bounds.height),
                   "projects", projects.count, "submenus", actions.count, "layout",sizesOK, "ok", enabled)

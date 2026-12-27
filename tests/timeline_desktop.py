@@ -130,8 +130,8 @@ def test(src):
                 style.configure('TLabel',foreground='#eef3fc')
                 style.configure('Meta.TLabel',foreground='#a9b5cc')
             replies.update(guide=ok,context=local,agents=tree(),step=key,revision='',stats='1 active · 1 finished')
-            protect=Mock()
-            view=desktop.open_window(root,'Example project',language,loader,lambda:calls.append(('report',)),graph,protect)
+            protect,traces=Mock(),Mock()
+            view=desktop.open_window(root,'Example project',language,loader,lambda:calls.append(('report',)),graph,protect,traces)
             clipboard=Mock()
             view.clipboard_clear=clipboard.clear
             view.clipboard_append=clipboard.append
@@ -144,6 +144,12 @@ def test(src):
             assert protection.winfo_width()>=protection.winfo_reqwidth()
             protection.invoke()
             protect.assert_called_once_with()
+            upload=view.traces_button
+            assert upload.winfo_ismapped() and upload.cget('text')==view.tr('上传轨迹…')
+            assert upload.winfo_width()>=upload.winfo_reqwidth()
+            traces.assert_not_called()
+            upload.invoke()
+            traces.assert_called_once_with()
             assert len(view.rows)==1500 and view.selected==0
             assert not view.context_buttons and not clipboard.mock_calls
             assert view.guide_button.winfo_width()>=view.guide_button.winfo_reqwidth()

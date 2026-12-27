@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 VERSION='1.0.0-rc.5'
-RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','milestones.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
+RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','milestones.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -271,7 +271,8 @@ def round_link(kind,task,data,start):
             existing=record_model(kind,sid,task,model)
             if not existing:return None
         if not start:return existing
-    if (start and data.get('turn_id') not in (None,'') and (HOME/'trimmed.json').exists()
+    # A late tool receipt or stop must not recreate a fully dismissed turn.
+    if ((start or not existing) and data.get('turn_id') not in (None,'') and (HOME/'trimmed.json').exists()
             and extension('segments').dismissed(context(),kind,task)):
         return None
     adapters=extension('adapters')
@@ -312,7 +313,8 @@ def round_link(kind,task,data,start):
         if not existing and data.get('hook_event_name') in ('Stop','Interrupt'):link['end_only']=True
         prior=existing.get('reported_model')
         if model or prior:link['reported_model']='multiple' if model and prior and model!=prior else model or prior
-        if existing.get('bridge_gap'):link['bridge_gap']=True
+        for field in ('bridge_gap','attempts','attempts_truncated'):
+            if field in existing:link[field]=existing[field]
         if launcher:link['local_launcher']=launcher
         edge=link['edge']
         link.update(extension('originals').reference(context(),kind,data))
@@ -538,17 +540,19 @@ def record(kind,data,metadata_only=False):
         e=event(kind,data)
         link=round_link(kind,e[1],data,e[2]=='start')
         if link is None:return  # repeated delivery of this exact prompt in the same turn
+        child_check=None
         if link and extension('adapters').CLIENTS[kind].rollout and data.get('hook_event_name') in ('PostToolUse','Stop'):
             calls=extension('calls')
             if data.get('_spawned'):
                 with lock('capture.lock'):calls.observe(context(),'spawn:'+data['_spawned'],'parent',e[1])
-            else:calls.complete(context(),link,data)
+            else:child_check=calls.complete(context(),link,data)
         if link and data.get('hook_event_name') in ('PreToolUse','PostToolUse'):
             calls=extension('calls')
             sid=extension('adapters').launch_session(kind,data,link)
             cid=calls.identifier(kind,sid,data.get('tool_use_id'))
             if cid and (data.get('hook_event_name')=='PreToolUse' or e[2] in ('test','shell')):
-                with lock('capture.lock'):calls.observe(context(),cid,'parent',e[1])
+                attempt=extension('invocations').receipt(extension('adapters'),kind,data,sid,calls.identifier) if data.get('invocation') else None
+                with lock('capture.lock'):calls.observe(context(),cid,'parent',e[1],attempt=attempt)
         if data.get('hook_event_name')=='PreToolUse':
             if link:extension('launches').note_launch(context(),e[1],(data.get('tool_input') or {}).get('command'))
             return
@@ -557,6 +561,9 @@ def record(kind,data,metadata_only=False):
                 current=relationship(e[1])
                 if not current or current.get('session')!=link.get('session'):return
                 closed=dict(current,closed=True)
+                if (child_check and not current.get('closed') and current.get('edge')=='call'
+                        and current.get('call_id')==link.get('call_id') and current.get('rollout')==link.get('rollout')):
+                    closed['child_check']=child_check
                 if data.get('hook_event_name')=='Interrupt':closed['interrupted']=True
                 reply=data.get('last_assistant_message')
                 if (data.get('_reply_observed') is True or (kind=='codex' and isinstance(reply,str) and reply.strip())) and not closed.get('reply_observed'):

@@ -1,5 +1,5 @@
 import {execFile} from "node:child_process";
-import {randomUUID} from "node:crypto";
+import {createHmac,randomUUID} from "node:crypto";
 import {readFileSync,statSync,realpathSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import {isAbsolute,relative,resolve,sep} from "node:path";
@@ -55,10 +55,54 @@ function externalEdit(cwd,kind,exec,session){
   if(roots.filter(({root})=>inside(cwd,root)&&inside(root,path)).length!==1)return;
   return {cwd,session_id:String(session.id),hook_event_name:kind,tool_name:exec.name,tool_input:{path}};
 }
+// Recognize a single, foreground invocation. Never interpret the command or
+// forward its arguments. Other shells still use normal two-sided receipts.
+function directCodex(cmd) {
+  if(typeof cmd!=="string" || cmd.length>16384 || /[\r\n\0]/.test(cmd))return false;
+  const line=cmd.trim().replace(/\s*<\s*(?:\/dev\/null|NUL)\s*$/i,"");
+  const match=/^(?:"(?:[^"\x60]*[\\/])?codex(?:\.exe|\.cmd)?"|'(?:[^']*[\\/])?codex(?:\.exe|\.cmd)?'|(?:[^\s"';&|<>()\x60]*[\\/])?codex(?:\.exe|\.cmd)?)\s+(?:exec|e)\s+(.+)$/i.exec(line);
+  if(!match || /\$\(|\$\{|[\x60]/.test(line.split(/\s+(?:exec|e)\s+/i,1)[0]))return false;
+  // Allow shell punctuation inside a quoted prompt, but not pipelines,
+  // redirects, substitutions or a second command outside that argument.
+  const args=match[1].replace(/'(?:[^']*)'|"(?:\\.|[^"\\$\x60])*"/g,"Q");
+  return !/['"$\x60;&|<>()#\\]/.test(args) &&
+    !/(?:^|\s)(?:--help|--version|-h|-V)(?:\s|$)|^help(?:\s|$)/.test(args);
+}
+function status(result) {
+  const v=result.value??{};
+  const codes=[v.exitCode,v.exit_code].filter(n=>n!==undefined);
+  return {
+    exit_code:codes.length && codes.every(n=>Number.isSafeInteger(n) && n===codes[0]) ? codes[0] : null,
+    tool_error:result.isError===true,
+    denied:v.sandbox?.denied===true, runner_failed:v.sandbox?.runnerFailed===true,
+    timed_out:v.timedOut===true, aborted:v.aborted===true || v.stopped!=null || v.signal!=null
+  };
+}
 export function apply(ctx){
   const turns=new WeakMap(),steps=new WeakMap(),inFlight=new WeakMap(),tickets=new Map();
   // Scope these to one registration. Never keep prompts or tool outputs for replay.
   const open=new Map(),writes=new Set();
+  // Session-scoped equality only. Keys die on reload. Keep neither the
+  // command nor an offline-guessable prompt fingerprint in a local file.
+  const comparisonKey=randomUUID(),failed=new Map();
+  function ticket(exec,session,cwd,cmd) {
+    const item={id:randomUUID()};
+    if(!/^(?:bash|shell|exec|exec_command|terminal)$/i.test(exec.name) ||
+       exec.arguments?.background || exec.arguments?.run_in_background || !directCodex(cmd))return item;
+    const key=createHmac("sha256",comparisonKey).update(JSON.stringify(
+      [stamp,session.id,cwd,exec.arguments?.workdir??"",cmd.trim()])).digest("hex");
+    item.invocation={target:"codex"};
+    // Concurrent identical launches cannot reliably identify a retry.
+    let overlap=false;
+    for(const active of tickets.values())if(active.key===key){active.ambiguous=true;overlap=true;}
+    const prior=failed.get(key);
+    failed.delete(key);
+    if(!overlap && prior && Date.now()-prior.time>=0 && Date.now()-prior.time<600000)
+      item.invocation.retry_of=prior.id;
+    item.key=key;
+    item.ambiguous=overlap;
+    return item;
+  }
   function current(agent,turn=turns.get(agent?.session)){
     const step=steps.get(agent);
     if(step && step.session===agent.session && step.turn===turn)return step;
@@ -88,7 +132,7 @@ export function apply(ctx){
   // An optional shell service keeps older Harness versions usable. No global env changes.
   ctx.inject?.(["shellEnv"],runtime=>runtime.shellEnv.register({
     name,variables:{DSH_TRAIL_CALL:{description:"Opaque project history invocation identifier"}},
-    resolve:exec=>tickets.has(exec.token??exec)?{DSH_TRAIL_CALL:tickets.get(exec.token??exec)}:{}
+    resolve:exec=>tickets.has(exec.token??exec)?{DSH_TRAIL_CALL:tickets.get(exec.token??exec).id}:{}
   }));
   async function notify(agent,kind,{exec={},result={},message,step=current(agent)}={}){
     try {
@@ -109,16 +153,22 @@ export function apply(ctx){
       const origin=session.header?.origin ?? "harness";
       if(kind==="PreToolUse"){
         if(tickets.size>=512)tickets.delete(tickets.keys().next().value);
-        tickets.set(exec.token??exec,randomUUID());
+        tickets.set(exec.token??exec,ticket(exec,session,cwd,cmd));
       }
-      const {exitCode,exit_code}=result.value??{};
-      const conflict=exitCode!==undefined && exit_code!==undefined && exitCode!==exit_code;
-      const msg={cwd,tool_use_id:tickets.get(exec.token??exec),prompt:origin==="subagent"?"":prompt,session_origin:origin,
+      const item=tickets.get(exec.token??exec);
+      const outcome=status(result);
+      if(kind==="PostToolUse" && item?.invocation && !item.ambiguous &&
+         (outcome.denied || outcome.runner_failed || outcome.timed_out || outcome.aborted ||
+          outcome.tool_error || (outcome.exit_code!==null && outcome.exit_code!==0))){
+        if(failed.size>=128)failed.delete(failed.keys().next().value);
+        failed.set(item.key,{time:Date.now(),id:item.id});
+      }
+      const msg={cwd,tool_use_id:item?.id,invocation:item?.invocation,prompt:origin==="subagent"?"":prompt,session_origin:origin,
         parent_session:origin==="subagent"?session.header?.parentSession:undefined,session_id:String(session.id),
         turn_id:String(step.turn??0),model:step.session===session?step.model:undefined,
-        hook_event_name:kind,tool_name:exec.name,tool_input:{command:typeof cmd==="string"?cmd.slice(0,4096):"",
+        hook_event_name:kind,tool_name:exec.name,tool_input:{command:!item?.invocation && typeof cmd==="string"?cmd.slice(0,4096):"",
           path:arg.path,file_path:arg.file_path,workdir:arg.workdir},
-        tool_response:{exit_code:conflict?null:(exitCode??exit_code??null),tool_error:!!result.isError,
+        tool_response:item?.invocation?outcome:{exit_code:outcome.exit_code,tool_error:outcome.tool_error,
           output:(result.content??[]).filter(c=>c.type==="text").map(c=>c.text).join("\n").slice(-6000)}};
       if(kind==="Stop"){
         if(open.get(msg.session_id)?.turn_id===msg.turn_id)open.delete(msg.session_id);
@@ -161,7 +211,7 @@ export function apply(ctx){
     // A late completion still belongs to the step that dispatched it.
     if(exec.agent?.session)inFlight.set(exec,current(exec.agent));
     const cmd=exec.arguments?.command??exec.arguments?.cmd??exec.arguments?.script;
-    if(typeof cmd==="string" && /(?:^|[\s/\\;&|"])(?:codex|dsh|kimi|zcode|claude|gemini|antigravity|agy)(?:\.exe|\.cmd)?(?:[\s"]|$)/i.test(cmd)){
+    if(typeof cmd==="string" && /(?:^|[\s/\\;&|'"])(?:codex|dsh|kimi|zcode|claude|gemini|antigravity|agy)(?:\.exe|\.cmd)?(?:[\s'"]|$)/i.test(cmd)){
       await notify(exec.agent,"PreToolUse",{exec});
     }
     return next();

@@ -1,7 +1,8 @@
 """Project-scoped rendezvous. A shell call can complete before or after its child starts.
 Only digests, round keys and expiration times are kept. Caller holds capture.lock.
 """
-import hashlib,os,re,time
+import hashlib,json,os,re,time
+from pathlib import Path
 
 def identifier(agent,sid,call):
     if not agent or not isinstance(sid,str) or not re.fullmatch(r'[\w-]{1,100}',sid,re.ASCII):return ''
@@ -51,7 +52,7 @@ def pending_spawn(cid,row):
                 and isinstance(row.get('parent'),str) and re.fullmatch('[0-9a-f]{10}',row['parent'])
                 and not (row.get('blocked') or row.get('child') or row.get('done')))
 
-def observe(r,cid,side,task,launcher=None):
+def observe(r,cid,side,task,launcher=None,*,attempt=None):
     if not cid:return
     path=r.HOME/'calls.json'
     saved=r.read(path,{})
@@ -60,6 +61,9 @@ def observe(r,cid,side,task,launcher=None):
     previous=saved.get(cid)
     row=records[cid]=records[cid].copy() if cid in records else dict(time=time.time())
     _receive(r,records,cid,side,task,launcher)
+    if attempt and side=='parent' and not row.get('blocked') and row.get('parent')==task:
+        r.extension('invocations').observe(r,task,cid,attempt)
+        row['attempt']=True
     if len(records)>1024:
         records=dict(sorted(records.items(),key=lambda pair:pair[1]['time'])[-1024:])
         pruned=True
@@ -94,6 +98,7 @@ def _receive(r,records,cid,side,task,launcher):
                         trace=row['child'],group='',depth=0)
             if not native:
                 item.pop('call_id',None)
+                item.pop('child_check',None)
                 item['mode']='unresolved'
             r.write(r.HOME/'links'/(row['child']+'.json'),item)
             r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
@@ -118,11 +123,17 @@ def _receive(r,records,cid,side,task,launcher):
                     value['done']=connect(r,owner,value['child'],key)
                     if value['done']:queue.append(value['child'])
 
+def child_scope(r,link,data):
+    """Only the first stop of an identified, direct Harness child may recover a check."""
+    if (data.get('hook_event_name')!='Stop' or link.get('closed') or link.get('agent')!='codex'
+            or link.get('edge')!='call' or link.get('confidence')!='confirmed'
+            or link.get('mode')!='terminal-child' or link.get('parent_agent')!='deepseek'
+            or data.get('session_id')!=link['session'] or not r.accepts_directory(data.get('cwd'))
+            or r.turn_key('codex',link['session'],data['turn_id'])!=link.get('round')):return
+    return Path(data['cwd'])
+
 def complete(r,link,data):
-    """Resolve late Codex completions even if the hook has a different envelope ID.
-    Inspect only IDs and the owning turn from the last 4 MiB of a known project rollout.
-    """
-    import json
+    """One bounded read for late edges and missing child check receipts, never a directory walk."""
     rollout=link.get('rollout')
     if not rollout or not (r.HOME/'calls.json').exists():return
     sid=link['session']
@@ -133,21 +144,40 @@ def complete(r,link,data):
         launcher=r.fingerprint(sid)
         waiting={k for k,v in recent(r).items()
                  if not k.startswith('spawn:') and v.get('child') and v.get('launcher')==launcher and not v.get('blocked') and not v.get('done') and not v.get('parent')}
-        if not waiting:return
+        cwd=child_scope(r,link,data)
+        if not waiting and not cwd:return
         with r.open_rollout(path,sid) as f:
-            f.seek(max(0,path.stat().st_size-4194304))
-            if f.tell():f.readline()
-            for line in f:
+            size=os.fstat(f.fileno()).st_size
+            if size>4194304:
+                if not waiting:return
+                cwd=None  # A partial turn cannot establish a single command.
+                f.seek(size-4194304)
+                f.readline(4194304)
+            if cwd:
+                header=json.loads(f.readline(min(size,2097152)),object_pairs_hook=r.extension('events').unique_fields)
+                meta=header['payload']
+                if (header.get('type')!='session_meta' or meta.get('id')!=sid or meta.get('source')!='exec'
+                        or meta.get('cwd')!=str(cwd)):return
+            check=None
+            for line in f.read(max(0,size-f.tell())).splitlines():
                 if b'item_completed' not in line or b'CommandExecution' not in line:continue
                 try:
-                    payload=json.loads(line)['payload']
+                    row=json.loads(line,object_pairs_hook=r.extension('events').unique_fields)
+                    payload=row['payload']
                     item=payload['item']
                     if payload.get('type')!='item_completed' or payload.get('thread_id')!=sid:continue
                     if payload.get('turn_id')!=turn or item.get('type')!='CommandExecution':continue
                     cid=identifier('codex',sid,item.get('id'))
+                    if cwd and row.get('type')=='event_msg':
+                        # A second execution, even an unrelated one, makes the turn ambiguous.
+                        if not cid or check is not None:cwd=None
+                        else:
+                            check=r.extension('events').child_check(r,item,cwd)
+                            if not check:cwd=None
                     if cid in waiting:
                         with r.lock('capture.lock'):observe(r,cid,'parent',link['round'])
                         waiting.remove(cid)
-                        if not waiting:return
-                except (ValueError,TypeError,AttributeError,KeyError):continue
-    except (OSError,ValueError,TypeError,AttributeError,RuntimeError):return
+                    if not waiting and not cwd:return
+                except (ValueError,TypeError,AttributeError,KeyError):cwd=None
+            if cwd and os.fstat(f.fileno()).st_size==size:return check
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError):return

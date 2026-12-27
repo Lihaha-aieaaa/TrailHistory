@@ -74,7 +74,21 @@ def current_round(r,sid):
     require(isinstance(task,str) and re.fullmatch('[a-f0-9]{10}',task),'当前轮次无效')
     return task
 
+def require_project(r):
+    """Check the current registration, even if a review window outlived it."""
+    message='项目已归档或目录已改变，请重新核对项目。'
+    cfg=r.CFG
+    if r.HOME.parent==r.BASE/'projects':
+        cfg=r.read(r.BASE/'projects.json',{}).get(r.HOME.name)
+        require(cfg and cfg.get('root')==str(r.ROOT) and cfg.get('identity')==r.CFG.get('identity'),message)
+    require(not cfg.get('archived') and not (r.BASE/'uninstalled').exists() and
+            r.ROOT.resolve()==r.ROOT and r.ROOT.is_dir() and not r.host.linked(r.ROOT),message)
+    if cfg.get('identity'):
+        st=r.ROOT.stat()
+        require([st.st_dev,st.st_ino]==cfg['identity'],message)
+
 def require_closed(r,link):
+    require_project(r)
     require(not r.CFG.get('demo'),'演示项目不支持清洗或发送会话')
     sid=link.get('session')
     require(link.get('agent')=='codex' and not link.get('retrospective') and isinstance(sid,str) and sid,

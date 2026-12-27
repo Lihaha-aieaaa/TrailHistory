@@ -45,6 +45,67 @@ try {
     assert.equal(rows().at(-1).tool_use_id,ticket);
     assert.equal(rows().at(-1).tool_response.exit_code,3);
   }
+  // A direct foreground Codex attempt carries no prompt, command or terminal text.
+  const launch=async(command,agent={session},extra={})=>{
+    const exec={agent,name:"bash",token:{},arguments:{command,...extra}};
+    await hooks["tools/pre-execute"](exec,next);
+    return exec;
+  };
+  const command='"$HOME/.local/bin/codex" exec --sandbox read-only "check private-marker" </dev/null';
+  const firstTry=await launch(command);
+  const firstTicket=shell.resolve(firstTry).DSH_TRAIL_CALL;
+  assert.equal(rows().at(-1).invocation?.target,"codex");
+  assert.doesNotMatch(JSON.stringify(rows().at(-1)),/private-marker/);
+  const fail=async exec=>hooks["tools/post-execute"](exec,{
+    isError:false,value:{exitCode:1,sandbox:{denied:true,mode:"workspace-write"}},
+    content:[{type:"text",text:"private-output exit=0"}]},next);
+  await fail(firstTry);
+  assert.equal(rows().at(-1).tool_response.denied,true);
+  assert.doesNotMatch(JSON.stringify(rows().at(-1)),/private-output|private-marker|workspace-write/);
+  await call(session,7);
+  const secondTry=await launch(command,{session},{sandbox_permissions:"approval",justification:"private-why"});
+  assert.equal(rows().at(-1).invocation.retry_of,firstTicket);
+  assert.notEqual(shell.resolve(secondTry).DSH_TRAIL_CALL,firstTicket);
+  await hooks["tools/post-execute"](secondTry,{value:{exitCode:0},content:[{type:"text",text:"private-output"}]},next);
+  assert.equal(rows().at(-1).tool_response.exit_code,0);
+  assert.doesNotMatch(JSON.stringify(rows().at(-1)),/private-output|private-why|private-marker/);
+  const independent=await launch(command);
+  assert.ok(!rows().at(-1).invocation.retry_of);
+  await fail(independent);
+  for(const [cmd,s] of [[command+"2",session],[command,sub],[command.replace("private-marker","other"),session]]){
+    const another=await launch(cmd,{session:s});
+    assert.ok(!rows().at(-1).invocation?.retry_of);
+    await hooks["tools/post-execute"](another,{value:{exitCode:0}},next);
+  }
+  for(const cmd of ["echo codex exec test","codex --version","codex exec --help",
+    "codex exec foo && echo done","codex exec x | cat","codex exec x; true","codex exec $(echo test)"]){
+    const another=await launch(cmd);
+    await hooks["tools/post-execute"](another,{value:{exitCode:1}},next);
+    assert.equal(rows().at(-1).invocation,undefined,cmd);
+  }
+  const slowCall=await launch("codex exec 'check one'");
+  await hooks["tools/post-execute"](slowCall,{value:{exitCode:null,timedOut:true,stderr:{text:"private-output"}}},next);
+  assert.equal(rows().at(-1).tool_response.timed_out,true);
+  const stopped=await launch("codex exec 'check two'");
+  await hooks["tools/post-execute"](stopped,{value:{exitCode:null,aborted:true}},next);
+  assert.equal(rows().at(-1).tool_response.aborted,true);
+  const parallel="codex exec 'same check'";
+  const left=await launch(parallel),right=await launch(parallel);
+  await Promise.all([fail(left),fail(right)]);
+  const nextTask=await launch(parallel);
+  assert.ok(!rows().at(-1).invocation.retry_of);
+  await hooks["tools/post-execute"](nextTask,{value:{exitCode:0}},next);
+  // Ignore status-looking text and background launches. A fresh prompt is not a retry.
+  const quoted=await launch("'codex' exec 'node --check src/index.js'");
+  assert.ok(shell.resolve(quoted).DSH_TRAIL_CALL);
+  assert.equal(rows().at(-1).invocation?.target,"codex");
+  await hooks["tools/post-execute"](quoted,{value:{exitCode:0},
+    content:[{type:"text",text:"[sandbox: file access denied] [exit code: 1]"}]},next);
+  assert.equal(rows().at(-1).tool_response.denied,false);
+  assert.equal(rows().at(-1).tool_response.exit_code,0);
+  const background=await launch(command,{session},{background:true});
+  await hooks["tools/post-execute"](background,{value:{kind:"promoted"}},next);
+  assert.ok(!rows().at(-1).invocation);
   const conflicting={agent:{session},name:"shell",arguments:{command:"pytest"}};
   await hooks["tools/post-execute"](conflicting,{value:{exitCode:0,exit_code:1}},next);
   assert.equal(rows().at(-1).tool_response.exit_code,null);

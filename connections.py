@@ -1,29 +1,31 @@
 """Optional desktop controls. No client reads or network calls on open."""
 import json,queue,secrets,threading,time,webbrowser
 
-def open_panel(parent,r,change,refresh,*,review_only=False):
+def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
     import tkinter as tk
     from tkinter import ttk,messagebox,simpledialog
     from tkinter.scrolledtext import ScrolledText
     languages=r.extension('languages')
     language=languages.read(languages.preference())
     def tr(key):return languages.translate(language,key)
-    remote=None if review_only else r.extension('remote')
     share=r.extension('share')
+    if traces_only:share.require_project(r)
     search=r.extension('privacy_search')
     win=tk.Toplevel(parent)
-    win.title('TrailHistory · '+tr('本地复核' if review_only else '连接与分享'))
-    win.transient(parent)
+    if traces_only:win.title(tr('上传轨迹')+' · CommonTraces · '+r.ROOT.name)
+    else:win.title('TrailHistory · '+tr('本地复核' if review_only else '连接与分享'))
+    if parent.winfo_viewable():win.transient(parent)
     win.grab_set()
 
     box=ttk.Frame(win,padding=18)
     box.pack(fill='both',expand=True)
-    status=tk.StringVar(value=tr('只提供本机检查，不登录、不发送。' if review_only else '登录、私有同步和分享可分别使用。'))
+    status=tk.StringVar(value=tr('未发送。公开发布需在网站另行操作。' if traces_only else
+                                 '只提供本机检查，不登录、不发送。' if review_only else '登录、私有同步和分享可分别使用。'))
     buttons=[]
     def label(text):
         ttk.Label(box,text=text,wraplength=510).pack(anchor='w',pady=4)
-    def button(text,fn):
-        b=ttk.Button(box,text=text,command=fn)
+    def button(text,fn,style='TButton'):
+        b=ttk.Button(box,text=text,command=fn,style=style)
         b.pack(fill='x',pady=3)
         buttons.append(b)
     def ask(title,text,**kw):
@@ -55,7 +57,8 @@ def open_panel(parent,r,change,refresh,*,review_only=False):
         status.set(title+'…')
         threading.Thread(target=worker,daemon=True).start()
         win.after(100,poll)
-    if not review_only:
+    if not (traces_only or review_only):
+        remote=r.extension('remote')
         def finish(_):
             win.destroy()
             refresh()
@@ -121,12 +124,15 @@ def open_panel(parent,r,change,refresh,*,review_only=False):
         else:
             def sync(_):r.sync(force=True)
             button(tr('立即核对并同步'),lambda:job(tr('同步中'),sync,lambda _:status.set(tr('远端已核对')+'　'+r.head()[:12])))
-    label(tr('CommonTraces　仅支持有原始记录的 Codex 会话'))
+    if traces_only:
+        ttk.Label(box,text='CommonTraces  ·  '+r.ROOT.name,style='Section.TLabel',wraplength=510).pack(anchor='w')
+        label(tr('选择已结束的 Codex 会话，在本机清洗并逐行复核。\n经你确认后，只发送无图私有草稿。'))
+    else:label(tr('CommonTraces　仅支持有原始记录的 Codex 会话'))
     def available():
         if share.executable():return True
         if review_only:raise ValueError(tr('请先安装 CommonTraces。'))
         if yes(tr('安装 CommonTraces'),tr('下载并校验官方 CLI 0.4.9？安装完成后请再次点击原按钮。')):
-            job(tr('安装 CommonTraces'),lambda _:share.install(remote.fetch),lambda _:status.set(tr('已安装，请继续操作。')))
+            job(tr('安装 CommonTraces'),lambda _:share.install(r.extension('remote').fetch),lambda _:status.set(tr('已安装，请继续操作。')))
         return False
     def login():
         if not available():return
@@ -144,8 +150,8 @@ def open_panel(parent,r,change,refresh,*,review_only=False):
                 else:raise RuntimeError(tr('等待超时，请重试登录检查。'))
             return state['name']
         job(tr('连接 CommonTraces'),sign_in,lambda name:status.set(tr('CommonTraces 已登录')+'　'+name))
-    if not review_only:button(tr('登录或检查 CommonTraces 账号'),login)
     def configure():
+        share.require_project(r)
         if not available():return
         rules=share.cli('folders')
         include=not share.permitted(r.ROOT,rules)
@@ -163,9 +169,10 @@ def open_panel(parent,r,change,refresh,*,review_only=False):
                     note(tr('正在安装 {tool}，可能需要几分钟…').format(tool=tool))
                     share.cli(tool,'install')
                     if not share.cli(tool)['installed']:raise ValueError(tool+' '+tr('未就绪'))
-            if include:share.cli('include',str(r.ROOT))
+            if include:
+                share.require_project(r)
+                share.cli('include',str(r.ROOT))
         job(tr('准备本地清洗'),work,lambda _:status.set(tr('已就绪，未上传任何会话。')))
-    if not review_only:button(tr('检查清洗工具与项目允许范围'),configure)
     def review(pair):
         link,folder,summary,index,scope,archive=pair
         index.correlate(archive)
@@ -300,6 +307,7 @@ def open_panel(parent,r,change,refresh,*,review_only=False):
         send_button=ttk.Button(page,text=tr('我已复核，确认发送私有草稿…'),command=send)
         send_button.pack(pady=6)
     def choose():
+        share.require_project(r)
         if not available():return
         events=search.history(r)
         items=share.closed_sessions(r)
@@ -344,13 +352,21 @@ def open_panel(parent,r,change,refresh,*,review_only=False):
             job(tr('无图清洗中'),work,review)
         ttk.Button(chooser,text=tr('仅在本机清洗，不上传'),command=prep).pack(pady=6)
     def reopen(recheck=False):
+        share.require_project(r)
         if not available():return
         if recheck:
             name=ask(tr('复核外部脱敏…'),tr('输入复核代号。仅核对这一份原件、报告和改过的副本，不发送。'))
         else:
             name=ask(tr('打开已有复核副本…'),tr('输入本项目的复核代号。只读取已有副本和留档索引。'))
         if name and name.strip():job(tr('本地复核'),lambda _:search.open_review(r,name.strip(),recheck=recheck),review)
+    button(tr('选择会话，清洗与复核…'),choose,'Primary.TButton' if traces_only else 'TButton')
     button(tr('打开已有复核副本…'),reopen)
     if not review_only:button(tr('复核外部脱敏…'),lambda:reopen(True))
-    button(tr('选择会话，清洗与复核…'),choose)
+    if not review_only:
+        if traces_only:ttk.Separator(box).pack(fill='x',pady=8)
+        button(tr('检查清洗工具与项目允许范围'),configure)
+        button(tr('登录或检查 CommonTraces 账号'),login)
+    if traces_only:
+        button(tr('打开 CommonTraces 投稿页 ↗'),lambda:webbrowser.open(share.SITE+'/contribute'))
     ttk.Label(box,textvariable=status,wraplength=510).pack(anchor='w',pady=10)
+    return win

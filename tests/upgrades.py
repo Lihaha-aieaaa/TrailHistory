@@ -54,6 +54,7 @@ def upgrade_ui(src,version):
     errors=[]
     messagebox.showerror=lambda *a,**k:errors.append(str(a))
     def drive(window):
+        window.attributes('-alpha',0)
         window.update_idletasks()
         def walk(parent):
             for child in parent.winfo_children():
@@ -177,7 +178,8 @@ def main(src,jobs):
                            ('1.0.0-rc.5','b4487954c7dd6eba351084215cbe03a07f35c8a5'),
                            ('1.0.0-rc.5','aabc712ed401f201216a496ac4fb92a477a81b7f'),
                            ('1.0.0-rc.5','93ea9de541f3907adefd99d47a9a57f6e5547144'),
-                           ('1.0.0-rc.5','3f7efb635fb81b9f7a585d1bf340c1e49b6e5bf2')]
+                           ('1.0.0-rc.5','3f7efb635fb81b9f7a585d1bf340c1e49b6e5bf2'),
+                           ('1.0.0-rc.5','1df102da22eda48247ebd5e574060049afba8a7b')]
     def check(entry):
         version,commit=entry
         with tempfile.TemporaryDirectory() as tmp:

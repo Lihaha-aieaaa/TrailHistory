@@ -141,6 +141,8 @@ def main(bundle):
         env.pop('TRAIL_UI_PREVIEW',None)
         run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'second','--check-panel')
         run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'second','--protected','--check-panel')
+        run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'second','--traces','--check-panel')
+        assert not (store/'projects/second/share').exists()
         check_tree(entry,store,exe,primary,root,env,run)
         cli('projects','archive','second')
         assert 'projects 2 submenus 1' in run(entry,'--check-ui')

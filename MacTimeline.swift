@@ -348,7 +348,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private let request:Request
     private let closed:()->Void
     private let project:Project
-    private let report,protect:()->Void
+    private let report,protect,traces:()->Void
     private let canvas=HistoryCanvas()
     private let graph=RouteList(frame:.zero)
     private let list=NSScrollView()
@@ -398,6 +398,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private lazy var openReport=Click(t("离线报告","Offline report","離線報告"),symbol:"arrow.up.right.square") { [weak self] in self?.report() }
     private var guideTitle:String { t("复制协作提示词","Copy collaboration prompt","複製協作提示詞") }
     private lazy var guide=Click(guideTitle,symbol:"doc.on.doc") { [weak self] in self?.copyGuide() }
+    private lazy var upload=Click(t("上传轨迹…","Upload traces…","上傳軌跡…"),symbol:"square.and.arrow.up") { [weak self] in self?.traces() }
     private var checkCopy:((String)->Bool)?
     private lazy var pin=Click(t("设为基准","Set as base","設為基準"),symbol:"pin") { [weak self] in self?.mark() }
     private lazy var compare=Click(t("比较","Compare","比較"),symbol:"arrow.left.arrow.right") { [weak self] in self?.compareSelection() }
@@ -408,7 +409,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private func t(_ zh:String,_ en:String,_ traditional:String)->String {
         language=="en" ? en : language=="zh-Hant" ? traditional : zh
     }
-    init(project:Project,language:String,historyFolder:URL?=nil,request:@escaping Request,report:@escaping ()->Void,protect:@escaping ()->Void,closed:@escaping ()->Void) {
+    init(project:Project,language:String,historyFolder:URL?=nil,request:@escaping Request,report:@escaping ()->Void,protect:@escaping ()->Void,traces:@escaping ()->Void,closed:@escaping ()->Void) {
         self.project=project
         self.historyFolder=historyFolder
         self.projectRoot=project.root
@@ -416,6 +417,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         self.request=request
         self.report=report
         self.protect=protect
+        self.traces=traces
         self.closed=closed
         let frame=NSScreen.main?.visibleFrame ?? NSRect(x:0,y:0,width:1300,height:860)
         let compact=checking && CommandLine.arguments.contains("--compact")
@@ -461,7 +463,8 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         next.toolTip=t("下一个匹配","Next match","下一個相符項")
         previous.imagePosition = .imageOnly
         next.imagePosition = .imageOnly
-        for button in [refresh,openReport,guide] {
+        upload.isHidden=project.traceReview != true
+        for button in [refresh,openReport,upload,guide] {
             button.toolTip=button.title
             button.setAccessibilityLabel(button.title)
         }
@@ -511,7 +514,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         diff.documentView=code
         diff.isHidden=true
         back.isHidden=true
-        [projectLabel,count,modes,branch,refresh,openReport,guide,search,result,previous,next,list,help,
+        [projectLabel,count,modes,branch,refresh,openReport,upload,guide,search,result,previous,next,list,help,
          title,chip,pin,compare,back,right,diff,contextNotice].forEach { canvas.addSubview($0) }
         canvas.arrange={ [weak self] size in self?.layout(size) }
         pin.isEnabled=false;compare.isEnabled=false
@@ -553,25 +556,29 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             let width = (button.title as NSString).size(withAttributes:[.font:button.font!]).width
             return ceil(max(width+62,button.intrinsicContentSize.width+18))
         }
-        let compact=w<(language=="en" ? 1180:1060)
+        // Keep the upload label at compact widths. AppKit includes its icon
+        // and bezel in the intrinsic size, so add only the inter-button gap.
+        let uw:CGFloat=upload.isHidden ? 0 : ceil(upload.intrinsicContentSize.width)+6
+        let compact=w-uw<(language=="en" ? 1180:1060)
         for button in [refresh,openReport] {
             let position:NSControl.ImagePosition=compact ? .imageOnly:.imageLeading
             if button.imagePosition != position { button.imagePosition=position }
         }
         let rw:CGFloat=compact ? 46:buttonWidth(refresh)
         let ow:CGFloat=compact ? 46:buttonWidth(openReport)
-        let small=w<955
+        let small=w-uw<955
         let icon:NSControl.ImagePosition=small ? .imageOnly:.imageLeading
         if guide.imagePosition != icon { guide.imagePosition=icon }
         let gw:CGFloat=small ? 46 : ceil((guideTitle as NSString).size(withAttributes:[.font:guide.font!]).width)+66
         let mw:CGFloat=language=="en" ? 336:320
-        let toolbar=w-ow-rw-gw-38
+        let toolbar=w-ow-rw-gw-38-uw
         let modeX=min(x-15,toolbar-mw-12)
         place(projectLabel,20,12,modeX-32,25)
         place(count,21,40,modeX-32,19)
         place(modes,modeX,18,mw,36)
         place(refresh,toolbar,18,rw,36)
         place(openReport,toolbar+rw+6,18,ow,36)
+        if !upload.isHidden { place(upload,w-gw-26-uw,18,uw-6,36) }
         place(guide,w-gw-26,18,gw,36)
         search.placeholderString=tree ? t("#20–26 子代理 验证失败","Try #20–26 subagent failed","#20–26 子代理 驗證失敗") : (x<515 && mode=="git") ? t("查找","Find","尋找") : (mode=="archive"
             ? t("查版本、#步骤、有提示词或有说明","Find a version, #step, Prompt or Note","尋找版本、#步驟、有提示詞或有說明")
@@ -1178,7 +1185,8 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         let pending=PendingChecks()
         var copies=[String]()
         var protectionRequests=0
-        let view=HistoryWindow(project:project,language:language,request:pending.send,report:{},protect:{ protectionRequests+=1 },closed:{})
+        var uploads=0
+        let view=HistoryWindow(project:project,language:language,request:pending.send,report:{},protect:{ protectionRequests+=1 },traces:{ uploads+=1 },closed:{})
         view.checkCopy={ copies.append($0);return true }
         view.canvas.layoutSubtreeIfNeeded()
         guard let fixture=ProcessInfo.processInfo.environment["TRAIL_UI_FIXTURE"],
@@ -1191,8 +1199,11 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         let buttons=view.details.subviews.compactMap{ $0 as? Click }
         guard buttons.count==3,let show=buttons.last,show.title==step.contextTitle,
               view.projectLabel.frame.width>120,view.modes.frame.maxX<view.refresh.frame.minX,
-              view.openReport.frame.maxX<view.guide.frame.minX,view.guide.frame.maxX<view.canvas.bounds.width,
+              !view.upload.isHidden,view.openReport.frame.maxX<view.upload.frame.minX,
+              view.upload.frame.maxX<view.guide.frame.minX,view.guide.frame.maxX<view.canvas.bounds.width,
               pending.args.isEmpty,copies.isEmpty else { exit(1) }
+        view.upload.performAction()
+        guard uploads==1,pending.args.isEmpty,copies.isEmpty else { exit(1) }
         func answer(_ body:String,notice:String="",partial:Bool=false) {
             pending.finish(try? JSONSerialization.data(withJSONObject:["text":body,"notice":notice,"truncated":partial]))
         }

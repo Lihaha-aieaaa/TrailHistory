@@ -31,6 +31,7 @@ def intervals(items):
     return '  '.join(f'#{a}' if a==b else f'#{a}–{b}' for a,b in items)
 
 def work(e,test):
+    if 'child_exit' in e:return 'failed' if e['child_exit'] else 'passed'
     if test:
         return test['result'] if test['result'] in ('passed','failed') else 'test'
     if e['action']=='prompt':return 'start'
@@ -90,6 +91,7 @@ def roster(turns,notes,t,names,model_label,client,check_labels):
                 elif e.get('confidence')=='inferred':evidence=t('仅有候选上级','Possible parent only','僅有候選上層')
                 test=tests.get(n)
                 detail=', '.join(check_labels(test['command'])) if test else files_hint(paths,t)
+                if 'child_exit' in e:detail='node --check exit='+str(e['child_exit'])
                 if test and test['evidence']!='observed':
                     notice=t('仅为命令结果','Command result only','僅為指令結果')
                     evidence=' · '.join(filter(None,(evidence,notice)))

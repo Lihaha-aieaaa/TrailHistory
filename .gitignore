@@ -4,3 +4,5 @@ reports/
 .DS_Store
 .claude/
 .codex/
+.dsh-recall-snapshots/
+.dsh-project-memory/

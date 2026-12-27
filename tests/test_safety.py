@@ -75,6 +75,21 @@ class Share(unittest.TestCase):
     def attempt(self,confirm):
         with patch.object(sys.stdin,'isatty',return_value=True),patch('builtins.input',side_effect=confirm):
             share.draft(r,self.link,self.folder,self.meta)
+
+    def test_project_must_still_be_active_after_confirmation(self):
+        def archive(prompt):
+            r.write(r.BASE/'projects.json',{'sample':dict(root=str(r.ROOT),archived=True)})
+            return 'DRAFT '+prompt.split()[-2]
+        parent=r.HOME.parent/'projects'
+        parent.mkdir()
+        moved=parent/'sample'
+        r.HOME.rename(moved)
+        with patch.multiple(r,HOME=moved,BASE=parent.parent):
+            r.write(r.BASE/'projects.json',{'sample':dict(root=str(r.ROOT))})
+            self.folder=share.prepare(r,r.HOME/'share',self.source,self.link['round'])
+            with self.assertRaisesRegex(ValueError,'已归档'):
+                self.attempt(archive)
+            self.assertFalse(self.sent)
     def test_query_failure_is_not_an_upload_warning(self):
         command=self.adapter.temp_original
         with patch.object(share,'executable',return_value=['local']),patch.object(share.subprocess,'run') as run:

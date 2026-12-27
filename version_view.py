@@ -14,6 +14,7 @@ STATES={
     'side':('未合入','Not merged','未合併'),
     'unknown':('关系未定','Uncertain','關係未定')}
 ACTIONS={'boundary':('清理衔接点','Retained source boundary','清理銜接點'),
+         'child_check':('子代理启动与验证','Child launch and check','子代理啟動與驗證'),
          'delegation-pending':('子代理事件','Subagent event','子代理事件'),
          'prompt':('任务开始','Request','任務開始'),'subagent':('子代理启动','Subagent started','子代理啟動'),
          'test':('验证','Check','驗證'),'edit':('编辑','Edit','編輯'),'shell':('命令','Shell','指令'),
@@ -180,6 +181,13 @@ def step(n,e,tests,group,t,names,notes,prompt,*,in_tree=False,turn_role=None):
             info.append(t('上级仅为候选','Possible parent only','上層僅為候選'))
     test=tests.get(n,{})
     tone={'passed':'ok','failed':'bad'}.get(test.get('result'),'warn' if test else '')
+    result=e.get('result','').split(' · ')[0] or ('exit=?' if test else '')
+    if 'child_exit' in e:
+        code=e['child_exit']
+        tone='bad' if code else 'ok'
+        action='child_check'
+        info.append(t('本轮执行回执','Turn execution receipt','本輪執行回條')+' · node --check')
+        result=('' if in_tree else 'node --check ')+'exit='+str(code)
     if test and test['evidence']!='observed':
         info.append(t('仅为命令结果','Command result only','僅為指令結果'))
     context=''
@@ -194,7 +202,7 @@ def step(n,e,tests,group,t,names,notes,prompt,*,in_tree=False,turn_role=None):
     elif prompt:context=t('查看提示词','View prompt','查看提示詞')
     return dict(n=n,id=e['commit'],source=source,
                 action=t(*ACTIONS[action]) if action in ACTIONS else t('留档','Recorded','留檔'),
-                info=' · '.join(info),result=e.get('result','').split(' · ')[0] or ('exit=?' if test else ''),tone=tone,
+                info=' · '.join(info),result=result,tone=tone,
                 context=context)
 
 def annotations(batch,latest,t,names):
@@ -242,6 +250,7 @@ def retained(r,links=None):
 
 def evidence(r,t,links=None):
     """Read and number the same retained events for both archive views."""
+    if links is None:links={}
     baseline,events=retained(r,links)
     r.extension('associations').decorate(r,events,desktop=True)
     catalog=r.extension('adapters')
@@ -253,6 +262,17 @@ def evidence(r,t,links=None):
         note_error=True
         notes={}
     analysis=r.extension('versions').analyze(events,catalog.CLIENTS)
+    # A turn receipt is not a separate Git step or evidence about a particular
+    # source tree. Use it only on an otherwise empty, confirmed child launch.
+    for row in analysis['collaboration']['rounds']:
+        if row['edge']!='call' or row['source']!='codex' or len(row['steps'])!=1:continue
+        event=events[row['steps'][0]-1]
+        link=links.get(row['round'],{})
+        check=link.get('child_check')
+        if (event['action']=='subagent' and not event['files'] and link.get('closed') is True
+                and link.get('parent_agent')=='deepseek' and isinstance(check,list) and len(check)==2
+                and check[0]=='node --check' and type(check[1]) is int and abs(check[1])<=9999):
+            event['child_exit']=check[1]
     tasks=r.extension('tasks').analyze(events,analysis['collaboration'])['tasks']
     groups={n:f'T{i:02}' for i,task in enumerate(tasks,1) for n in task['steps']}
     return baseline,events,names,prompts,notes,note_error,analysis,groups
@@ -274,9 +294,15 @@ def archive_layout(r,baseline,analysis):
         yield link,versions[pos],parent
 
 def archive(r,t):
-    baseline,events,names,prompts,notes,note_error,analysis,groups=evidence(r,t)
+    links={}
+    baseline,events,names,prompts,notes,note_error,analysis,groups=evidence(r,t,links)
     people=r.extension('participants')
     turns=people.projection(analysis,events,r.extension('lineage').role)
+    invocations=r.extension('invocations')
+    attempts=invocations.project(turns,links)
+    # One round may cross several source versions. Show its history once,
+    # under the last retained step in that round, without inventing a step.
+    endings={turns[k]['steps'][-1]:k for k in attempts}
     describe_people=people.roster(turns,notes,t,names,model_label,client,r.extension('events').check_labels)
     latest={name:blob for e in events for name,blob in e['blobs'].items()}
     rows=[]
@@ -288,6 +314,16 @@ def archive(r,t):
         steps=[step(n,e,tests,groups.get(n),t,names,notes.get(e['commit']),prompts.get(e['commit']),
                     turn_role=turns.get(e['round'],{}).get('role')) for n,e in enumerate(batch,first)]
         participants=describe_people(batch,first,tests)
+        dispatches=[]
+        for n in range(first,last+1):
+            key=endings.get(n)
+            if not key:continue
+            info=invocations.describe(attempts[key],t,stamp)
+            dispatches.append(turns[key]['label']+' · '+info['detail'])
+            for person in participants:
+                if person['id']==key:
+                    person['work']=info['summary']+' · '+person['work']
+                    break
         assigned=list(dict.fromkeys(groups[s['n']] for s in steps if s['n'] in groups))
         group=' · '.join(assigned[:2])+(' …' if len(assigned)>2 else '')
         files=[change for e in batch for change in e['files']]
@@ -331,6 +367,9 @@ def archive(r,t):
             link['boundary']=True
             detail=t('较早的历史未保存在本机。','Earlier history is not retained locally.','較早的歷史未保存在本機。')
         if link['origin'] is not None:caption=t('恢复至','Restore','還原至')+' '+version(link['origin'])+' · '+caption
+        if dispatches:
+            rollup+=' · '+t('含调用记录','Includes calls','含呼叫紀錄')
+            detail='\n'.join(filter(None,[*dispatches,detail]))
         if note_error and not rows:
             detail=(detail+'\n'+note_warning(t)).strip()
         rows.append(dict(link,id=sha,short=sha[:8],label=version(link['number']),title=caption,group=group,

@@ -236,6 +236,7 @@ class Projects(unittest.TestCase):
         rows=json.loads(self.cmd('projects','list','--json'))
         self.assertEqual([row['name'] for row in rows],['default','second'])
         self.assertEqual(rows[1]['state'],'paused')
+        self.assertTrue(rows[1]['traceReview'])
         self.assertEqual(rows[1]['scope'],{'src':'directory'})
         self.assertEqual(rows[1]['files'],1)
         self.assertEqual(rows[1]['clientEvents'],{'codex':1234567890})

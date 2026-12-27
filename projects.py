@@ -120,7 +120,9 @@ def overview(r,records):
                     seen[label]=stamp
                     received.append(stamp)
             summary.append(dict(id=key,title=adapters.CLIENTS[key].title,received=max(received,default=None)))
-        rows.append(dict(name=name,root=cfg['root'],hooks=hooks,protection=guard,scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
+        rows.append(dict(name=name,root=cfg['root'],hooks=hooks,protection=guard,
+                         traceReview=not (cfg.get('demo') or cfg.get('archived')),
+                         scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
                          exclusions=cfg.get('excluded_files',[]),clientEvents=seen,optionalClients=optional,clientSummary=summary,
                          include_top=bool(cfg.get('include_top')),sync=bool(cfg.get('repo')),state=health,
                          files=len(r.read(home/'files.json',{})),mode=beat.get('mode'),

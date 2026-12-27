@@ -53,7 +53,10 @@ def pending(r):
             data=json.loads(f.read(1024*1024+1))
         if not isinstance(data,dict) or len(data)>1024:return {}
         calls=r.extension('calls')
-        return {cid:row for cid,row in calls.recent(r,data).items() if calls.pending_spawn(cid,row)}
+        return {cid:row for cid,row in calls.recent(r,data).items()
+                if calls.pending_spawn(cid,row) or
+                (row.get('attempt') is True and not row.get('blocked') and re.fullmatch('[0-9a-f]{64}',cid)
+                 and isinstance(row.get('parent'),str) and re.fullmatch('[0-9a-f]{10}',row['parent']))}
     except (OSError,ValueError,RecursionError,OverflowError):return {}
 
 def layout(rows):
@@ -155,13 +158,15 @@ def step_rows(view,t,events,layout,groups,names,notes,prompts):
             sha=e['commit']
             group=groups.get(n,'')
             step=view.step(n,e,checks,group,t,names,notes.get(sha),prompts.get(sha),in_tree=True)
-            if e['action'] in ('subagent','delegation-pending'):
+            if e['action'] in ('subagent','delegation-pending') and 'child_exit' not in e:
                 # The historical action label also described tentative links.
                 # Never use its role noun as evidence of a child.
                 step['action']=t('启动','Start','啟動')
             test=checks.get(n)
             tags=[group,ACTIONS.get(e['action'],''),state,*view.STATES[state]]
-            step['result']=''
+            if 'child_exit' in e:
+                tags.append(VERDICT['failed' if e['child_exit'] else 'passed'])
+            else:step['result']=''
             if test:
                 result=test['result']
                 tags.append(VERDICT[result])
@@ -200,6 +205,7 @@ def build(r,t,*,key=None,latest=False,query=None):
     receipts=pending(r)
     nodes=turns(r,view,events,analysis,links,receipts)
     for cid,info in receipts.items():
+        if not cid.startswith('spawn:'):continue
         parent=nodes.get(info['parent'])
         if not parent or parent['source']!='codex' or parent['edge']=='related':continue
         oid='dispatch-'+hashlib.sha256(cid.encode()).hexdigest()[:16]
@@ -212,6 +218,8 @@ def build(r,t,*,key=None,latest=False,query=None):
         prefix={'spawned':'P','related':'E'}.get(node['edge'],'R')
         counts[prefix]+=1
         node['label']=f'{prefix}{counts[prefix]:02}'
+    invocations=r.extension('invocations')
+    attempts=invocations.project(nodes,links)
     if latest and not key:
         key=next((e['round'] for e in reversed(events) if e.get('trace') and e['round'] in nodes),None)
         if not key:key=next((k for k in nodes if k in links),None)
@@ -307,9 +315,18 @@ def build(r,t,*,key=None,latest=False,query=None):
                             'Bridge stopped or reloaded during this turn. Some results may be missing. Recorded steps are retained.',
                             '本輪中途橋接停止或重載，可能缺少工具結果。已收到的記錄仍保留。'))
             tags.append('桥接 缺口 重载 橋接 重載 bridge-gap reload')
+        entries=attempts.get(k,[])
+        if entries:
+            dispatch=invocations.describe(entries,t,view.stamp)
+            summary.insert(0,dispatch['summary'])
+            detail.insert(0,dispatch['detail']+'\n')
+            tags.append(dispatch['tags'])
+            results[dispatch['tone']]+=1
+            if link.get('attempts_truncated'):
+                detail.append(t('仅显示前 128 次调用。','Only the first 128 attempts are shown.','僅顯示前 128 次呼叫。'))
         group=groups_here[0] if len(groups_here)==1 else ''
         rows.append(dict(id=k,short=k[-10:],parent=parent,title=title,group=group,state=edge,status=status,
-            check_tone=next((s for s in ('bad','warn','ok') if results[s]),''),
+            attempts=entries,check_tone=next((s for s in ('bad','warn','ok') if results[s]),''),
             role_text=label,status_text=status_text,state_text=label+' · '+status_text,reply=link.get('reply_observed') is True,model_relation=relation,
             tags=' '.join(tags),intervals=spans,steps=steps,summary=' · '.join(summary),detail=' '.join(detail),
             time=view.stamp(last),refs=[],parents=[],files=[],files_truncated=False,hints={},boundary=False))

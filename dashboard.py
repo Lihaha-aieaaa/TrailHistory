@@ -2,7 +2,7 @@
 import json,queue,re,threading,time
 
 CLIENT_CONSENT='可选接入 · 记录所选客户端筛查后的提示词和工具事件'
-CLIENT_NOTE='Kimi 和 ZCode 仅从启用后读取本项目事件。DeepSeek 需要桥接插件。'
+CLIENT_NOTE='Kimi 和 ZCode 仅从启用后读取本项目事件。'
 
 def client_choices(parent,tr,catalog,optional=True):
     """One opt-in layout for first install and subsequent projects."""
@@ -14,7 +14,7 @@ def client_choices(parent,tr,catalog,optional=True):
         item.original=key
         item.pack(anchor='w',padx=4,pady=(3,1))
     note(CLIENT_CONSENT)
-    for clients in (catalog.hooks(),catalog.optional() if optional else ()):
+    for clients in (catalog.hooks(),catalog.readers() if optional else ()):
         if not clients:continue
         bar=ttk.Frame(parent)
         bar.pack(fill='x')
@@ -30,12 +30,8 @@ def client_choices(parent,tr,catalog,optional=True):
 
 def client_notice(selected,tr,catalog):
     from tkinter import messagebox
-    messages=[]
     if set(selected).intersection(catalog.hooks()):
-        messages.append(tr('请在客户端审阅项目钩子，按提示授权并重新打开项目。'))
-    if 'deepseek' in selected:
-        messages.append(tr('请在「Kimi、ZCode、DeepSeek…」查看桥接配置。已注册时无需重复添加。'))
-    if messages:messagebox.showinfo(tr('客户端接入'),'\n\n'.join(messages))
+        messagebox.showinfo(tr('客户端接入'),tr('请在客户端审阅项目钩子，按提示授权并重新打开项目。'))
 
 def clients_panel(parent,row,run,cli,tr,refresh,catalog):
     """Read only the project status supplied by the manager, never client profiles."""
@@ -68,31 +64,17 @@ def clients_panel(parent,row,run,cli,tr,refresh,catalog):
     table=ttk.Frame(box,style='Paper.TFrame',padding=(8,8))
     table.pack(fill='x',pady=(6,8))
     table.columnconfigure(0,weight=1)
-    for i,key in enumerate(catalog.optional()):
+    # Bridge setup is CLI-only. Existing grants must remain visible and revocable.
+    visible=[key for key in catalog.optional() if not catalog.CLIENTS[key].bridge or key in enabled]
+    for i,key in enumerate(visible):
         spec=catalog.CLIENTS[key]
         title=spec.option or spec.title
         opts[key]=tk.BooleanVar(table,value=key in enabled)
-        ttk.Checkbutton(table,text=tr(title),variable=opts[key],command=update).grid(row=i,column=0,sticky='ew',pady=2)
+        caption=tr(title)+(' · '+tr('仅可停用') if spec.bridge else '')
+        ttk.Checkbutton(table,text=caption,variable=opts[key],command=update).grid(row=i,column=0,sticky='ew',pady=2)
         text='\n'.join(tr(surface or '最近事件')+'  '+event(key,label)
                        for label,surface in catalog.surfaces(key))
         ttk.Label(table,text=text,style='Meta.TLabel').grid(row=i,column=1,sticky='w',padx=(12,4))
-    ttk.Label(box,text=tr('DeepSeek 桥接配置')).pack(anchor='w')
-    note(tr('复制更新源到 Harness「发现 → 添加索引源」。更新前等所有任务结束。手动接入可用下方 YAML，两种接法只选一种。'))
-    # JSON double quoting is also valid YAML and handles Windows separators and spaces.
-    path=json.dumps(str(cli.parent/'bridge.mjs'),ensure_ascii=False)
-    yaml='- insert:\n    - id: trail-history\n      name: '+path+'\n'
-    style=ttk.Style(win)
-    field=tk.Text(box,height=4,width=48,wrap='char',font='TkFixedFont',bd=0,padx=9,pady=8,
-                  bg=style.lookup('Paper.TFrame','background'),fg=style.lookup('TLabel','foreground'),
-                  exportselection=False)
-    field.insert('1.0',yaml.rstrip('\n'))
-    field.configure(state='disabled')
-    field.pack(fill='both',expand=True,pady=(2,6))
-    def copy(value,button):
-        win.clipboard_clear()
-        win.clipboard_append(value)
-        button.configure(text=tr('已复制'))
-        win.after(1800,lambda:button.configure(text=tr('复制 YAML' if value==yaml else '复制更新源')))
     def save():
         args=changes()
         if not args:return
@@ -105,10 +87,6 @@ def clients_panel(parent,row,run,cli,tr,refresh,catalog):
         refresh()
     bar=ttk.Frame(box)
     bar.pack(fill='x',pady=(5,0))
-    index_button=ttk.Button(bar,text=tr('复制更新源'),width=0,command=lambda:copy(catalog.DEEPSEEK_INDEX,index_button))
-    index_button.pack(side='left',padx=(0,5))
-    copy_button=ttk.Button(bar,text=tr('复制 YAML'),width=0,command=lambda:copy(yaml,copy_button))
-    copy_button.pack(side='left')
     submit=ttk.Button(bar,text=tr('保存更改'),style='Primary.TButton',state='disabled',width=0,command=save)
     submit.pack(side='right')
     ttk.Button(bar,text=tr('取消'),width=0,command=win.destroy).pack(side='right',padx=6)
@@ -178,8 +156,9 @@ def theme(window,art):
     dark=sum(fg)>sum(bg)
     if 'clam' in skin.theme_names():skin.theme_use('clam')
     page,paper,ink,quiet,line,active,hover,focus=(
-        ('#171d2c','#20293b','#eef3fc','#a9b5cc','#354257','#274861','#30435a','#9eddd8') if dark else
-        ('#eff3f8','#ffffff','#152540','#526480','#d9e2ed','#ddedf9','#e9f3fc','#116a68'))
+        ('#151c2a','#20293b','#f8faff','#c6d2e7','#647693','#2c5275','#425776','#99e8df') if dark else
+        ('#eff3f8','#ffffff','#13233e','#40526c','#7488a4','#d5e9ff','#dfedfc','#085e60'))
+    control='#303e55' if dark else '#f2f6fb'
     body=font.nametofont('TkDefaultFont')
     family=body.actual('family')
     size=abs(body.actual('size'))
@@ -195,20 +174,27 @@ def theme(window,art):
     skin.configure('Paper.TLabel',background=paper)
     skin.configure('Trail.TLabel',background=paper,foreground=ink,font=(family,unit+6,'bold'))
     skin.configure('Name.TLabel',background=paper,foreground=ink,font=(family,unit+5,'bold'))
-    skin.configure('Meta.TLabel',background=paper,foreground=quiet,font=(family,unit-1))
+    skin.configure('Meta.TLabel',background=paper,foreground=quiet,font=face)
+    skin.configure('Group.TLabel',background=paper,foreground=ink,font=(family,unit+1,'bold'))
     skin.configure('Small.TLabel',background=page,foreground=quiet,font=(family,unit-1))
+    skin.configure('Section.TLabel',background=page,foreground=ink,font=(family,unit+3,'bold'))
     skin.configure('Status.TLabel',background=paper,foreground=focus,font=(family,unit,'bold'))
-    skin.configure('TButton',padding=(10,8),relief='flat',borderwidth=1,background=paper,foreground=ink,
-                   bordercolor=line,lightcolor=paper,darkcolor=paper)
-    skin.map('TButton',background=[('active',hover),('pressed',active)],foreground=[('disabled',quiet)],
+    skin.configure('Warning.Status.TLabel',foreground='#ffca79' if dark else '#894500')
+    skin.configure('Inactive.Status.TLabel',foreground=quiet)
+    skin.configure('TButton',padding=(10,7),relief='raised',borderwidth=1,background=control,foreground=ink,
+                   bordercolor=line,lightcolor=control,darkcolor=control)
+    skin.map('TButton',background=[('pressed',active),('active',hover)],foreground=[('disabled',quiet)],
              bordercolor=[('focus',focus)],lightcolor=[('active',hover)],darkcolor=[('active',hover)])
     skin.configure('Primary.TButton',background='#2458ac',foreground='#ffffff',bordercolor='#2458ac',
                    lightcolor='#2458ac',darkcolor='#2458ac',font=(family,unit,'bold'),padding=(14,9))
-    skin.map('Primary.TButton',**{key:[('disabled',quiet),('pressed','#153e84'),('active','#1a498e')]
+    skin.map('Primary.TButton',**{key:[('disabled',control),('pressed','#153e84'),('active','#1a498e')]
             for key in ('background','lightcolor','darkcolor','bordercolor')})
     skin.configure('Quiet.TButton',background=page,bordercolor=page,lightcolor=page,darkcolor=page,foreground=quiet)
     skin.configure('Risk.TButton',foreground='#ffafa9' if dark else '#a63432')
-    skin.configure('TCombobox',arrowsize=12,padding=6,borderwidth=1)
+    skin.configure('Share.TButton',foreground='#b0daff' if dark else '#154f99',font=(family,unit,'bold'))
+    skin.configure('Inline.TButton',padding=(8,3),background=paper,foreground='#afd9ff' if dark else '#154f99',
+                   bordercolor=paper,lightcolor=paper,darkcolor=paper,font=(family,unit,'bold'))
+    skin.configure('TCombobox',arrowcolor=ink,arrowsize=12,padding=6,borderwidth=1)
     skin.map('TCombobox',fieldbackground=[('readonly',paper)],foreground=[('readonly',ink)],
              selectforeground=[('readonly',ink)],selectbackground=[('readonly',paper)])
     skin.configure('TCheckbutton',padding=(4,3))
@@ -217,6 +203,15 @@ def theme(window,art):
     skin.configure('TNotebook.Tab',padding=(13,9),background=paper,foreground=quiet,borderwidth=0)
     skin.map('TNotebook.Tab',background=[('selected',active),('active',hover)],
              foreground=[('selected',ink)],lightcolor=[('selected',active)],darkcolor=[('selected',active)])
+    # Clam's default selected-tab padding overrides the base padding and
+    # shifts the label down. Keep all three hit targets the same height.
+    skin.layout('Manager.TNotebook',[('Notebook.client',{'sticky':'nswe'})])
+    skin.configure('Manager.TNotebook',background=paper,bordercolor=paper,lightcolor=paper,darkcolor=paper)
+    skin.configure('Manager.TNotebook.Tab',padding=(14,8),font=(family,unit,'bold'),
+                   background=control,foreground=quiet,bordercolor=paper,lightcolor=control,darkcolor=control)
+    skin.map('Manager.TNotebook.Tab',padding=[('selected',(14,8))],expand=[('selected',(0,0,0,0))],
+             foreground=[('selected','#ffffff'),('active',ink)],
+             **{key:[('selected','#2458ac'),('active',hover)] for key in ('background','lightcolor','darkcolor')})
     skin.configure('Nav.Treeview',rowheight=39,fieldbackground=page,background=page,foreground=ink,
                    borderwidth=0,font=(family,unit,'bold'),relief='flat')
     skin.map('Nav.Treeview',background=[('selected',active)],foreground=[('selected',ink)])
@@ -258,13 +253,16 @@ def overview(parent,rows,current,states,tr,select):
         selection=tree.selection()
         if selection and selection[0]!=current:select(selection[0])
     tree.bind('<<TreeviewSelect>>',change)
-    body=ttk.Frame(parent,style='Paper.TFrame',padding=(24,20,24,12))
+    body=ttk.Frame(parent,style='Paper.TFrame',padding=(20,16,20,10))
     body.pack(side='left',fill='both',expand=True)
     row=rows[current]
     name=Path(row['root']).name
     headline=ttk.Frame(body,style='Paper.TFrame')
     headline.pack(fill='x')
-    ttk.Label(headline,text='●  '+tr(states[row['state']]),style='Status.TLabel').pack(side='right',padx=(10,0))
+    state=row['state']
+    style=('Status.TLabel' if state=='running' else
+           'Inactive.Status.TLabel' if state in ('paused','archived') else 'Warning.Status.TLabel')
+    ttk.Label(headline,text='●  '+tr(states[state]),style=style).pack(side='right',padx=(10,0))
     ttk.Label(headline,text=name,style='Name.TLabel').pack(side='left',fill='x',expand=True)
     change=row.get('lastChange')
     meta=tr('文件数')+'  '+str(row['files'])+'    ·    '+tr('私有同步' if row['sync'] else '仅本地')
@@ -272,13 +270,50 @@ def overview(parent,rows,current,states,tr,select):
     ttk.Label(body,text=meta,style='Meta.TLabel').pack(anchor='w',pady=(6,0))
     return controls,body
 
+def toolbar(parent,primary,secondary):
+    """Use content-sized actions, with a separate right group for recording controls."""
+    from tkinter import ttk
+    bar=ttk.Frame(parent,style='Paper.TFrame')
+    bar.pack(fill='x',pady=(13,14))
+    groups=[]
+    for group in (primary,secondary):
+        if not group:continue
+        box=ttk.Frame(bar,style='Paper.TFrame')
+        for i,(title,fn,style) in enumerate(group):
+            ttk.Button(box,text=title,command=fn,style=style,width=0).pack(side='left',padx=(7 if i else 0,0),fill='y')
+        groups.append(box)
+    groups[0].grid(row=0,column=0,sticky='nsw')
+    bar.columnconfigure(0,weight=1)
+    if len(groups)>1:
+        groups[1].grid(row=0,column=1,sticky='nse')
+        def arrange(event):
+            small=event.width<sum(g.winfo_reqwidth() for g in groups)+16
+            groups[1].grid_configure(row=int(small),column=int(not small),sticky='nsw' if small else 'nse',pady=(6 if small else 0,0))
+        bar.bind('<Configure>',arrange)
+
+def action_group(parent,title,items,*,info='',shortcut=None):
+    """One caption, optional project metadata, and a stable pair of columns."""
+    from tkinter import ttk
+    # Share the grid, even when the title or one button is considerably wider.
+    row=parent.grid_size()[1]
+    parent.columnconfigure((0,1),weight=1,uniform='actions')
+    header=ttk.Frame(parent,style='Paper.TFrame')
+    header.grid(column=0,row=row,columnspan=2,sticky='ew',pady=(0,5))
+    ttk.Label(header,text=title,style='Group.TLabel').pack(side='left')
+    if shortcut:
+        text,fn=shortcut
+        ttk.Button(header,text=text,command=fn,style='Inline.TButton',width=0).pack(side='right')
+    if info:ttk.Label(header,text=info,style='Meta.TLabel',anchor='e').pack(side='right',padx=(10,1))
+    for i,(text,fn) in enumerate(items):
+        ttk.Button(parent,text=text,command=fn,width=0).grid(row=row+1,column=i,sticky='ew',padx=(5*i,5*(1-i)),pady=(0,10))
+
 def sections(parent,tr,tab):
     from tkinter import ttk
-    tabs=ttk.Notebook(parent)
-    tabs.pack(fill='both',expand=True,pady=(4,0))
+    tabs=ttk.Notebook(parent,style='Manager.TNotebook')
+    tabs.pack(fill='both',expand=True)
     panels=[]
     for text in ('项目与会话','导出与还原','设置'):
-        box=ttk.Frame(tabs,style='Paper.TFrame',padding=(2,12,2,0))
+        box=ttk.Frame(tabs,style='Paper.TFrame',padding=(0,14,0,0))
         tabs.add(box,text=tr(text))
         panels.append(box)
     tabs.select(tab[0])

@@ -164,11 +164,12 @@ def _retained_links(r,stage,removed,prompts):
     for key,row in retained.items():
         if row.get('pending_call') not in calls:row.pop('pending_call',None)
         if (row.get('agent'),row.get('session')) in incomplete:row.pop('closed',None)
-        if key in prompts:row.pop('accepted_prompt',None)
+        if key in prompts:
+            for field in ('accepted_prompt','attempts','attempts_truncated','child_check'):row.pop(field,None)
         if key in prompts or row.get('trace') in prompts or row.get('parent_round') in prompts:
             for field in ('group','role'):row.pop(field,None)
         if any(row.get(field) and row[field] not in retained for field in ('parent_round','trace')):
-            for field in ('call_id','parent','parent_round','parent_agent','group','role'):row.pop(field,None)
+            for field in ('call_id','parent','parent_round','parent_agent','group','role','child_check'):row.pop(field,None)
             row.update(edge='unresolved',confidence='unknown',trace=key,depth=0)
         if row.get('candidate_parent_round') in removed:
             row.pop('candidate_parent_round',None)

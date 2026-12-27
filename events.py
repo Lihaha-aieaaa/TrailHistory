@@ -1,5 +1,6 @@
 """Tools are data. Classify tests and decode result envelopes without executing them."""
 import re,json,os
+from pathlib import Path
 
 TITLE=re.compile(r'^\[([a-z][a-z0-9_-]{0,31}) ([a-f0-9]{10}|local)\] (\S+)')
 
@@ -112,6 +113,23 @@ def classify(cmd,valid):
 def check_labels(detail):
     """Allowlisted tool names only. Do not surface paths, arguments or output."""
     return [s for s in LABELS if re.search(r'(?:^|\s)'+re.escape(s)+r'(?=\s|$)',detail)]
+
+def child_check(r,item,cwd):
+    """Recognize a single direct syntax check. No output, shell evaluation or stored path."""
+    if item.get('cwd') not in (str(cwd),cwd.as_uri()):return
+    code=item.get('exit_code')
+    if type(code) is not int or abs(code)>9999 or item.get('status')!=('failed' if code else 'completed'):return
+    argv=item.get('command')
+    if not isinstance(argv,list) or not all(isinstance(v,str) for v in argv):return
+    if len(argv)==3 and Path(argv[0]).name in ('zsh','bash','sh') and argv[1] in ('-c','-lc'):
+        if not re.fullmatch(r'node[ \t]+--check[ \t]+[a-zA-Z0-9_./-]{1,240}',argv[2]):return
+        argv=argv[2].split()
+    if len(argv)!=3 or argv[0] not in ('node','node.exe') or argv[1]!='--check':return
+    if not re.fullmatch(r'(?:\./)?(?:[\w-]+/)*[\w-][\w.-]*\.(?:js|mjs|cjs)',argv[2]):return
+    target=cwd/argv[2]
+    if (not r.allowed(target.relative_to(r.ROOT).as_posix()) or not r.accepts_directory(target.parent)
+            or target.is_symlink() or not target.is_file()):return
+    return ['node --check',code]
 
 def safe_result(detail,allowed):
     """Reconstruct a bounded summary, including for older commits with free text."""

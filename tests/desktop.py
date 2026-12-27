@@ -28,7 +28,7 @@ def check_optional_clients(app,window):
     with patch.dict(app.catalog.CLIENTS,example=example):
         sample=tk.Frame(window)
         flags=app.dashboard.client_choices(sample,lambda key:key,app.catalog)
-        assert 'example' in flags and not any(flag.get() for flag in flags.values())
+        assert 'example' in flags and 'deepseek' not in flags and not any(flag.get() for flag in flags.values())
         sample.destroy()
         view=app.dashboard.clients_panel(window,row,lambda *args:calls.append(args),cli,lambda key:key,lambda:None,app.catalog)
         assert any(w.cget('text')=='Example' for w in widgets(view,ttk.Checkbutton))
@@ -61,16 +61,9 @@ def check_optional_clients(app,window):
         checks=list(widgets(panel,ttk.Checkbutton))
         assert [w.instate(['selected']) for w in checks]==[True,False,True]
         assert not calls
-        yaml=next(widgets(panel,tk.Text)).get('1.0','end-1c')
-        assert yaml.startswith('- insert:\n    - id: trail-history\n      name: ')
-        assert json.loads(yaml.split('name: ',1)[1])==str(cli.parent/'bridge.mjs')
-        clipboard=[]
-        panel.clipboard_clear=clipboard.clear
-        panel.clipboard_append=clipboard.append
-        button(panel,tr('复制更新源')).invoke()
-        assert clipboard==['https://raw.githubusercontent.com/Lihaha-aieaaa/trailhistory-deepseek-bridge/main/index.json'] and not calls
-        button(panel,tr('复制 YAML')).invoke()
-        assert clipboard==[yaml+'\n'] and not calls
+        assert not list(widgets(panel,tk.Text))
+        assert [w.cget('text') for w in widgets(panel,ttk.Button)]==[tr('保存更改'),tr('取消')]
+        assert checks[-1].cget('text')=='DeepSeek Harness · '+tr('仅可停用')
         stamps=' '.join(w.cget('text') for w in widgets(panel,ttk.Label))
         assert tr('桌面') in stamps and tr('尚无事件') in stamps and tr('未启用') in stamps
         assert button(panel,tr('保存更改')).instate(['disabled'])
@@ -132,6 +125,7 @@ def test(src,root):
             yield child
             yield from walk(child)
     def drive(window):
+        window.attributes('-alpha',0)
         def accessible(parent):
             for control in walk(parent):
                 if isinstance(control,(ttk.Button,ttk.Checkbutton,tk.Listbox)):
@@ -153,7 +147,7 @@ def test(src,root):
             accessible(window)
             clients=[w for w in walk(window) if isinstance(w,ttk.Checkbutton) and
                      any(c in w.cget('text') for c in ('Kimi Code','ZCode','DeepSeek Harness'))]
-            assert len(clients)==3 and not any(c.instate(['selected']) for c in clients)
+            assert len(clients)==2 and not any(c.instate(['selected']) for c in clients)
         for item in walk(window):
             if isinstance(item,ttk.Button) and item.cget('text')=='安装并打开时间线':
                 start=item
@@ -200,6 +194,23 @@ def test(src,root):
             assert notebook.index('current')==index
             accessible(notebook.nametowidget(notebook.select()))
         for index in (0,1,2):section(index)
+        section(0)
+        def control(label):
+            return next(w for w in walk(window) if isinstance(w,ttk.Button) and w.cget('text')==label)
+        def left(label):
+            return control(label).winfo_rootx()
+        # These three groups have the same two column edges. At compact widths
+        # controls retain their full text, including the second primary action.
+        for pair in [('范围与活动…','原始会话…','客户端权限…'),
+                     ('GitHub Actions…','跨目录关联…','项目钩子与分享…')]:
+            assert len({left(label) for label in pair})==1,pair
+        for title in ('打开时间线','上传轨迹…','重点文件保护…','暂停此项目'):
+            w=control(title)
+            assert w.winfo_ismapped() and w.winfo_width()>=w.winfo_reqwidth()-2,title
+        skin=ttk.Style(window)
+        assert skin.lookup('TButton','background')!=skin.lookup('Paper.TFrame','background')
+        assert skin.lookup('TButton','relief')!='flat'
+        assert skin.lookup('Manager.TNotebook.Tab','padding',('selected',))==skin.lookup('Manager.TNotebook.Tab','padding')
         window.geometry('878x650')
         section(1)
         for item in walk(window):
@@ -300,7 +311,8 @@ def test(src,root):
         press('添加项目…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
         selectors=[w for w in walk(panel) if isinstance(w,ttk.Checkbutton)]
-        assert len(selectors)==7 and not any(w.instate(['selected']) for w in selectors)
+        assert len(selectors)==len(app.catalog.hooks())+len(app.catalog.readers())
+        assert all('DeepSeek' not in w.cget('text') and not w.instate(['selected']) for w in selectors)
         assert next(w for w in walk(panel) if isinstance(w,tk.Listbox)).curselection()==(1,)
         field=next(w for w in walk(panel) if isinstance(w,ttk.Entry))
         field.delete(0,'end')
@@ -324,13 +336,20 @@ def test(src,root):
             picker.selection_set(name)
             window.update()
         select('second')
-        press('Kimi, ZCode, DeepSeek…')
+        press('Client permissions…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
         options=[w for w in walk(panel) if isinstance(w,ttk.Checkbutton)]
-        assert len(options)==3 and not any(w.instate(['selected']) for w in options)
-        next(w for w in options if w.cget('text')=='DeepSeek Harness').invoke()
+        assert len(options)==2 and not any(w.instate(['selected']) for w in options)
+        assert all('DeepSeek' not in w.cget('text') for w in options)
+        next(w for w in options if w.cget('text')=='ZCode').invoke()
         press('Save changes')
         window.update()
+        state=json.loads((app.STORE/'projects.json').read_bytes())['second']
+        assert not state.get('deepseek')
+        assert set(json.loads((other_home/'sources.enabled').read_bytes()))=={'zcode'}
+        # Simulate an existing bridge grant through the supported CLI, never a desktop opt-in.
+        app.call(app.config()['python'],app.STORE/'recorder.py','--project','second','clients','--disable','zcode','--enable','deepseek')
+        press('Refresh')
         assert json.loads((app.STORE/'projects.json').read_bytes())['second']['deepseek']
         assert not app.config().get('deepseek') and not (other_home/'sources.enabled').exists()
         press('Verify clients…')
@@ -338,9 +357,9 @@ def test(src,root):
         assert any(w.cget('text')=='Bridge required' for w in walk(panel) if isinstance(w,ttk.Label))
         press('Check again')
         panel.destroy()
-        press('Kimi, ZCode, DeepSeek…')
+        press('Client permissions…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
-        enabled=next(w for w in walk(panel) if isinstance(w,ttk.Checkbutton) and w.cget('text')=='DeepSeek Harness')
+        enabled=next(w for w in walk(panel) if isinstance(w,ttk.Checkbutton) and w.cget('text')=='DeepSeek Harness · Disable only')
         assert enabled.instate(['selected'])
         enabled.invoke()
         press('Save changes')
@@ -405,6 +424,18 @@ def test(src,root):
         panel.destroy()
         select('default')
         select('second')
+        press('Upload traces…')
+        panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+        assert 'CommonTraces' in panel.title() and other.name in panel.title()
+        labels={w.cget('text') for w in walk(panel) if isinstance(w,ttk.Button)}
+        assert all(app.languages.translate('en',key) in labels for key in
+            ('打开 CommonTraces 投稿页 ↗','选择会话，清洗与复核…','登录或检查 CommonTraces 账号'))
+        first=next(w for w in walk(panel) if isinstance(w,ttk.Button))
+        assert first.cget('text')==app.languages.translate('en','选择会话，清洗与复核…')
+        assert first.cget('style')=='Primary.TButton'
+        assert not any('repository' in label or 'GitHub' in label for label in labels)
+        assert not (app.STORE/'projects/second/share').exists()
+        panel.destroy()
         press('Local privacy review…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
         assert {w.cget('text') for w in walk(panel) if isinstance(w,ttk.Button)}=={
