@@ -74,6 +74,24 @@ def open_source(path,*,expected=None):
         stream.close()
         raise
 
+def read_stable(path,info,limit):
+    """Compare like-for-like metadata without reopening or rereading a file."""
+    def version(s):return (s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_mode,s.st_nlink)
+    with open_source(path,expected=info) as stream:
+        before=os.fstat(stream.fileno())
+        # Windows path and descriptor stats can report different ctime and
+        # executable bits. Compare all fields within each view, not across them.
+        if (not os.path.samestat(before,info) or before.st_nlink!=1 or
+                version(before)[:2]!=version(info)[:2] or
+                (not WINDOWS and version(before)!=version(info))):
+            raise ValueError('File changed before read')
+        body=stream.read(limit+1)
+        after=os.fstat(stream.fileno())
+        if (len(body)>limit or len(body)!=info.st_size or
+                not os.path.samestat(before,after) or version(before)!=version(after)):
+            raise ValueError('File changed during read')
+    return body
+
 if WINDOWS:
     import ctypes,msvcrt
     from ctypes import wintypes

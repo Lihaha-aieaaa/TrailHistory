@@ -131,14 +131,12 @@ def blocked_source(rel,text):
 
 def read_selected(rel,st):
     # Use the selected inventory only. Reject replaced files even if their size did not change.
-    with host.open_source(ROOT/rel) as f:
-        before=os.fstat(f.fileno())
-        if stamp(before)!=st:raise RuntimeError('source changed')
-        b=f.read(1024*1024+1)
-        COUNTS['source_reads']+=1
-        COUNTS['source_bytes']+=len(b)
-        if len(b)!=st[0] or len(b)>1024*1024 or stamp(os.fstat(f.fileno()))!=st:
-            raise RuntimeError('source changed during read')
+    path=ROOT/rel
+    info=host.regular_file(path)
+    if stamp(info)!=st:raise RuntimeError('source changed')
+    b=host.read_stable(path,info,1024*1024)
+    COUNTS['source_reads']+=1
+    COUNTS['source_bytes']+=len(b)
     return b
 
 def copy_checked(out,items,names=None):

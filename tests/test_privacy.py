@@ -40,6 +40,23 @@ class Diagnose(unittest.TestCase):
         with patch.object(r.host,'open_source',wraps=r.host.open_source) as reader:
             self.assertEqual(self.query(True)['state'],'changed')
             self.assertNotIn(self.p.f,[call.args[0] for call in reader.call_args_list])
+    def test_windows_path_and_handle_metadata_must_each_be_stable(self):
+        from types import SimpleNamespace
+        path=self.p.f
+        path.write_bytes(b'sample')
+        meta=path.lstat()
+        expected=r.stamp(meta)
+        fields={k:getattr(meta,k) for k in ('st_ino','st_dev','st_size','st_mode','st_nlink','st_ctime_ns','st_mtime_ns')}
+        handle=SimpleNamespace(**dict(fields,st_ctime_ns=meta.st_ctime_ns+1,st_mode=meta.st_mode^0o111))
+        rel=path.relative_to(r.ROOT).as_posix()
+        with patch.object(r.host,'WINDOWS',True):
+            with patch.object(os,'fstat',return_value=handle):
+                self.assertEqual(r.read_selected(rel,expected),b'sample')
+            for field in fields:
+                changed=SimpleNamespace(**(vars(handle)|{field:getattr(handle,field)+1}))
+                with self.subTest(field=field),patch.object(os,'fstat',side_effect=[handle,handle,changed]):
+                    with self.assertRaises(ValueError):r.read_selected(rel,expected)
+            with self.assertRaises(RuntimeError):r.read_selected(rel,expected[:2]+[expected[2]+1]+expected[3:])
     def test_selective_no_dump_or_writes(self):
         excluded='pair-lab/ignore.py'
         with patch.dict(r.CFG,excluded_files=[excluded]):

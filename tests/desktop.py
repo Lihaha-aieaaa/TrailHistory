@@ -454,7 +454,7 @@ def test(src,root):
         coverage=dict(permitted=True,sessions=[dict(round=fake_link['round'],selected_round_steps=[2],
                       other_round_steps=[1,3],checks=1,changes=1,changed_after_check=True,edits_after_check=[3],
                       check_steps=[dict(step=2,exit_code=0,result='passed',evidence='observed')])])
-        summary=dict(user=1,assistant=1,pairs=1,unmatched=0,masked=1,aliases=1,unsure_count=1,unsure=[2],
+        summary=dict(user=1,assistant=1,pairs=1,unmatched=0,masked=1,aliases=1,unsure_count=1,unsure=[2],gap_lines=[3],
                      reply_after_tools=False,reply_after_request=True,blocked=[])
         def mask(r,link,path,terms,*,index,shown):
             assert path==folder and terms==['demo.py'] and shown==(share.digest(cleaned),share.digest(reviewed))
@@ -484,12 +484,15 @@ def test(src,root):
             tabs=next(w for w in walk(page) if isinstance(w,ttk.Notebook))
             assert tabs.index('current')==0 and tabs.index('end')==4
             assert any(isinstance(w,ttk.Label) and '#2 exit=0' in w.cget('text') and '未见复测' in w.cget('text') for w in walk(page))
-            picker=next(w for w in walk(page) if isinstance(w,ttk.Combobox) and len(w.cget('values'))==1)
-            picker.current(0)
-            picker.event_generate('<<ComboboxSelected>>')
-            window.update()
-            assert tabs.index('current')==1
-            assert any(isinstance(w,tk.Text) and w.tag_ranges('target') for w in walk(page))
+            picker=next(w for w in walk(page) if isinstance(w,ttk.Combobox) and '记录缺口' in str(w.cget('values')))
+            for index,line in enumerate((2,3)):
+                tabs.select(0)
+                picker.current(index)
+                picker.event_generate('<<ComboboxSelected>>')
+                window.update()
+                assert tabs.index('current')==1
+                text=next(w for w in walk(page) if isinstance(w,tk.Text) and w.tag_ranges('target'))
+                assert str(text.tag_ranges('target')[0])==f'{line}.0'
             tabs.select(3)
             window.update()
             listing=next(w for w in walk(page) if isinstance(w,tk.Listbox))

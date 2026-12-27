@@ -175,10 +175,7 @@ def file_info(r,path):
 def read_file(r,path,info=None):
     if info is None:info=file_info(r,path)
     stamp=r.stamp(info)
-    with r.host.open_source(path,expected=info) as stream:
-        require(r.stamp(os.fstat(stream.fileno()))==stamp)
-        body=stream.read(MAX_FILE+1)
-        require(len(body)==stamp[0] and len(body)<=MAX_FILE and r.stamp(os.fstat(stream.fileno()))==stamp)
+    body=r.host.read_stable(path,info,MAX_FILE)
     require(r.stamp(file_info(r,path))==stamp)
     return body
 
