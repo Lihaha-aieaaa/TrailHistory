@@ -1,4 +1,4 @@
-# TrailHistory v1.0.0-rc.5 · 候选版 · build 6（本地开发版）
+# TrailHistory v1.0.0-rc.5 · 候选版 · build 6（开发分支）
 
 **TrailHistory 按项目记录源码变化，把相关的 AI 编程会话编号、工具调用和测试结果放在同一条离线时间线上。** 默认只在本机留档。
 
@@ -6,7 +6,7 @@
 
 **繁體中文**　完整解壓縮桌面安裝包，開啟啟動器並選擇繁體中文。確認單一專案與記錄範圍。預設只在本機記錄。升級請從新安裝包選「從目前的安裝包升級」。獨立報告含基準原始碼與修補程式，分享前請先檢查。
 
-[查看本地隐私检索与复核步骤](#先查隐私再决定分享什么)
+[查看本地隐私检索与复核步骤](#先查隐私再决定分享什么) · [DeepSeek Harness 插件安装与源码](plugins/deepseek/README.md)
 
 ## 试用 1.0 候选版
 
@@ -418,7 +418,15 @@ open ~/.local/share/trail-history/latest.html
 - --github OWNER/REPO 需要已登录的 gh 和新建的空私有仓库。明确启用后自动上传选中的源码历史、合规提示词和步骤摘要。每次同步前检查仓库身份、权限和私有状态。同步后不再自动截短本地历史。纯本地模式使用软阈值。
 - --scanner /absolute/path/to/gitleaks 可以指定扫描器位置。
 
-`--deepseek` 允许本项目接收 DeepSeek Harness 桥接事件。用户需在受支持的本地 profile 的 cordis.patch.yml 末尾按以下格式注册插件，先备份配置。把路径换成安装输出的绝对路径并重启该 profile。不要重复注册。
+`--deepseek` 允许本项目接收 DeepSeek Harness 桥接事件。先在 TrailHistory 中登记并启用项目，再到 Harness 插件页粘贴 [独立仓库](https://github.com/Lihaha-aieaaa/trailhistory-deepseek-bridge) 地址，启用后重新加载该配置。在项目里运行一次测试，到时间线核对结果。已手工接入的用户可继续使用原配置，请勿重复注册。
+
+```text
+https://github.com/Lihaha-aieaaa/trailhistory-deepseek-bridge
+```
+
+[安装包源码、说明和测试](plugins/deepseek/) 与 [事件处理模块](bridge.mjs) 都在本仓库。插件直接加载随本机 TrailHistory 升级的处理模块，未安装或维护期间不接收事件。
+
+如需离线手工接入，先备份本地 profile 的 `cordis.patch.yml`，在末尾按以下格式注册，把路径换成安装输出的绝对路径并重启该 profile。
 
 ```yaml
 - insert:

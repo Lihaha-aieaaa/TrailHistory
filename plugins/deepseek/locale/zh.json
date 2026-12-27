@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "TrailHistory 本地留档",
+    "description": "关联已接入项目的主会话、子代理、工具步骤和测试结果。须先安装 TrailHistory。不会自动发布会话。"
+  }
+}

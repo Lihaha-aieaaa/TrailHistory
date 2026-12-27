@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "TrailHistory local timelines",
+    "description": "Link sessions, subagents, tool steps and test results for connected projects. Requires a local TrailHistory installation. Does not publish sessions."
+  }
+}

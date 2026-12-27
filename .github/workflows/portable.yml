@@ -40,6 +40,7 @@ jobs:
               tool.write_bytes(archive.read(tool.name) if win else archive.extractfile(tool.name).read())
           tool.chmod(0o755)
           with open(os.environ['GITHUB_PATH'],'a') as out: print(dest,file=out)
+      - run: node plugins/deepseek/test.mjs
       - run: node tests/bridge.mjs python
       - run: python -IB selftest.py
       - name: Verify parent process lookup and owner verification on this OS
