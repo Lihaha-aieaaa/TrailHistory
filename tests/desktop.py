@@ -1,5 +1,5 @@
 """Exercise the extracted installer's actual Tk controls in a synthetic home."""
-import json,os,subprocess,sys,tempfile,time,shutil,importlib.util
+import contextlib,json,os,subprocess,sys,tempfile,time,shutil,importlib.util
 from pathlib import Path
 
 def load(name,src):
@@ -280,25 +280,40 @@ def test(src,root):
             assert guarded.read_bytes()==b'original' and not list((app.STORE/'file-guard').glob('*.bin'))
             click('close')
         before=json.loads((app.STORE/'last.json').read_bytes())['head']
+        # The login worker takes push.lock to build the changed revision's
+        # report. Wait for that specific page before exercising an idle store.
+        if not app.MAC:
+            page=app.STORE/'latest.html'
+            deadline=time.monotonic()+40
+            while before.encode() not in page.read_bytes():
+                if time.monotonic()>=deadline:raise TimeoutError('Waiting for the captured revision report')
+                time.sleep(.2)
         # A simulated owner for this temporary home only. Never open a real OS prompt.
         with patch.object(app,'desktop_runtime',return_value=runtime),patch.object(auth,'backend',return_value='fixture'), \
-             patch.object(auth,'verify',side_effect=[False,True]) as verify:
+             patch.object(auth,'verify',side_effect=[False,True,True]) as verify:
             press('管理本地记录…')
             panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
             def field(name):
                 return next(w for w in walk(panel) if w.winfo_name()==name)
-            for accepted in (False,True):
+            for attempt,expected in enumerate(('验证未通过或已取消','项目正忙','操作完成'),1):
                 field('all').invoke()
                 field('review').invoke()
                 assert field('confirm').instate(['disabled'])
+                assert not field('typed').get() and not field('ack').instate(['selected'])
                 field('ack').invoke()
                 for digit in field('challenge').cget('text'):field('typed').insert('end',digit)
-                field('confirm').invoke()
+                # Real contention must reject a verified request. A fresh
+                # review and a new owner check are required after release.
+                with runtime.lock('push.lock') if attempt==2 else contextlib.nullcontext():
+                    field('confirm').invoke()
                 window.update()
-                if not accepted:assert json.loads((app.STORE/'last.json').read_bytes())['head']==before
-            assert verify.call_count==2 and not (app.STORE/'undo-clear').exists()
+                notice=field('notice').cget('text')
+                assert notice.startswith(expected) and verify.call_count==attempt,(attempt,notice,verify.call_count)
+                assert not (app.STORE/'undo-clear').exists() and not (app.STORE/'reset.json').exists()
+                if attempt<3:assert runtime.head()==before
             assert runtime.extension('cleanup').preview(runtime)['steps']==0
             assert (project/'src/demo.py').read_bytes()==b'n=2\r\n'
+            print('Owner cancellation, busy refusal and fresh confirmation OK')
             panel.destroy()
         other=root/'other project'
         other.mkdir()
@@ -612,12 +627,12 @@ def test(src,root):
         # Never register a test launchd job in the real user's GUI domain.
         install=app.install
         app.install=lambda root,scope,flags:install(root,scope,[*flags,'--no-start'])
-    app.main()
-    cfg=app.config()
-    assert cfg['scope']==['main.py','src'] and (app.MAC or cfg['autostart']) and not cfg['codex'] and not cfg['claude']
-    assert Path(cfg['python']).is_relative_to(app.TOOLS)
-    assert Path(cfg['scanner']).is_relative_to(app.TOOLS)
     try:
+        app.main()
+        cfg=app.config()
+        assert cfg['scope']==['main.py','src'] and (app.MAC or cfg['autostart']) and not cfg['codex'] and not cfg['claude']
+        assert Path(cfg['python']).is_relative_to(app.TOOLS)
+        assert Path(cfg['scanner']).is_relative_to(app.TOOLS)
         update=load('update',src)
         package=Path(os.environ['TEST_UPDATE']).read_bytes()
         import hashlib
@@ -637,7 +652,11 @@ def test(src,root):
         update.check(app.STORE)
         assert app.config()==cfg and before==(app.STORE/'last.json').read_bytes()
         print('Desktop controls, bundled tools, upgrade and digest checks OK')
-    finally:app.call(cfg['python'],src/'setup.py','uninstall')
+    finally:
+        # A failed assertion must not leave a detached worker holding the
+        # disposable account's locks when TemporaryDirectory is removed.
+        if (app.STORE/'run').is_file() and not (app.STORE/'uninstalled').exists():
+            app.call(app.config()['python'],src/'setup.py','uninstall')
 
 if __name__=='__main__':
     if len(sys.argv)>2:test(Path(sys.argv[1]),Path(sys.argv[2]))
