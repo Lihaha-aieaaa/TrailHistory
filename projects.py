@@ -14,7 +14,7 @@ def command_prefix(r):
     if not r.host.WINDOWS and r.BASE.name!=cmd and re.fullmatch('[a-z][a-z0-9-]{0,31}',r.BASE.name):
         entry=Path.home()/'.local/bin'/r.BASE.name
         if entry.is_symlink() and entry.resolve()==r.BASE/'recorder.py':cmd=r.BASE.name
-    entry=('& "$HOME/.local/bin/'+cmd+'.cmd"') if r.host.WINDOWS else '"$HOME/.local/bin/'+cmd+'"'
+    entry=('& "$env:USERPROFILE/.local/bin/'+cmd+'.cmd"') if r.host.WINDOWS else '"$HOME/.local/bin/'+cmd+'"'
     return entry+' --project '+project
 
 def entries(r):

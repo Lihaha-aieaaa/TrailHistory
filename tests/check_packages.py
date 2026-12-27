@@ -35,7 +35,7 @@ def check(package,runtime):
             if item.isfile():
                 assert hashlib.sha256(read(name)).digest()==hashlib.sha256(source.extractfile(item).read()).digest(),name
         manifest=json.loads((ROOT/'manifest.json').read_bytes())
-        allowed=set(manifest['runtime'])|{'LICENSE','setup.py','manifest.json','README.md','launcher.py','selftest.py'}
+        allowed=set(manifest['runtime'])|{'LICENSE','setup.py','manifest.json','README.md','AGENT_GUIDE.md','launcher.py','selftest.py'}
         for name in allowed:assert read(name)==(ROOT/name).read_bytes(),name
         entries=set() if mac else {'TrailHistory.cmd' if windows else 'TrailHistory.sh'}
         files={n[len(prefix):] for n in names if n.startswith(prefix) and not n.endswith('/') and

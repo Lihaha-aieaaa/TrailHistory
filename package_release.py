@@ -33,7 +33,7 @@ def package(platform,cache,out):
     with tempfile.TemporaryDirectory() as tmp:
         folder=Path(tmp)/'TrailHistory'
         folder.mkdir()
-        for f in FILES+['selftest.py','README.md']:shutil.copyfile(ROOT/f,folder/f)
+        for f in FILES+['selftest.py','README.md','AGENT_GUIDE.md']:shutil.copyfile(ROOT/f,folder/f)
         # Ship the scanner binary and its license only, never credential examples from docs.
         if platform=='windows':
             with tarfile.open(py) as archive:archive.extractall(folder,filter='data')

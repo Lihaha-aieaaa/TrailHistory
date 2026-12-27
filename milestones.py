@@ -11,28 +11,35 @@ ROLES=('main','subagent','unknown')
 def guide(r,t):
     prefix=r.extension('projects').command_prefix(r)+' milestone'
     example=json.dumps(dict(file='src/example.py',client='unknown',role='unknown',model='unknown',
-        goal=t('任务摘要','Brief goal','任務摘要'),why=t('问题与修改理由','Problem and reason for the change','問題與修改理由'),
-        check=t('实测结果或未测项','Observed result or untested scope','實測結果或未測項')),ensure_ascii=False,separators=(',',':'))
+        goal=t('本次要求','Requested outcome','本次要求'),
+        why=t('观察到的问题和实际改动','Observed problem and change','觀察到的問題和實際修改'),
+        check=t('验证命令、结果和未测项','Command, result and gaps','驗證指令、結果和未測項')),ensure_ascii=False,separators=(',',':'))
     if r.host.WINDOWS:
         sample=("& {\n$OutputEncoding = [Text.UTF8Encoding]::new($false)\n@'\n"+example+
                 "\n'@ | "+prefix+"\n}")
     else:sample=prefix+" <<'TRAIL'\n"+example+"\nTRAIL"
-    clients='/'.join(k for k in r.extension('adapters').names() if k!='external')
+    clients='/'.join(r.extension('adapters').names())
     return '\n'.join([
-        t('请用 TrailHistory 在本项目留下简短的本机改动说明。只在关键取舍、改变方案或完成验证时写一次，普通编辑和逐文件修改跳过。每项任务通常 1–3 次。',
-          'Use TrailHistory for a short local note only at a significant decision, change of plan or final verification. Skip routine edits. Usually 1–3 notes per task.',
-          '請用 TrailHistory 在此專案留下簡短的本機修改說明。只在關鍵取捨、改變方案或完成驗證時寫一次，略過例行編輯。每項任務通常 1–3 次。'),
-        t('在项目根目录用终端执行下方模板，替换 JSON 各值。file 填本次实际改过且已留档的一个相对文件路径，用 /。只记自己完成的部分，主代理和子代理分别填写。',
-          'Run this template from the project root in a terminal. Replace the JSON values. Use / in the relative path of one file you changed and that has been recorded. Each agent reports only its own contribution.',
-          '在專案根目錄用終端執行下方範本，替換 JSON 各值。file 填一個本次實際修改且已留存的相對檔案路徑，用 /。主代理和子代理各自只記自己完成的部分。'),
+        t('先确认任务目标和验收方式。最后一次修改后运行相关检查。用 TrailHistory 写一条本机说明，改变方案时可加一条。无需逐文件记录，只读调查跳过。',
+          'Confirm the goal and acceptance criteria. Run relevant checks after the last edit. Leave one local TrailHistory note at the end, plus another only for a key change of plan. Skip routine edits and read-only work.',
+          '先確認目標和驗收方式。最後一次修改後執行相關驗證。用 TrailHistory 留一則本機說明，關鍵轉折時可再寫。無須逐檔記錄。唯讀調查略過。'),
+        t('在项目根目录替换下方 JSON 示例值再执行。file 用自己改过、已留档且版本明确的一个文件的相对路径，用 / 分隔。多人改同一文件且版本不明时跳过。',
+          'Replace the JSON values and run from the project root. For file use one recorded file you changed, relative to the root, with / separators. Skip ambiguous concurrent edits.',
+          '在專案根目錄替換下方 JSON 範例值再執行。file 選自己修改、已留存且版本明確的一個檔案，使用以 / 分隔的相對路徑。多人修改同一檔案且版本不明時略過。'),
+        t('主模型和子代理各记自己的工作。client 填实际执行的客户端，model 只填已知的公开型号。无法确认的字段用 unknown。',
+          'Each agent reports its own work. Use the executing client and only a known public model ID. Use unknown for uncertain fields.',
+          '主模型與子代理各記自己的工作。client 填實際執行的用戶端，model 只填已知的公開型號。不確定的欄位填 unknown。'),
         'client = '+clients+'/unknown · role = main/subagent/unknown',
-        t('model 只填已知的模型 ID，不确定用 unknown。goal 转述目标，why 说明理由，check 只写实际结果和未测项。合计不超过 360 字。不要附原对话、源码、日志、个人资料、凭据或内部推理。',
-          'Use a known model ID or unknown. Summarize the goal, reason and actual checks or gaps in up to 360 characters. Omit original messages, code, logs, personal details, credentials and private reasoning.',
-          'model 只填已知的模型 ID，不確定用 unknown。goal 轉述目標，why 說明理由，check 只寫實際結果和未測項。合計不超過 360 字。省略對話原文、原始碼、日誌、個資、憑證和內部推理。'),
+        t('goal 转述要求，why 写问题和改法，check 写实跑命令、结果和未测项。失败后重试要保留前后结果，不猜退出码。三项合计最多 360 字。省略原话、源码、日志、个人资料、凭据和内部推理。',
+          'Summarize goal, why and check in 360 characters total. Include the observed issue, fix, actual command, result and gaps. Keep failures and retries. Never guess exit codes. Omit quotes, code, logs, personal details, credentials and private reasoning.',
+          'goal 轉述要求，why 寫問題和改法，check 寫實際指令、結果和未測項。失敗後重試須保留前後結果，不猜退出碼。三項合計最多 360 字。省略原話、原始碼、日誌、個資、憑證和內部推理。'),
         sample,
-        t('若并发修改同一文件且无法确定版本，跳过。命令不可用、已暂停或被拒绝时简要报告，不强制留档、不更改权限、不上传、不清理。',
-          'Skip ambiguous same-file edits. If unavailable, paused or rejected, say so briefly. Do not force capture, change permissions, upload or delete.',
-          '若同一檔案同時被修改且無法確定版本，略過。指令無法使用、暫停或遭拒時簡要回報，不強制留存、不更改權限、不上傳、不清理。')])
+        t('stored=true 表示已写入，duplicate=true 表示已有。不可用或被拒时说未写入，不改用其他文件。不读旧对话，不改权限，不上传或清理。',
+          'stored=true means saved, duplicate=true means already present. Report no write if unavailable or rejected. Never switch files, read past chats, change permissions, upload or delete.',
+          'stored=true 表示已寫入，duplicate=true 表示已有。無法使用或遭拒時說明未寫入，不改用其他檔案。不讀舊對話，不改權限，不上傳或清理。'),
+        t('回复用户时说清交付、实测和缺口、留档状态（有回执则附 id 前 8 位）。根据本次证据给一条可操作的改进建议，说明下次如何验证。没有依据就不猜。',
+          'Report the change, checks, gaps and note status to the user. Include the first 8 characters of the receipt id if available. Suggest one improvement grounded in this run and a way to verify it. Do not speculate.',
+          '回覆使用者時說明交付、實測和缺口、留存狀態（有回執則附 id 前 8 碼）。根據本次證據給一項可行的改進建議，說明下次如何驗證。沒有依據就不猜。')])
 
 def folder(r,sha=None):
     d=r.HOME/FOLDER

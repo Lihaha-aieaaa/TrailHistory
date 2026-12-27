@@ -1,6 +1,6 @@
 # TrailHistory × DeepSeek Harness
 
-把已登记项目的 DeepSeek 主会话、子代理、文件变化和验证结果放到 TrailHistory 的本地时间线上。需要先安装 [TrailHistory](https://github.com/Lihaha-aieaaa/TrailHistory/tree/feature/portable-runtime)，在项目设置中选好源码范围并启用 DeepSeek Harness。
+把已登记项目的 DeepSeek 主会话、子代理、文件变化和验证结果放到 TrailHistory 的本地时间线上。需要先安装 [TrailHistory](https://github.com/Lihaha-aieaaa/TrailHistory/tree/feature/portable-runtime)，选定项目和源码范围。RC.5 build 8 先使用 DSH CLI，桌面接入仍在开发。已有权限可保留或撤销。要启用 CLI 桥接，在已登记的项目根目录运行 `trail-history clients --enable deepseek`。同一项目的接收权限不能逐一分开 CLI 和桌面事件。
 
 ## 安装与更新
 
@@ -37,6 +37,10 @@ dsh plugin --profile tui add 'github:Lihaha-aieaaa/trailhistory-deepseek-bridge#
 - 重载窗口内尚未送达的事件、强制退出和断电可能造成遗漏，也可能来不及标记。升级后先看最后一条测试与文件变化，需要时重新运行验证。没有连续性保证。旧版记录器要先升级主程序并重启对应配置才能获得上述保护。
 - 操作与升级限制见 [Harness 索引说明](https://deepseek-harness.github.io/deepseek-harness/guide/plugin-market) 与 [插件管理器](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/boot/plugin-manager/README.md)。
 
+## 给执行模型的提示词
+
+在目标项目的时间线上点「复制协作提示词」，或让模型先读[执行指南](https://github.com/Lihaha-aieaaa/TrailHistory/blob/feature/portable-runtime/AGENT_GUIDE.md)。例如 DSH CLI 只负责分工而 Codex CLI 改了代码，子代理按自己的改动填写 `client=codex`、`role=subagent`。主模型汇总已确认的结果，说明哪些检查由它亲自复测，再给出一项下次可验证的改进建议。命令启动失败时不要编造子代理或退出码。
+
 ## 数据范围
 
 - 无第三方依赖、安装脚本或自动发布。安装及刷新索引由 Harness 访问 GitHub。已开启的 TrailHistory 私有同步仍按原设置运行。
@@ -46,7 +50,7 @@ dsh plugin --profile tui add 'github:Lihaha-aieaaa/trailhistory-deepseek-bridge#
 
 ## English
 
-Install TrailHistory first and enable DeepSeek Harness for a selected project. In Plugins, enable Custom plugin indexes and add the repository or raw JSON URL above in Discover. Verify the repository and pinned commit before confirming an installation or update. Finish live turns before reloading. Older unpinned installs can switch once via Discover. Keep a single registration per profile. Check a real test event after the upgrade. The local recorder preserves existing history. During a reload some events may be missing. With build 7 or later search for `bridge-gap` in the collaboration tree. No trace publishing is included.
+Install TrailHistory first. RC.5 build 8 targets DSH CLI. Desktop integration remains unfinished. Enable the bridge for a selected project only. In Plugins, enable Custom plugin indexes and add the repository or raw JSON URL above in Discover. Verify the repository and pinned commit before confirming an installation or update. Finish live turns before reloading. Older unpinned installs can switch once via Discover. Keep a single registration per profile. Check a real test event after the upgrade. The local recorder preserves existing history. During a reload some events may be missing. With build 7 or later search for `bridge-gap` in the collaboration tree. No trace publishing is included.
 
 ## 开发与验证
 

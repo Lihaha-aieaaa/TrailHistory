@@ -89,18 +89,34 @@ def run(root):
     nodes=json.loads(raw)['rows']
     assert marker not in raw and [node['label'] for node in nodes]==['V01','V00']
     # No Git step for a self-reported note. Only an explicit reveal reads its text.
-    guide=json.loads(cmd(tool,'--project','default','timeline','guide'))['text']
+    guide=json.loads(cmd(tool,'timeline','guide'))['text']
     assert '--project default milestone' in guide and str(home) not in guide and str(project) not in guide
     assert ('trail-history.cmd' in guide)==host.WINDOWS
-    body=json.dumps(dict(file='src/地图 [1].py',client='codex',role='main',model='gpt-5.4',
-                          why='渲染使用稳定的光线',check='not checked'),ensure_ascii=False).encode()
-    receipt=json.loads(cmd(tool,'--project','default','milestone',stdin=body))
+    # Run the copied command, not just the underlying JSON writer. The home
+    # directory contains a space and the recorded path needs UTF-8 on Windows.
+    lines=guide.splitlines()
+    i,=[i for i,line in enumerate(lines) if line.startswith('{')]
+    note=json.loads(lines[i])
+    note.update(file='src/地图 [1].py',client='codex',role='main',model='gpt-5.4',
+                goal='调整渲染',why='渲染使用稳定的光线',check='not checked')
+    lines[i]=json.dumps(note,ensure_ascii=False)
+    if host.WINDOWS:
+        import base64
+        assert lines[i-3]=='& {' and lines[i+2]=='}'
+        assert '$env:USERPROFILE/.local/bin/trail-history.cmd' in lines[i+1]
+        script='\n'.join(lines[i-3:i+3])
+        encoded=base64.b64encode(script.encode('utf-16-le')).decode('ascii')
+        output=cmd('powershell.exe','-NoProfile','-NonInteractive','-EncodedCommand',encoded)
+    else:
+        assert lines[i+1]=='TRAIL'
+        output=cmd('/bin/sh','-c','\n'.join(lines[i-1:i+2])+'\n')
+    receipt=json.loads(output)
     assert receipt['stored'] and receipt['id']==nodes[0]['id'] and head()==before
-    assert json.loads(cmd(tool,'milestone',stdin=body))['duplicate']
+    assert json.loads(cmd(tool,'milestone',stdin=lines[i].encode()))['duplicate']
     assert '稳定的光线' in json.loads(cmd(tool,'timeline','context','--id',nodes[0]['id']))['text']
     assert '稳定的光线' not in str(json.loads(cmd(tool,'timeline','archive')))
     assert '稳定的光线'.encode() not in cmd(*git,'log','--format=%B')
-    print('Scoped milestone writer and on-demand reveal OK')
+    print('Copied collaboration command, scoped milestone writer, duplicate receipt and on-demand reveal OK')
     args=['--source','archive','--base',nodes[1]['id'],'--id',nodes[0]['id']]
     assert len(json.loads(cmd(*cli,'timeline','compare',*args))['files'])==3
     diff=json.loads(cmd(*cli,'timeline','patch',*args,'--file','src/地图 [1].py'))['text']
@@ -164,6 +180,7 @@ def run(root):
     sample=other/'second.py'
     sample.write_bytes(b'baseline')
     cmd(*cli,'projects','add','second',other,'--scope','second.py','--deepseek')
+    assert '--project second milestone' in json.loads(cmd(tool,'--project','second','timeline','guide'))['text']
     # Explicitly bind one parent session to a third, isolated project. The other two remain untouched.
     import datetime
     nested=root/'nested sample'

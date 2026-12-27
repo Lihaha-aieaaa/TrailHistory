@@ -613,6 +613,9 @@ def command(argv):
     parser=argparse.ArgumentParser(description='项目源码历史',formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog='选择项目  ·  启动入口后、子命令前可加 --project NAME。default 为默认项目。\n'
                '未指定时按所在目录匹配。例  --project default privacy --plan\n\n'
+               '协作说明  ·  在已登记的项目根目录执行\n'
+               '  timeline guide                 查看本项目的模型提示词和命令模板（JSON 的 text 字段）\n'
+               '  milestone                      从标准输入读取一条 JSON 说明，仅写本机\n\n'
                '本地复核  ·  只读，不上传\n'
                '  privacy --review REVIEW_ID    用已有复核代号查整份无图副本和验证缺口\n'
                '  privacy --plan                查目录规则与会话范围，不读取原始会话\n'

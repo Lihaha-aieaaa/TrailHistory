@@ -12,7 +12,7 @@ let
   tools = lib.makeBinPath [ pkgs.git pkgs.gitleaks ];
 
   # Never copy the checkout (including local archives) into the shared store.
-  files = manifest.runtime ++ [ "manifest.json" "setup.py" "LICENSE" ];
+  files = manifest.runtime ++ [ "manifest.json" "setup.py" "LICENSE" "AGENT_GUIDE.md" ];
   copyFile = name:
     let file = ./. + "/${name}";
     in
@@ -68,6 +68,7 @@ let
     mkdir -p "$HOME" "$TMPDIR/project/src"
     printf 'print("hello")\n' > "$TMPDIR/project/src/sample.py"
     app="${package}/share/trailhistory"
+    test -s "$app/AGENT_GUIDE.md"
     ${checkWindow}
     ${python}/bin/python3 -IB "$app/setup.py" install "$TMPDIR/project" --scope src --no-start
     store="$HOME/.local/share/trail-history"

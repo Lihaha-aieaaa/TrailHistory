@@ -30,22 +30,36 @@ class Collaboration(unittest.TestCase):
         r.record(kind,row)
         return row
     def test_copies_only_generic_project_instructions(self):
-        with patch.object(r,'open_rollout',side_effect=AssertionError),patch.object(r,'git',side_effect=AssertionError):
+        with patch.object(r,'open_rollout',side_effect=AssertionError),patch.object(r,'git',side_effect=AssertionError),\
+                patch.object(r,'inventory',side_effect=AssertionError):
             for lang in ('zh','en','zh-Hant'):
                 obj=self.call('guide','--lang',lang)
                 self.assertFalse(obj['notice'] or obj['truncated'])
                 self.assertIn('--project default milestone',obj['text'])
                 for word in (str(r.ROOT),str(r.HOME),str(Path.home()),'session_1234'):
                     self.assertNotIn(word,obj['text'])
-                self.assertIn('"why"',obj['text'])
-                self.assertIn('"check"',obj['text'])
+                for word in ('stored','duplicate','id','main/subagent/unknown'):
+                    self.assertIn(word,obj['text'])
+                self.assertIn({'zh':'改进建议','en':'improvement','zh-Hant':'改進建議'}[lang],obj['text'])
+                self.assertTrue(r.prompt_text(obj['text']))
+                example,=[json.loads(line) for line in obj['text'].splitlines() if line.startswith('{')]
+                self.assertEqual(set(example),{'file','client','role','model','goal','why','check'})
+                self.assertEqual([example[k] for k in ('client','role','model')],['unknown']*3)
+                self.assertNotIn('timeline context',obj['text'])
+    def test_windows_guide_targets_the_installed_profile(self):
+        with patch.object(r.host,'WINDOWS',True):
+            template=self.call('guide')['text']
+        self.assertIn('& "$env:USERPROFILE/.local/bin/trail-history.cmd" --project default milestone',template)
+        self.assertIn('$OutputEncoding',template)
+        self.assertNotIn("<<'TRAIL'",template)
     def test_top_level_review_help_is_discoverable(self):
         out=io.StringIO()
         with patch.object(r,'inventory',side_effect=AssertionError),patch.object(r,'git',side_effect=AssertionError),\
                 contextlib.redirect_stdout(out),self.assertRaises(SystemExit) as e:
             r.command(['--help'])
         self.assertEqual(e.exception.code,0)
-        for hint in ('--project NAME','default','privacy --review REVIEW_ID','privacy --plan','timeline context --step N'):
+        for hint in ('--project NAME','default','privacy --review REVIEW_ID','privacy --plan','timeline context --step N',
+                     'timeline guide','milestone'):
             self.assertIn(hint,out.getvalue())
     def test_native_step_number_context_stays_local(self):
         self.send(event='UserPromptSubmit',prompt='请检查边界条件')
