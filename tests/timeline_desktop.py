@@ -139,7 +139,8 @@ def test(src):
             view.geometry('770x530')
             wait(view)
             assert calls==[('archive',)],calls
-            protection=next(b for b in view.pin.master.winfo_children() if b.cget('text')==view.tr('重点文件保护…'))
+            protection=view.protect_button
+            assert protection.winfo_ismapped() and protection.cget('text')==view.tr('重点文件保护…')
             assert protection.winfo_width()>=protection.winfo_reqwidth()
             protection.invoke()
             protect.assert_called_once_with()
@@ -297,6 +298,7 @@ def test(src):
             if language=='zh-Hant':assert view.paper=='#20293b' and view.colors[0]=='#85b5ff'
             assert view.selected==0 and 'Root' in view.info.get('1.0','end') and not view.version_buttons
             assert not view.changes.winfo_ismapped()
+            assert protection.winfo_ismapped() and protection.winfo_width()>=protection.winfo_reqwidth()
             for button in (view.pin,view.compare_button,view.patch_button):
                 assert button.instate(['disabled'])
                 button.invoke()

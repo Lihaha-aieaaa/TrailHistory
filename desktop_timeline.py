@@ -170,6 +170,11 @@ class TimelineView:
         self.refresh.pack(side='right',padx=(6,8))
         self.guide_button=ttk.Button(actions,text=self.tr('复制协作提示词'),width=0,command=self.copy_guide)
         self.guide_button.pack(side='right')
+        # Protection applies to the project, not the selected version. The
+        # toolbar already moves its actions to a second row on compact screens.
+        if self.protect:
+            self.protect_button=ttk.Button(actions,text=self.tr('重点文件保护…'),width=0,command=self.protect)
+            self.protect_button.pack(side='right',padx=(0,6))
         self.archive_button=ttk.Button(bar,text=self.tr('留档版本'),width=0,command=lambda:self.fetch('archive'))
         self.git_button=ttk.Button(bar,text=self.tr('Git 分支'),width=0,command=lambda:self.fetch('git'))
         self.agents_button=ttk.Button(bar,text=self.tr('协作树'),width=0,command=lambda:self.fetch('agents'))
@@ -288,8 +293,6 @@ class TimelineView:
         self.pin.pack(side='left')
         self.compare_button=ttk.Button(controls,text=self.tr('比较'),width=0,command=self.compare)
         self.compare_button.pack(side='left',padx=6)
-        if self.protect:
-            ttk.Button(controls,text=self.tr('重点文件保护…'),width=0,command=self.protect).pack(side='right')
         line=ttk.Frame(self.changes,style='Paper.TFrame')
         line.pack(fill='x',pady=(12,6))
         self.patch_button=ttk.Button(line,text=self.tr('查看差异'),command=self.patch,state='disabled')

@@ -1,6 +1,6 @@
 """Run the repository tests with separate settings, temporary HOME and local bare Git remotes."""
 import argparse,json,os,re,shutil,subprocess,sys,tempfile,time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor,as_completed
 from pathlib import Path
 
 def run(root,scanner,modules):
@@ -34,9 +34,10 @@ def main():
     count=0
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         workers=[pool.submit(run,root,scanner,group) for group in groups]
-        for worker in workers:
+        for worker in as_completed(workers):
             result=worker.result()
             sys.stdout.buffer.write(result.stdout)
+            sys.stdout.buffer.flush()
             total=re.search(rb'(?m)^Ran (\d+) tests? in ',result.stdout)
             if total:count+=int(total[1])
             if result.returncode or not total or not int(total[1]):failed=True

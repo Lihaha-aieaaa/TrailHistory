@@ -4,6 +4,10 @@ on:
     branches: [feature/portable-runtime]
 permissions:
   contents: read
+# Only the newest push to this development branch needs the full runner matrix.
+concurrency:
+  group: portable-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   portable:
     strategy:
@@ -64,7 +68,8 @@ jobs:
           CLI_BIN: ${{ github.workspace }}/client-fixture/node_modules/.bin
         run: python -IB tests/clients.py
   portable-mac:
-    runs-on: macos-26
+    # Cover a second supported arm64 image. The native app still runs on macOS 26.
+    runs-on: macos-15
     timeout-minutes: 20
     steps: *portable-checks
   replay:
