@@ -2,7 +2,7 @@
 import json,re,time,os,subprocess,tempfile,platform
 from pathlib import Path
 
-def history(r,*,local=False,timeline=False):
+def history(r,*,local=False,timeline=False,links=None):
     signals=r.extension('events')
     originals=r.extension('originals')
     legacy={}
@@ -10,7 +10,8 @@ def history(r,*,local=False,timeline=False):
     # The desktop view needs the initial tree and exact per-file identity, in the same log pass.
     names=('--raw','--no-abbrev') if timeline else ('--name-status',)
     rows=r.git('-c','core.quotepath=false','log','--reverse','--format=%x1e%H %P%x09%T%x09%at%x09%s%x1d',*names,'--no-renames','main').split('\x1e')
-    events=[];links={}
+    events=[]
+    if links is None:links={}
     for row in rows:
         if not row.strip():continue
         header,_,changes=row.strip().partition('\x1d')
@@ -123,6 +124,37 @@ def export_parent(r,out):
         raise ValueError('Choose an export folder outside registered projects')
     return out
 
+def selection(r,events,group=None,task_id=None):
+    """Use one projection for both a preview and the actual export. No patch reads."""
+    tasks=r.extension('tasks')
+    chosen=tasks.select(tasks.from_events(r,events),group,task_id)
+    start=min(chosen)
+    rows=[]
+    foreign=set()
+    for n in range(start,max(chosen)+1):
+        e=events[n-1]
+        names={p.partition('\t')[2] for p in e['files']}
+        if n in chosen:
+            # A later diff can disclose another task's text, even as unchanged context.
+            rows.append(dict(e,patch_omitted='interleaved_file') if names & foreign else e)
+        else:
+            foreign.update(names)
+            rows.append(dict(commit=e['commit'],tree=e['tree'],parent=e['parent'],utc=e['utc'],
+                        source='other',trigger='other',action='gap',round='local',session=None,parent_session=None,
+                        task='',mode='unknown',files=[],unconfirmed=True,attribution='unknown'))
+    return start,rows
+
+def preview(r,group=None,task_id=None):
+    with r.lock('capture.lock'):events=history(r)
+    if not events:raise ValueError('no events yet')
+    start,rows=selection(r,events,group,task_id) if group or task_id else (1,events)
+    def positions(key):return [n for n,e in enumerate(rows,start) if e.get(key)]
+    hidden=positions('unconfirmed')
+    omitted=positions('patch_omitted')
+    return dict(steps=[n for n,e in enumerate(rows,start) if not e.get('unconfirmed')],
+                hidden=hidden,omitted=omitted,standalone_possible=not (hidden or omitted) and
+                bool(rows[0]['parent'] or (start==1 and (r.HOME/'history.git/shallow').exists())))
+
 def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=None):
     if group and not re.fullmatch('[a-zA-Z0-9_-]{1,24}',group):raise ValueError('invalid task')
     if not auto:out=export_parent(r,out)
@@ -137,25 +169,12 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
         else:
             with r.lock('capture.lock'):events,evidence,revision=collect()
         tasks=r.extension('tasks')
+        first=1
         if group or task_id is not None:
-            selected=tasks.select(tasks.from_events(r,events),group,task_id)
-            start=min(selected)
-            events=events[start-1:max(selected)]
+            first,events=selection(r,events,group,task_id)
+            if standalone and any(e.get('unconfirmed') for e in events):
+                raise ValueError('A retained baseline and contiguous range are required. No partial package was written.')
             group=task_id or group
-            # A later diff can disclose lines written by another task as patch context.
-            foreign=set()
-            for i,e in enumerate(events):
-                names={p.partition('\t')[2] for p in e['files']}
-                if i+start in selected:
-                    if names & foreign:e['patch_omitted']='interleaved_file'
-                    continue
-                foreign.update(names)
-                # Keep the gap explicit but never export the concurrent task's
-                # identities, paths, test information or patch.
-                events[i]=dict(commit=e['commit'],tree=e['tree'],parent=e['parent'],utc=e['utc'],
-                    source='other',trigger='other',action='gap',round='local',session=None,parent_session=None,
-                    task='',mode='unknown',files=[],unconfirmed=True,attribution='unknown')
-        if not events and not auto:raise ValueError('no events yet')
         versions=r.extension('versions')
         data=versions.analyze(events,r.extension('adapters').CLIENTS,evidence)
         task_data=tasks.analyze(events,data['collaboration'])
@@ -200,6 +219,7 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
                      complete_range=bool(events[0]['parent']) and not any(e.get('unconfirmed') for e in events),
                      notice='Project step index only. Original agent traces and source baseline are not included.')
             obj.update(format=4,source_replay=False,environment_verified=False)
+            if group:obj['first_archive_step']=first
             obj.update(info)
             if standalone and not obj['base'] and (r.HOME/'history.git/shallow').is_file():
                 # The first retained event has no local parent. Its own snapshot
@@ -221,25 +241,3 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
             path.rename(dest)
         print(dest/'index.html')
         return dest
-
-def forest(rows,trace):
-    """Preserve sibling order and group children even if events interleave."""
-    selected={e['round']:e for e in rows if e.get('trace')==trace}
-    children={}
-    for key,e in selected.items():
-        p=e.get('parent_round')
-        children.setdefault(p if p in selected else None,[]).append(key)
-    stack=list(reversed(children.get(None,[])))
-    seen=set()
-    while stack:
-        key=stack.pop()
-        if key in seen:continue
-        seen.add(key)
-        e=selected[key]
-        label={'call':'跨模型调用 '+(e.get('call_id') or ''),'native':'原生子代理','declared':'指定接力',
-               'root':'主会话','unresolved':'上游未确认'}.get(e.get('edge'),'未确认')
-        if e.get('confidence')=='inferred':
-            hint='轮次 '+e['candidate_parent_round'] if e.get('candidate_parent_round') else '会话 '+(e.get('candidate_parent_session') or '?')
-            label+=' · 候选上游'+hint+'（未合并）'
-        yield e,label
-        stack.extend(reversed(children.get(key,[])))

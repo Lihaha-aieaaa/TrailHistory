@@ -109,9 +109,13 @@ def classify(cmd,valid):
         words=[]
     return checks[:7]+(['scope=compound'] if checks and compound else [])
 
+def check_labels(detail):
+    """Allowlisted tool names only. Do not surface paths, arguments or output."""
+    return [s for s in LABELS if re.search(r'(?:^|\s)'+re.escape(s)+r'(?=\s|$)',detail)]
+
 def safe_result(detail,allowed):
     """Reconstruct a bounded summary, including for older commits with free text."""
-    names=[s for s in LABELS if re.search(r'(?:^|\s)'+re.escape(s)+r'(?=\s|$)',detail)]
+    names=check_labels(detail)
     paths=[s for s in detail.split() if TEST_PATH.fullmatch(s) and allowed(s)]
     codes=EXIT.findall(detail)
     code=codes[0] if len(codes)==1 else '?'

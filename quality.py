@@ -2,12 +2,13 @@
 import argparse,json
 
 FORMAT='trailhistory.quality/1'
-GAPS=('request_missing','reply_unverified','reference_missing','uncertain_link','reconstructed',
+GAPS=('request_missing','partial_request','ambiguous_request','patch_omitted','reply_unverified','reference_missing','uncertain_link','reconstructed',
       'interleaved','check_missing','check_uncertain','changed_after_check')
 FLAGS=('prompt','source','original_not_reviewed','other_tasks','unassigned','reconstructed')
 
 def assess(events,data,groups):
     checks={t['step']:t for v in data['versions'] for t in v['tests']}
+    parented={row['round'] for row in data['collaboration']['rounds'] if row.get('parent')}
     rows=[]
     for task in groups['tasks']:
         requests={};replies={};references={}
@@ -20,10 +21,11 @@ def assess(events,data,groups):
             if n!=previous+1:failures.clear()
             previous=n
             turn=e['round']
-            if e['action']=='prompt':requests[turn]=None
+            if e['action']=='prompt':requests[turn]=requests.get(turn,0)+1
             if e.get('reply_observed') is True:replies[turn]=None
             if e.get('original_indexed') is True:references[turn]=None
             if e['files']:changed=n
+            if e.get('patch_omitted'):failures.clear()
             test=checks.get(n)
             if not test:continue
             label=test['command']
@@ -47,6 +49,9 @@ def assess(events,data,groups):
         gaps=[];flags=['original_not_reviewed']
         if requests:flags.append('prompt')
         else:gaps.append('request_missing')
+        if requests and any(t not in requests and t not in parented for t in task['rounds']):gaps.append('partial_request')
+        if any(count>1 for count in requests.values()):gaps.append('ambiguous_request')
+        if any(events[n-1].get('patch_omitted') for n in task['steps']):gaps.append('patch_omitted')
         if len(replies)!=len(task['rounds']):gaps.append('reply_unverified')
         if len(references)!=len(task['rounds']):gaps.append('reference_missing')
         if task['uncertain']:gaps.append('uncertain_link')

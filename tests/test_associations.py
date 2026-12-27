@@ -84,6 +84,32 @@ class AssociationTests(unittest.TestCase):
         self.assertTrue(rows[-1]['candidate_files']['model.js'])
         self.assertEqual(self.lineage.status(r)['conflicts'],1)
         self.assertEqual(r.head(),sha)
+    def test_same_session_conflicting_turns_drop_only_the_file_model(self):
+        def event(turn,model,**kw):
+            data=dict(cwd=str(r.ROOT),session_id=self.sid,turn_id=turn,model=model,
+                      hook_event_name='UserPromptSubmit',prompt='inspect example')|kw
+            r.record('codex',r.extension('adapters').hook('codex',data,{}))
+        def hint():
+            rows=r.extension('report').history(r)
+            self.lineage.decorate(r,rows,desktop=True)
+            return rows[-1]['candidate_session']
+        event('one','gpt-5.4')
+        event('two','gpt-5.3-codex')
+        sha=self.change()
+        edit=dict(hook_event_name='PostToolUse',tool_name='edit',tool_input=dict(file_path=str(self.file)))
+        event('one','gpt-5.4',**edit)
+        self.assertEqual(hint()['model'],'gpt-5.4')
+        before=r.read(r.HOME/'graph.json')
+        event('two','gpt-5.3-codex',**edit)
+        self.assertNotEqual(r.read(r.HOME/'graph.json'),before)
+        alias=self.lineage.token(r,'codex',self.sid)
+        self.assertEqual(hint(),dict(client='codex',session=alias,evidence='file'))
+        stored=r.read(r.HOME/'candidates.json')[self.lineage.file_key(sha,self.file.name)]
+        self.assertNotIn('turn',stored)
+        with patch.object(r,'write',side_effect=AssertionError):
+            self.lineage.record(r,[(sha,'codex',alias,'file',self.file.name,'','')],
+                                turn=r.turn_key('codex',self.sid,'one'))
+        self.assertEqual(r.head(),sha)
     def test_reject_unrelated_or_mixed_content(self):
         self.append('response_item',dict(type='message',role='user',content=[dict(type='input_text',text=self.call)]))
         self.append('response_item',dict(type='function_call_output',output=self.call))

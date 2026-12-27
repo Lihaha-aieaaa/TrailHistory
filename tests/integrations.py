@@ -86,7 +86,7 @@ def run(base):
     fire('Stop',conversationId='child-id')
     fire('Stop')
     links=[json.loads(p.read_bytes()) for p in (store/'links').glob('*.json')]
-    assert len(links)==2 and any(x['edge']=='native' and x['mode']=='subagent' for x in links),links
+    assert len(links)==2 and any(x['edge']=='unresolved' and x['mode']=='subagent' and not x['parent_round'] for x in links),links
     assert all(x.get('closed') for x in links)
     log=r.git('log','--format=%B','main')
     assert log.count('Inspect sample')==1 and 'omit subagent prompt' not in log and 'secret output' not in log and 'exit=3' in log,log
@@ -117,7 +117,9 @@ def run(base):
         rows.append(dict(type='response_item',payload=dict(type='message',role=role,content=[
             dict(type='input_text' if role=='user' else 'output_text',text='Please test this synthetic sample using node test.')])))
     file.write_text(''.join(json.dumps(a,ensure_ascii=False)+'\n' for a in rows),encoding='utf-8')
-    link=dict(agent='codex',session=sid,round='0123456789')
+    link=dict(agent='codex',session=sid,round='0123456789',time=12345,closed=True)
+    (store/'links').mkdir(exist_ok=True)
+    r.write(store/'links'/(link['round']+'.json'),link)
     assert share.locate(r,link)==file
     assert share.cli('check',str(file))['allowed']
     print('CommonTraces 0.4.9 include, list and check OK')
@@ -127,8 +129,40 @@ def run(base):
         (cache/'model-env').symlink_to(os.environ['TEST_MODEL_ENV'])
         os.environ['COMMONTRACES_GITLEAKS']=str(r.SCANNER)
         folder=share.prepare(r,store/'share',file,link['round'])
-        assert share.validate(folder,file)[0][0]==share.digest(file)
+        assert share.validate(r,folder,file)[0][0]==share.digest(file)
         print('Real local model, no images and Gitleaks OK')
+        # Re-enter the pinned CLI on a local STS file. Stop at its transport
+        # boundary and check the exact text that would reach a draft.
+        cleaned=folder/'trace.cleaned.jsonl'
+        raw=file.read_bytes()
+        before=cleaned.read_text(encoding='utf-8')
+        assert before.count('synthetic')==2
+        index=r.extension('privacy_search').Index()
+        review=share.redact_local(r,link,folder,['synthetic'],index=index)
+        assert review['masked']==2 and file.read_bytes()==raw
+        rechecked=share.inspect_copy(r,link,folder)
+        assert rechecked['masked']==0 and rechecked['aliases']==2
+        public=cleaned.read_text(encoding='utf-8')
+        assert public==before.replace('synthetic','[TH_LOCAL_1]')
+        ct=module('commontraces',share.LOCAL.parent)
+        ct.KEEP_IMAGES=False
+        def reject(*args,**kwargs):
+            raise AssertionError('unexpected network request')
+        class Verified(Exception):pass
+        def stop(site,token,content,title,notes,outcome,**options):
+            assert content==public and 'synthetic' not in content
+            assert title=='Check local copy' and notes=='Local example' and outcome=='unsure'
+            assert not options.get('anonymous') and not options.get('auto')
+            raise Verified
+        with (patch.object(ct.urllib.request,'urlopen',reject),patch.object(ct,'call',reject),
+             patch.object(ct,'publish_draft',reject),patch.object(ct,'upload_draft',stop)):
+            try:
+                ct.upload_one('https://example.invalid','',str(cleaned),interactive=False,yes=True,
+                              title='Check local copy',notes='Local example',outcome='unsure',out=lambda _:None)
+            except Verified:pass
+            else:raise AssertionError('CLI did not accept the reviewed copy')
+        assert file.read_bytes()==raw and cleaned.read_text(encoding='utf-8')==public
+        print('Local masks preserved exactly up to the CLI draft transport boundary OK')
     # Exercise the same manual draft gate with no server or real session.
     folder=store/'share/0123456789-sample'
     folder.mkdir(parents=True)
@@ -137,10 +171,11 @@ def run(base):
                              for role in ('user','assistant')),encoding='utf-8')
     r.write(folder/'trace.review.json',dict(session=str(file),cleaned=str(clean),pictures=None,
         unsure=[],secret_lines=[],model=dict(ran=True),gitleaks=dict(ran=True)))
-    r.write(folder/'checks.json',share.validate(folder,file)[0])
+    r.write(folder/'checks.json',share.validate(r,folder,file)[0])
     meta=dict(title='测试 sample',notes='验证 Windows 草稿',outcome='unsure')
     sent=[]
     def local(cmd,*args):
+        if cmd=='whoami':return dict(logged_in=True,name='fixture-user',site=share.SITE)
         if cmd=='upload':
             assert '--no-images' in args and not set(args)&{'--anonymous','--publish','--force'}
             sent.append(1)

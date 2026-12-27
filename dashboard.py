@@ -265,7 +265,7 @@ def overview(parent,rows,current,states,tr,select):
     ttk.Label(headline,text=name,style='Name.TLabel').pack(side='left',fill='x',expand=True)
     change=row.get('lastChange')
     meta=tr('文件数')+'  '+str(row['files'])+'    ·    '+tr('私有同步' if row['sync'] else '仅本地')
-    if change:meta+='    ·    '+tr('最近留档')+'  '+time.strftime('%m-%d %H:%M',time.localtime(change))
+    if change and not row.get('captureBlocked'):meta+='    ·    '+tr('最近留档')+'  '+time.strftime('%m-%d %H:%M',time.localtime(change))
     ttk.Label(body,text=meta,style='Meta.TLabel').pack(anchor='w',pady=(6,0))
     return controls,body
 
@@ -294,6 +294,66 @@ def modal(parent,title):
     box=ttk.Frame(win,padding=18)
     box.pack(fill='both',expand=True)
     return win,box
+
+def privacy_panel(parent,row,run,cli,tr):
+    """The overview has no filenames. Only this explicit action requests a location."""
+    from tkinter import ttk
+    from tkinter.scrolledtext import ScrolledText
+    result=json.loads(run(cli,'--project',row['name'],'privacy','--locate','--json'))
+    win,box=modal(parent,tr('查看拦截位置…'))
+    states={'clear':'拦截已解除。','changed':'待保存的文件已变化，请刷新项目。','paused':'项目已暂停，未读取源码。',
+            'blocked':'本次变动未入档','scanner':'外部扫描器已拦截，未保存匹配内容或位置。','unavailable':'无法安全核对'}
+    kinds={'home':'本机路径','email':'电子邮件地址','phone':'电话号码','secret':'疑似凭据','binary':'编码或二进制数据',
+           'personal':'个人资料','account':'本机账户名','filename':'文件名含敏感内容'}
+    ttk.Label(box,text=tr(states[result['state']]),wraplength=500).pack(anchor='w')
+    if result['state']=='blocked':
+        stats=tr('待保存 {pending} 个文件，已核对 {checked} 个新增或修改的文件。').format(**result)
+        ttk.Label(box,text=stats,style='Small.TLabel',wraplength=500).pack(anchor='w',pady=5)
+        table=ScrolledText(box,width=62,height=10,wrap='char',exportselection=False)
+        for item in result['findings']:
+            position=(item['file'] or tr('名称已隐藏'))+('   #'+str(item['line']) if item['line'] else '')
+            table.insert('end',tr(kinds[item['kind']])+'    '+position+'\n')
+        if result['truncated']:table.insert('end',tr('只显示前 100 处。'))
+        if not result['findings']:table.insert('end',tr('无法安全核对'))
+        table.configure(state='disabled')
+        table.pack(fill='both',expand=True,pady=6)
+    ttk.Label(box,text=tr('只在本机显示位置。请用相对路径或环境变量替代敏感值。保存后后台会按原规则重试。'),
+              wraplength=500,style='Small.TLabel').pack(anchor='w',pady=5)
+    ttk.Button(box,text=tr('关闭'),command=win.destroy).pack(anchor='e')
+    return win
+
+def preview_panel(parent,row,run,cli,tr):
+    """No file writes. Show project step numbers rather than leaking context across tasks."""
+    from tkinter import ttk
+    tasks=json.loads(run(cli,'--project',row['name'],'tasks','--json'))['tasks']
+    win,box=modal(parent,tr('任务导出预览…'))
+    ttk.Label(box,text=tr('只读预览，不会生成文件或读取原始会话。'),wraplength=510).pack(anchor='w')
+    labels=[f"T{i:02}    #{t['steps'][0]}–{t['steps'][-1]}    "+' / '.join(t['clients']) for i,t in enumerate(tasks,1)]
+    picker=ttk.Combobox(box,width=48,values=labels,state='readonly')
+    picker.pack(fill='x',pady=9)
+    details=ttk.Label(box,wraplength=500,justify='left')
+    details.pack(fill='x',pady=6)
+    def render(_=None):
+        i=picker.current()
+        if not 0<=i<len(tasks):return
+        details.configure(text='')
+        data=json.loads(run(cli,'--project',row['name'],'report','--task',tasks[i]['id'],'--preview'))
+        def numbers(key):
+            ids=data[key]
+            sample=', '.join('#'+str(n) for n in ids[:12])
+            return '  '+sample+(' …' if len(ids)>12 else '') if ids else '  —'
+        lines=[tr(k)+numbers(v) for k,v in [('所选步骤','steps'),('隐藏步骤','hidden'),('省略补丁','omitted')]]
+        lines.append(tr('有缺口，无法独立重放。' if not data['standalone_possible'] else '范围连续，尚未实际重放。'))
+        details.configure(text='\n\n'.join(lines))
+    if tasks:
+        picker.current(len(tasks)-1)
+        render()
+        picker.bind('<<ComboboxSelected>>',render)
+    else:details.configure(text=tr('没有可归组的任务。'))
+    ttk.Label(box,text=tr('预览只列步骤。完整报告包含其他任务，独立报告还会包含项目基线。'),
+              style='Small.TLabel',wraplength=500).pack(anchor='w',pady=6)
+    ttk.Button(box,text=tr('关闭'),command=win.destroy).pack(anchor='e')
+    return win
 
 def add_panel(parent,root,projects,choices,recommended,scope,run,cli,tr,select,catalog):
     import tkinter as tk

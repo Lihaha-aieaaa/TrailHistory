@@ -48,6 +48,20 @@ class Lineage(unittest.TestCase):
             self.assertFalse(z['parent_round'])
             self.assertIn(word,r.git('log','--format=%B','main'))
 
+    def test_old_antigravity_root_edges_are_downgraded_on_read_only(self):
+        root=self.start('antigravity','top',text='[任务:demo] root')
+        key='a'*10
+        path=r.HOME/'links'/(key+'.json')
+        for edge in ('native','unresolved'):
+            old=dict(agent='antigravity',session='leaf',round=key,mode='subagent',edge=edge,
+                     parent='top',parent_agent='antigravity',parent_round=root['round'] if edge=='native' else '',
+                     confidence='confirmed',trace=root['trace'],depth=1,group='demo')
+            r.write(path,old)
+            link=r.relationship(key)
+            self.assertEqual((link['edge'],link['confidence'],link['trace'],link['depth']),('unresolved','unknown',key,0))
+            self.assertFalse(link['parent'] or link['parent_agent'] or link['parent_round'] or link['group'])
+            self.assertEqual(r.read(path),old)
+
     def test_stale_and_unrelated(self):
         a=self.start('codex','first')
         b=self.start('deepseek','other')

@@ -12,6 +12,64 @@ def collaboration_fixture(lang):
         steps=[dict(step,n=2,id='a'),dict(step,n=3,id='b',context=''),dict(step,n=4,id='c',context=caption)],
         hints={},lane=0,lines=[],boundary=False,files_truncated=False))
 
+def check_tree(entry,store,exe,primary,root,env,run):
+    """Real project hooks, including a read-only sibling and a not-yet-observed child."""
+    def send(agent='codex',sid='owner',event='UserPromptSubmit',launcher=None,**more):
+        data=dict(session_id=sid,turn_id='one',cwd=str(primary),hook_event_name=event,**more)
+        if event=='UserPromptSubmit':data.setdefault('prompt','Verify the route planner.')
+        subprocess.run([exe,'-IB',store/'recorder.py',agent],input=json.dumps(data),text=True,
+                       env=env|(launcher or {}),cwd=root,timeout=15,check=True,capture_output=True)
+        assert not (store/'hook.issue').exists()
+    def spawn(key,**kw):
+        send(event='PostToolUse',tool_name='spawn_agent',tool_response=dict(agent_id=key),**kw)
+    send(model='gpt-5.4')
+    spawn('planner')
+    send(agent_id='planner',model='gpt-5.4-mini')
+    call='exec-00001111-2222-3333-4444-555566667777'
+    send('deepseek','reviewer',launcher=dict(CODEX_THREAD_ID='planner',CODEX_TOOL_CALL_ID=call),model='deepseek-flash')
+    send(event='PostToolUse',agent_id='planner',tool_name='Bash',tool_use_id=call)
+    child=dict(session_origin='subagent',parent_session='reviewer',model='deepseek-v4-pro')
+    send('deepseek','worker',**child)
+    (primary/'main.js').write_text('const value = 21;')
+    send('deepseek','worker','PostToolUse',tool_name='edit',**child)
+    def check(sid,code,**kw):
+        send('deepseek',sid,'PostToolUse',tool_name='Bash',tool_input=dict(command='pytest'),
+             tool_response=dict(exit_code=code),**kw)
+    check('reviewer',1)
+    check('worker',0,**child)
+    send('deepseek','worker','Stop',**child)
+    send('deepseek','reviewer','Stop')
+    send(event='Stop',agent_id='planner')
+    spawn('reader')
+    send(event='PostToolUse',agent_id='reader',model='gpt-5.4-mini',tool_name='Read')
+    send(event='Stop',agent_id='reader',last_assistant_message='Do not copy This.')
+    spawn('second-reader')
+    data=json.loads(run(exe,'-IB',store/'recorder.py','--project','default','timeline','agents'))
+    assert data['counts']['ended']==4 and data['counts']['pending']==1,data['counts']
+    assert [row['lane'] for row in data['rows']]==[0,1,2,3,1,1]
+    assert 'Do not copy This.' not in str(data)
+    leaf=data['rows'][3]
+    assert leaf['intervals']==[[8,9],[11,11]],leaf['intervals']
+    for lang in ('zh','en','zh-Hant'):
+        (store.parent/'trail-history-language').write_text(lang)
+        env['TRAIL_THEME']='dark' if lang=='en' else 'light'
+        if os.environ.get('TRAIL_PREVIEWS'):
+            env['TRAIL_UI_PREVIEW']=str(Path(os.environ['TRAIL_PREVIEWS'])/('agents-'+lang+'.png'))
+        env['TRAIL_TEST_QUERY']={'zh':'#8–11 子代理 验证通过','en':'#8-11 subagent passed','zh-Hant':'#8–11 子代理 驗證通過'}[lang]
+        result=run(entry,'--check-ui','--timeline','--agents','--exercise-agents')
+        assert 'Graph agents nodes 6 lanes 4' in result and 'ok true' in result,result
+        env.pop('TRAIL_UI_PREVIEW',None)
+        result=run(entry,'--check-ui','--timeline','--agents','--compact','--jump-version')
+        assert 'Graph archive' in result and 'ok true' in result,result
+        if os.environ.get('TRAIL_PREVIEWS'):
+            env['TRAIL_UI_PREVIEW']=str(Path(os.environ['TRAIL_PREVIEWS'])/('participants-'+lang+'.png'))
+        result=run(entry,'--check-ui','--timeline')
+        assert 'Graph archive' in result and 'ok true' in result,result
+        env.pop('TRAIL_UI_PREVIEW',None)
+        result=run(entry,'--check-ui','--timeline','--compact','--jump-agent')
+        assert 'Graph agents' in result and 'ok true' in result,result
+    env.pop('TRAIL_TEST_QUERY')
+
 def main(bundle):
     subprocess.run(['/usr/bin/codesign','--verify','--strict',bundle],check=True)
     entry=bundle/'Contents/MacOS/TrailHistory'
@@ -31,7 +89,7 @@ def main(bundle):
         primary=root/'Hiking Simulator'
         primary.mkdir()
         (primary/'main.js').write_text('const value = 12;')
-        run(exe,'-IB',src/'setup.py','install',primary,'--scope','main.js','--scanner',src/'scanner/gitleaks','--no-start')
+        run(exe,'-IB',src/'setup.py','install',primary,'--scope','main.js','--scanner',src/'scanner/gitleaks','--codex','--deepseek','--no-start')
         # Resolve the system verifier through the actual embedded Python.
         # Invalid input must be rejected before any OS authentication dialog.
         probe="import runpy,sys; m=runpy.run_path(sys.argv[1]);print(m['backend']());print(m['_mac_helper']())"
@@ -82,6 +140,8 @@ def main(bundle):
             env.pop('TRAIL_UI_FIXTURE')
         env.pop('TRAIL_UI_PREVIEW',None)
         run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'second','--check-panel')
+        run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'second','--protected','--check-panel')
+        check_tree(entry,store,exe,primary,root,env,run)
         cli('projects','archive','second')
         assert 'projects 2 submenus 1' in run(entry,'--check-ui')
         # An explicitly selected legacy store is resolved by name only.

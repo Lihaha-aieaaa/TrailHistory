@@ -111,6 +111,7 @@ def main(r,argv):
     data=from_events(r,events)
     if args.json:return print(json.dumps(data,ensure_ascii=False))
     for row in data['tasks']:
-        print(row['id'],','.join(row['clients']) or '-',len(row['steps']),'steps',row['changes'],'changes',
+        print('task',row['id'],'rounds',','.join(row['rounds']),','.join(row['clients']) or '-',
+              'steps',','.join('#'+str(n) for n in row['steps']),row['changes'],'changes',
               row['tests'],'checks',len(row['uncertain']),'uncertain','interleaved' if row['interleaved'] else '')
     print('Unassigned',len(data['unassigned']))

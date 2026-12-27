@@ -47,8 +47,17 @@ class Claude(unittest.TestCase):
         self.assertNotEqual(a,sub)
         self.assertNotEqual(b,sub)
         self.assertEqual(r.relationship(sub)['parent_round'],a)
-        self.assertEqual(self.send('SubagentStop',agent_id='agent-1'),sub)
+        self.assertEqual(self.send('SubagentStop',agent_id='agent-1',last_assistant_message='private-output',
+                                   transcript_path='private-transcript'),sub)
         self.assertTrue(r.relationship(sub)['closed'])
+        self.assertTrue(r.relationship(sub)['reply_observed'])
+        self.assertNotIn('private-',str(r.relationship(sub)))
+        self.assertFalse(r.relationship(a).get('reply_observed'))
+        for text in ('',None,'  ',['not text']):
+            raw=dict(session_id='abc',prompt_id='one',agent_id='agent-1',hook_event_name='SubagentStop',
+                     last_assistant_message=text,transcript_path='private-transcript')
+            event=adapters.hook('claude',raw,{})
+            for field in ('transcript_path','last_assistant_message','_reply_observed'):self.assertNotIn(field,event)
         self.assertNotIn('private-output',self.log())
     def test_inherited_ids(self):
         for label,env in [('codex',dict(CODEX_THREAD_ID='up',CODEX_TOOL_CALL_ID='exec-123456789')),

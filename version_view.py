@@ -73,6 +73,7 @@ def note_label(note,t,names):
     return ' · '.join(parts)
 
 def model_label(value,t):
+    if not value:return t('未报告型号','Model not reported','未回報型號')
     if value=='multiple':return t('本轮出现多个模型','Multiple models in this turn','本輪有多個模型')
     return value
 
@@ -83,7 +84,7 @@ def candidate_label(c,t,names):
     if c.get('model'):label+=' · '+model_label(c['model'],t)
     return label
 
-def attribution(e,t,names):
+def attribution(e,t,names,turn_role):
     source=client(e['source'],e.get('mode'),e.get('local_launcher'),t,names)
     hints=candidate_list(e)
     evidence=[]
@@ -109,7 +110,7 @@ def attribution(e,t,names):
         if evidence:return evidence[0],[source]
         return source,[t('没有匹配到会话','No matching session','沒有相符的對話')]
     if e['source'] in names and e['source']!='git':
-        if e.get('mode') in ('cli','desktop/IDE','kimi-cli','kimi-app','harness','app-cli') and e.get('edge')=='root' and e.get('confidence')=='independent':
+        if turn_role=='main':
             source+=' · '+t('主会话','Main session','主對話')
         if e['files']:evidence.append(t('工具触发保存，可能同时包含其他改动。','Tool-triggered capture may include concurrent edits.','工具觸發儲存，可能同時包含其他改動。'))
     return source,evidence
@@ -131,21 +132,52 @@ def prompt_links(events,names):
         elif (refs:=turns.get((e['source'],e['round']))) and len(refs)==1:out[e['commit']]=refs[0]
     return out
 
-def step(n,e,tests,group,t,names,notes,prompt):
-    source,info=attribution(e,t,names)
+def prompt_hints(events,links,t):
+    # Reverse the already checked links. Limit the on-screen list, never fill a gap.
+    nums={e['commit']:n for n,e in enumerate(events,1)}
+    totals=collections.Counter((e['source'],e['round']) for e in events
+                               if e['action']=='prompt' and e['round']!='local' and not e.get('unconfirmed'))
+    related=collections.defaultdict(list)
+    hints={}
+    for sha,source in links.items():
+        if source!=sha:
+            related[source].append(nums[sha])
+            hints[sha]=t('提示词来自','Prompt from','提示詞來自')+f' #{nums[source]}'
+    for sha,source in links.items():
+        if source!=sha:continue
+        e=events[nums[sha]-1]
+        if e['source']=='request':
+            hints[sha]=t('补录需求，仅保留本步。','Imported request, this step only.','補錄需求，僅此步。')
+        elif totals[e['source'],e['round']]>1:
+            hints[sha]=t('同轮多条提示词，仅显示本步原文。','Multiple prompts in one turn. This entry only.','同輪多條提示詞，僅顯示本步原文。')
+        elif related[sha]:
+            ids=related[sha]
+            label=t('关联步骤','Linked steps','關聯步驟')
+            hints[sha]=label+' '+t('、',', ','、').join(f'#{x}' for x in ids[:12])+(' …' if len(ids)>12 else '')
+        else:hints[sha]=t('暂无其他关联步骤','No other linked steps','尚無其他關聯步驟')
+    return hints
+
+def step(n,e,tests,group,t,names,notes,prompt,*,in_tree=False,turn_role=None):
+    source,info=attribution(e,t,names,turn_role)
+    if in_tree and e['source'] in names:
+        # This information already appears in the selected node header.
+        source=names[e['source']]
+        info=[]
+    if prompt:info.append(prompt)
     action='request' if e['source']=='request' else e['action']
-    if model:=e.get('reported_model'):
+    if not in_tree and (model:=e.get('reported_model')):
         source+=' · '+model_label(model,t)
         info.append(t('客户端报告的模型选择，未核实服务端实际使用的型号。','Client-reported model selection. Backend unverified.','用戶端回報的模型選擇，未核實伺服器實際使用的型號。'))
     if group:info.append(group)
-    if e.get('session'):info.append(e['session'])
-    if e.get('parent_round'):
-        parent=names.get(e.get('parent_agent'))
-        if parent:info.append(t('上级 ','Parent ','上層 ')+parent+' · '+e['parent_round'])
-    elif e.get('edge')=='unresolved':
-        info.append(t('上级轮次不确定','Parent turn uncertain','上層輪次未確定'))
-    elif e.get('candidate_parent_round') or e.get('candidate_parent_session'):
-        info.append(t('上级仅为候选','Possible parent only','上層僅為候選'))
+    if not in_tree and e.get('session'):info.append(e['session'])
+    if not in_tree:
+        if e.get('parent_round'):
+            parent=names.get(e.get('parent_agent'))
+            if parent:info.append(t('上级 ','Parent ','上層 ')+parent+' · '+e['parent_round'])
+        elif e.get('edge')=='unresolved':
+            info.append(t('上级轮次不确定','Parent turn uncertain','上層輪次未確定'))
+        elif e.get('candidate_parent_round') or e.get('candidate_parent_session'):
+            info.append(t('上级仅为候选','Possible parent only','上層僅為候選'))
     test=tests.get(n,{})
     tone={'passed':'ok','failed':'bad'}.get(test.get('result'),'warn' if test else '')
     if test and test['evidence']!='observed':
@@ -202,18 +234,19 @@ def describe(link,t):
         text.append(t('此版本的完整源码后来再次出现。','This exact tree reappeared later.','此版本的完整原始碼後來再次出現。'))
     return ' '.join(text)
 
-def retained(r):
+def retained(r,links=None):
     with r.lock('capture.lock'):
-        events=r.extension('report').history(r,local=True,timeline=True)
+        events=r.extension('report').history(r,local=True,timeline=True,links=links)
     baseline=events.pop(0) if events and events[0]['source']=='baseline' else None
     return baseline,events
 
-def archive(r,t):
-    baseline,events=retained(r)
+def evidence(r,t,links=None):
+    """Read and number the same retained events for both archive views."""
+    baseline,events=retained(r,links)
     r.extension('associations').decorate(r,events,desktop=True)
     catalog=r.extension('adapters')
     names=catalog.names()|{'git':'Git'}
-    prompts=prompt_links(events,names)
+    prompts=prompt_hints(events,prompt_links(events,names),t)
     note_error=False
     try:notes=r.extension('milestones').index(r)
     except (OSError,ValueError):
@@ -222,20 +255,39 @@ def archive(r,t):
     analysis=r.extension('versions').analyze(events,catalog.CLIENTS)
     tasks=r.extension('tasks').analyze(events,analysis['collaboration'])['tasks']
     groups={n:f'T{i:02}' for i,task in enumerate(tasks,1) for n in task['steps']}
-    versions=analysis['versions']
-    # Include the real baseline as V00 without renumbering the existing exported V01..Vn.
+    return baseline,events,names,prompts,notes,note_error,analysis,groups
+
+def archive_layout(r,baseline,analysis):
+    # Both views share exact version IDs, rollback states and boundary handling.
+    versions=list(analysis['versions'])
     if baseline:
         versions.insert(0,dict(first=0,last=0,commit=baseline['commit'],tree=baseline['tree'],tests=[]))
-    latest={name:blob for e in events for name,blob in e['blobs'].items()}
-    rows=[]
     for link in r.extension('version_graph').layout(versions):
         pos=link['number']-1
-        node=versions[pos]
+        parent=versions[link['parent']-1]['commit'] if link['parent'] else None
+        if baseline:
+            for k in ('number','parent','origin','abandoned_by'):
+                if link[k] is not None:link[k]-=1
+        if link['origin']==0 and link['number']==1:
+            # V01 may only contain the first request or check, still on the baseline.
+            link.update(origin=None,state='continued' if pos+1<len(versions) else 'current')
+        yield link,versions[pos],parent
+
+def archive(r,t):
+    baseline,events,names,prompts,notes,note_error,analysis,groups=evidence(r,t)
+    people=r.extension('participants')
+    turns=people.projection(analysis,events,r.extension('lineage').role)
+    describe_people=people.roster(turns,notes,t,names,model_label,client,r.extension('events').check_labels)
+    latest={name:blob for e in events for name,blob in e['blobs'].items()}
+    rows=[]
+    for link,node,parent in archive_layout(r,baseline,analysis):
         first,last=node['first'],node['last']
         batch=events[first-1:last] if first else []
         first_event=batch[0] if first else baseline
         tests={test['step']:test for test in node['tests']}
-        steps=[step(n,e,tests,groups.get(n),t,names,notes.get(e['commit']),e['commit'] in prompts) for n,e in enumerate(batch,first)]
+        steps=[step(n,e,tests,groups.get(n),t,names,notes.get(e['commit']),prompts.get(e['commit']),
+                    turn_role=turns.get(e['round'],{}).get('role')) for n,e in enumerate(batch,first)]
+        participants=describe_people(batch,first,tests)
         assigned=list(dict.fromkeys(groups[s['n']] for s in steps if s['n'] in groups))
         group=' · '.join(assigned[:2])+(' …' if len(assigned)>2 else '')
         files=[change for e in batch for change in e['files']]
@@ -244,24 +296,21 @@ def archive(r,t):
         if first:summary.append(f'#{first}'+(f'–{last}' if last>first else ''))
         if tests:summary.append(t(f'{len(tests)} 次验证',f'Checks: {len(tests)}',f'{len(tests)} 次驗證'))
         provenance=list(dict.fromkeys(s['source'] for s in steps))[:3]
-        if any(e['files'] for e in batch) and provenance:summary.insert(0,provenance.pop(0))
         if any(e['commit'] in notes for e in batch):summary.append(t('有说明','Note','有說明'))
         if any(e['commit'] in prompts for e in batch):summary.append(t('有提示词','Prompt','有提示詞'))
-        summary.extend(provenance)
+        rollup=' · '.join(summary)
+        if files and provenance:summary.insert(0,provenance.pop(0))
+        if participants and len(participants)>1:
+            summary.append(t(f'{len(participants)} 份分工记录',f'{len(participants)} activity records',f'{len(participants)} 份分工記錄'))
+        elif not (files and participants):
+            summary.extend(provenance)
         caption=title(files,t) if files else (steps[0]['action'] if steps else t('项目起点','Initial snapshot','專案起點'))
         # Only show a narrowly formatted imported version, never raw commit subjects.
         releases=[match[1] for e in batch if e['source']=='git' and
                   (match:=re.match(r'^(v?[0-9]+[.][0-9]+[.][0-9]+|(?:beta|rc)[.][0-9]+)·',e['action']))]
         if releases:caption=releases[0]+' · '+caption
-        parent=versions[link['parent']-1]['commit'] if link['parent'] else None
-        if baseline:
-            for k in ('number','parent','origin','abandoned_by'):
-                if link[k] is not None:link[k]-=1
-        if link['origin']==0 and link['number']==1:
-            # V01 may only contain the first request or check, still on the baseline.
-            link.update(origin=None,state='continued' if pos+1<len(versions) else 'current')
         detail=describe(link,t)
-        if files and steps:
+        if files and steps and not participants:
             lines=[steps[0]['source']]
             labels=list(dict.fromkeys(note_label(note,t,names) for e in batch for note in notes.get(e['commit'],[])))
             if labels and not all(item in lines[0] for item in labels):lines.append('  /  '.join(labels))
@@ -278,16 +327,16 @@ def archive(r,t):
             detail=t('展示保留源码之间的净变化。已移除区间的步骤和单步差异不可用，不计作模型修改。',
                      'Net changes between retained snapshots. The intervening steps and individual diffs are unavailable. No author is implied.',
                      '顯示保留原始碼之間的淨變化。已移除區間的步驟和單步差異無法取得，不計為模型修改。')
-        if pos==0 and not baseline:
+        if link['number']==1 and not baseline:
             link['boundary']=True
             detail=t('较早的历史未保存在本机。','Earlier history is not retained locally.','較早的歷史未保存在本機。')
         if link['origin'] is not None:caption=t('恢复至','Restore','還原至')+' '+version(link['origin'])+' · '+caption
-        if note_error and pos==len(versions)-1:
+        if note_error and not rows:
             detail=(detail+'\n'+note_warning(t)).strip()
         rows.append(dict(link,id=sha,short=sha[:8],label=version(link['number']),title=caption,group=group,
                          summary=' · '.join(summary),state_text=t(*STATES[link['state']]),time=stamp(first_event['timestamp']),
                          refs=[],parents=[parent] if parent else [],files=files,files_truncated=False,steps=steps,
-                         detail=detail,hints=annotations(batch,latest,t,names)))
+                         participants=participants,rollup=rollup,detail=detail,hints=annotations(batch,latest,t,names)))
     return dict(rows=rows,refs=[],current='',available=True,truncated=not bool(baseline))
 
 def branches(r,t,ref):
@@ -374,41 +423,49 @@ def delta(r,args,t):
 def note_warning(t):
     return t('部分本地说明不可用，已跳过。','Some local notes could not be read and were skipped.','部分本機說明無法讀取，已略過。')
 
-def selected_request(r,git,sha):
-    """Match only retained subjects. Git --grep also matches unrelated message bodies."""
+def selected_request(r,git,sha,number):
+    """Resolve the same retained step index as the graph, inside the capture lock."""
     title=r.extension('events').TITLE
     rows=[]
     selected=None
-    for raw in git('log','--no-show-signature','-z','--format=%H%x09%s','refs/heads/main').decode().split('\0'):
+    n=0
+    for raw in git('log','--no-show-signature','--reverse','-z','--format=%H%x09%s','refs/heads/main').decode().split('\0'):
         commit,_,subject=raw.partition('\t')
         if not (match:=title.match(subject)):continue
         source,turn,action=match.groups()
+        if source=='baseline':continue
+        n+=1
         row=dict(source=source,round=turn,action=action,commit=commit)
-        if sha==commit:selected=row
-        if action=='prompt' or sha==commit:rows.append(row)
+        if (number is not None and number==n) or sha==commit:selected=row
+        if action=='prompt' or selected is row:rows.append(row)
     if not selected:raise ValueError('Not retained')
+    sha=selected['commit']
     target=prompt_links(rows,r.extension('adapters').names()).get(sha)
-    if not target:return
-    body=git('log','--no-show-signature','-1','--format=%b',target).decode().strip()
-    if body and len(body)<=9000:return selected['source'],body
+    if target:
+        body=git('log','--no-show-signature','-1','--format=%b',target).decode().strip()
+        if body and len(body)<=9000:return sha,(selected['source'],body)
+    return sha,None
 
 def local_text(r,args,t):
     """User-initiated reveal of one retained event. No fallback to client logs."""
     try:
         notes=r.extension('milestones')
         if args.view=='guide':return dict(text=notes.guide(r,t),truncated=False,notice='')
-        if args.source!='archive' or not re.fullmatch('[a-f0-9]{40}',args.id):raise ValueError('Invalid selection')
+        if args.source!='archive':raise ValueError('Invalid selection')
+        if args.step is None and not re.fullmatch('[a-f0-9]{40}',args.id):
+            return dict(text='',truncated=False,notice=t('请用 --step 指定步骤号，或用 --id 指定完整的 40 位留档编号。',
+                'Use --step NUMBER or --id with the full 40-character archive ID.','請用 --step 指定步驟號，或用 --id 指定完整的 40 位留存編號。'))
         names=r.extension('adapters').names()
         lines=[]
         warning=''
         with r.lock('capture.lock'):
             git=r.extension('replay').command(r.GIT,r.HOME/'history.git')
-            item=selected_request(r,git,args.id)
+            sha,item=selected_request(r,git,args.id,args.step)
             if item:
                 source,body=item
                 lines.extend([t('补录需求','Imported request','補錄需求') if source=='request' else
                               t('本轮提示词','Prompt for this turn','本輪提示詞'),body])
-            try:items=notes.index(r,args.id).get(args.id,())
+            try:items=notes.index(r,sha).get(sha,())
             except (OSError,ValueError):items=[];warning=note_warning(t)
             for note in sorted(items,key=lambda row:row['entry']):
                 try:text=notes.read(r,note['entry'])
@@ -420,6 +477,8 @@ def local_text(r,args,t):
                 lines.append(t('由模型自行填写，验证结果以实际测试记录为准。','Self-reported. Refer to recorded checks for verified outcomes.',
                                '由模型自行填寫，驗證結果以實際測試紀錄為準。'))
         if not lines and not warning:raise ValueError('Unavailable')
+        if item and not items and not warning:
+            warning=t('这一步没有留存模型说明。','No model note was saved for this step.','這一步沒有留存模型說明。')
         return dict(text='\n'.join(lines),truncated=False,notice=warning)
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
         return dict(text='',truncated=False,notice=t('未找到这一步的本机正文，请刷新时间线。',
@@ -427,17 +486,26 @@ def local_text(r,args,t):
 
 def main(r,argv):
     parser=argparse.ArgumentParser(prog='timeline',allow_abbrev=False)
-    parser.add_argument('view',choices=('archive','git','compare','patch','guide','context'))
+    parser.add_argument('view',choices=('archive','agents','git','compare','patch','guide','context'))
     parser.add_argument('--lang',choices=('zh','en','zh-Hant'),default='zh')
     parser.add_argument('--ref',default='')
     parser.add_argument('--source',choices=('archive','git'),default='archive')
-    parser.add_argument('--id',default='')
+    revision=parser.add_mutually_exclusive_group()
+    revision.add_argument('--id',default='',help='Full archive or Git object ID')
+    revision.add_argument('--step',type=int,help='Show the local prompt or model note for one retained archive step (context only)')
     parser.add_argument('--file',default='')
     parser.add_argument('--base')
+    parser.add_argument('--json',action='store_true',help='Return machine-readable data for context --step')
     args=parser.parse_args(argv)
+    if args.step is not None and args.view!='context':parser.error('--step requires context')
     t=tr(args.lang)
     if args.view=='archive':data=archive(r,t)
+    elif args.view=='agents':data=r.extension('agent_tree').build(r,t)
     elif args.view=='git':data=branches(r,t,args.ref)
     elif args.view in ('guide','context'):data=local_text(r,args,t)
     else:data=delta(r,args,t)
-    print(json.dumps(data,separators=(',',':')))
+    if args.step is not None and not args.json:
+        # Prompts may contain untrusted terminal escape sequences. Keep line breaks only.
+        for value in (data['notice'],data['text']):
+            if value:print(''.join(c if c.isprintable() or c in '\n\t\u3000' else '\ufffd' for c in value))
+    else:print(json.dumps(data,separators=(',',':'),ensure_ascii=False))

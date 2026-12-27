@@ -82,6 +82,25 @@ class GooglePaths(unittest.TestCase):
         shell=data|dict(tool_name='run_shell_command',tool_input=dict(command='pytest',dir_path='other'))
         self.assertFalse(r.scope.accepts(r,adapters.hook('gemini',shell,{})))
 
+    def test_root_conversation_cannot_prove_a_direct_parent(self):
+        r.HOME.mkdir()
+        self.file.write_text('before')
+        r.snapshot('baseline','local','initial')
+        for sid in ('root','middle','leaf'):
+            raw=self.ag|dict(hookEventName='PreInvocation',conversationId=sid,rootConversationId='root',
+                             lastUserInput='root request' if sid=='root' else 'private delegation')
+            event=adapters.google_round(r,'antigravity',adapters.hook('antigravity',raw,{}))
+            r.record('antigravity',event)
+            key=r.event('antigravity',event)[1]
+            link=r.relationship(key)
+            if sid=='root':
+                self.assertEqual(link['edge'],'root')
+            else:
+                self.assertEqual((link['mode'],link['edge']),('subagent','unresolved'))
+                self.assertFalse(link['parent_round'] or link['parent'])
+                self.assertEqual(link['trace'],key)
+        self.assertNotIn('private delegation',r.git('log','--format=%B','main'))
+
     def test_dispatch_suppresses_outside_activity_and_captures_the_scoped_edit(self):
         r.HOME.mkdir()
         self.file.write_text('before')

@@ -20,6 +20,7 @@ def run(r,tick=None):
     marker=r.HOME/'sources.enabled'
     poll_at=0;poll_delay=4
     report=r.extension('report')
+    protected=r.extension('file_guard').Observer(r)
     page=None;rendered=None;retry_page=0;revision=None
     # Drain pending report and push work before releasing the process watch lock.
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as jobs, r.extension('watch_backend').open_watcher(r) as (register,wait,files):
@@ -40,6 +41,10 @@ def run(r,tick=None):
                 else:rendered,revision=page.result()
                 page=None
             if not (r.HOME/'paused').exists():
+                try:protected.tick(now)
+                except Exception:
+                    # An unreadable private record must never stop source capture.
+                    r.notice('guard-watch',ValueError())
                 try:
                     retry_blocked=blocked is not None and due is not None and now>=due
                     if retry_blocked or (now>=audit and (due is None or now<due)):

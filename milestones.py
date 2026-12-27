@@ -9,22 +9,14 @@ NAME=re.compile(r'([a-f0-9]{40})\.([a-z]{1,16})\.(main|subagent|unknown)\.([a-z0
 ROLES=('main','subagent','unknown')
 
 def guide(r,t):
-    project=r.HOME.name if r.HOME.parent==r.BASE/'projects' else 'default'
-    if not re.fullmatch('[a-z][a-z0-9_-]{0,31}',project):raise ValueError('Invalid project')
-    # The old per-user installation uses a different command. Never interpolate
-    # an absolute path, a client-provided string or any archived data.
-    cmd='trail-history'
-    if not r.host.WINDOWS and r.BASE.name!=cmd and re.fullmatch('[a-z][a-z0-9-]{0,31}',r.BASE.name):
-        entry=Path.home()/'.local/bin'/r.BASE.name
-        if entry.is_symlink() and entry.resolve()==r.BASE/'recorder.py':cmd=r.BASE.name
-    suffix=' --project '+project+' milestone'
+    prefix=r.extension('projects').command_prefix(r)+' milestone'
     example=json.dumps(dict(file='src/example.py',client='unknown',role='unknown',model='unknown',
         goal=t('任务摘要','Brief goal','任務摘要'),why=t('问题与修改理由','Problem and reason for the change','問題與修改理由'),
         check=t('实测结果或未测项','Observed result or untested scope','實測結果或未測項')),ensure_ascii=False,separators=(',',':'))
     if r.host.WINDOWS:
         sample=("& {\n$OutputEncoding = [Text.UTF8Encoding]::new($false)\n@'\n"+example+
-                "\n'@ | & \"$HOME/.local/bin/"+cmd+".cmd\""+suffix+"\n}")
-    else:sample='"$HOME/.local/bin/'+cmd+'"'+suffix+" <<'TRAIL'\n"+example+"\nTRAIL"
+                "\n'@ | "+prefix+"\n}")
+    else:sample=prefix+" <<'TRAIL'\n"+example+"\nTRAIL"
     clients='/'.join(k for k in r.extension('adapters').names() if k!='external')
     return '\n'.join([
         t('请用 TrailHistory 在本项目留下简短的本机改动说明。只在关键取舍、改变方案或完成验证时写一次，普通编辑和逐文件修改跳过。每项任务通常 1–3 次。',

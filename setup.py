@@ -307,6 +307,7 @@ def main():
             paused=base/'paused'
             require(not host.linked(marker) and not host.linked(paused),'Linked installation state')
             if a.action=='uninstall':
+                if (base/'file_guard.py').is_file():r.extension('file_guard').before_shutdown(r)
                 if r.CFG['manual']:host.stop_watcher(base)
                 # Keep the original intent on retry. Old empty markers do not
                 # establish that the user wanted recording to resume.

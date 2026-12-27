@@ -1,6 +1,15 @@
 """Resolve evidence without touching Git, command logs or prompt contents."""
 import hashlib,json,re
 
+def role(e,roots=()):
+    """Classify a known turn separately from its location in a tree."""
+    if e.get('mode') in ('subagent','terminal-child') or e.get('edge') in ('native','call'):return 'child'
+    if e.get('edge')=='declared':return 'declared'
+    if (e.get('edge')=='root' and e.get('confidence')=='independent' and
+            (e.get('mode') in ('cli','desktop/IDE','harness','app-cli','kimi-cli','kimi-app') or e.get('round') in roots)):
+        return 'main'
+    return 'unknown'
+
 def key(value):
     return hashlib.sha256(value.encode()).hexdigest()[:10]
 
@@ -17,7 +26,11 @@ def lookup(home,task,seen=(),cache=None):
     if link.get('round',task)!=task:return {}
     link.setdefault('round',task)
     edge=link.get('edge')
-    if edge in ('command','shell'):
+    if link.get('agent')=='antigravity' and edge in ('native','unresolved') and link.get('mode')=='subagent':
+        # Older hooks treated the shared root conversation as a direct parent.
+        link.update(parent='',parent_agent='',parent_round='',trace=task,depth=0,
+                    group='',edge='unresolved',confidence='unknown')
+    elif edge in ('command','shell'):
         if edge=='shell' and link.get('parent'):
             link['candidate_parent_session']=key(link['parent'])
         elif edge=='command':

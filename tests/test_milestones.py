@@ -16,7 +16,7 @@ class Collaboration(unittest.TestCase):
                         why='A stale pointer caused a wrong result, so refresh the cursor.',check='Example test passed')
     def call(self,*args):
         out=io.StringIO()
-        with contextlib.redirect_stdout(out):r.command(['timeline',*args])
+        with contextlib.redirect_stdout(out):r.command(['timeline',*args,'--json'])
         return json.loads(out.getvalue())
     def change(self,body='updated'):
         self.src.write_text(body)
@@ -39,6 +39,34 @@ class Collaboration(unittest.TestCase):
                     self.assertNotIn(word,obj['text'])
                 self.assertIn('"why"',obj['text'])
                 self.assertIn('"check"',obj['text'])
+    def test_top_level_review_help_is_discoverable(self):
+        out=io.StringIO()
+        with patch.object(r,'inventory',side_effect=AssertionError),patch.object(r,'git',side_effect=AssertionError),\
+                contextlib.redirect_stdout(out),self.assertRaises(SystemExit) as e:
+            r.command(['--help'])
+        self.assertEqual(e.exception.code,0)
+        for hint in ('--project NAME','default','privacy --review REVIEW_ID','privacy --plan','timeline context --step N'):
+            self.assertIn(hint,out.getvalue())
+    def test_native_step_number_context_stays_local(self):
+        self.send(event='UserPromptSubmit',prompt='请检查边界条件')
+        self.src.write_text('revised')
+        self.send()
+        self.send(event='UserPromptSubmit',prompt='another request',turn_id='later')
+        with patch.object(r,'inventory',side_effect=AssertionError),patch.object(r,'open_rollout',side_effect=AssertionError):
+            text=io.StringIO()
+            with contextlib.redirect_stdout(text):r.command(['timeline','context','--step','2'])
+            self.assertIn('请检查边界条件',text.getvalue())
+            self.assertNotIn('another request',text.getvalue())
+            output=self.call('context','--step','1')
+            self.assertEqual(output['notice'],'这一步没有留存模型说明。')
+            self.assertEqual(output['notice']+'\n'+output['text'],text.getvalue().strip())
+            for lang in ('en','zh-Hant'):
+                self.assertTrue(self.call('context','--lang',lang,'--step','2')['notice'])
+            self.assertIn('本轮提示词\n请检查边界条件',text.getvalue())
+            for value in (0,-1,99):
+                self.assertFalse(self.call('context','--step',str(value))['text'])
+            self.assertFalse(self.call('context','--step','2','--source','git')['text'])
+            self.assertIn('--step',self.call('context','--id','ef01234')['notice'])
     def test_request_one_click_only_in_matching_round(self):
         self.send(event='UserPromptSubmit',prompt='scoped original request',model='gpt-5.4')
         self.src.write_text('revised')
@@ -59,6 +87,28 @@ class Collaboration(unittest.TestCase):
             self.assertFalse(self.call('context','--source','git','--id',edit)['text'])
         self.assertNotIn('gpt-5.4',r.git('log','--format=%B'))
         self.assertNotIn('gpt-5.4',str(report.history(r)))
+    def test_exact_request_spans_and_ambiguous_followup(self):
+        self.send(event='UserPromptSubmit',prompt='an example only')
+        self.src.write_text('step two')
+        self.send()
+        self.change('third unrelated step')
+        self.src.write_text('fourth step')
+        self.send()
+        def inspect():
+            rows=self.call('archive')['rows']
+            self.assertNotIn('an example only',str(rows))
+            return {s['n']:s for row in rows for s in row['steps']}
+        with patch.object(r,'inventory',side_effect=AssertionError),patch.object(r,'open_rollout',side_effect=AssertionError):
+            data=inspect()
+            self.assertIn('关联步骤 #2、#4',data[1]['info'])
+            self.assertIn('提示词来自 #1',data[4]['info'])
+            self.assertFalse(data[3]['context'])
+        self.send(event='UserPromptSubmit',prompt='a later adjustment')
+        data=inspect()
+        for n in (1,5):self.assertIn('同轮多条提示词',data[n]['info'])
+        for n in (2,4):
+            self.assertFalse(data[n]['context'])
+            self.assertNotIn('提示词来自',data[n]['info'])
     def test_request_import_without_arbitrary_commit_body(self):
         base=r.head()
         sha=r.git('commit-tree',base+'^{tree}','-p',base,stdin=b'[request abcdef1234] legacy\n\nimported request\n')
@@ -120,7 +170,9 @@ class Collaboration(unittest.TestCase):
             self.assertNotIn(self.guide['why'],str(rows))
             self.assertIn('自述',str(rows[1]))
             self.assertTrue(rows[1]['steps'][0]['context'])
-            text=self.call('context','--id',target)['text']
+            data=self.call('context','--id',target)
+            self.assertFalse(data['notice'])
+            text=data['text']
             self.assertEqual(text.count(self.guide['why']),1)
             self.assertIn(self.guide['check'],text)
             self.assertNotIn(self.guide['why'],r.git('log','--format=%B'))

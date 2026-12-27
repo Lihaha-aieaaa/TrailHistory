@@ -1,10 +1,21 @@
-"""Read-only native graph for the desktop manager. Only explicit actions invoke the supplied loader."""
-import queue,threading
+"""Read-only desktop history. Only the focused collaboration tree checks for updates."""
+import queue,threading,time
 
 WORDS={
     '时间线':('Timeline','時間軸'),
     '留档版本':('Versions','留檔版本'),
     'Git 分支':('Git branches','Git 分支'),
+    '协作树':('Collaboration tree','協作樹'),
+    '查看版本':('View version','查看版本'),
+    '暂无协作记录。':('No collaboration records yet.','尚無協作記錄。'),
+    '暂无关联步骤。':('No linked steps yet.','尚無關聯步驟。'),
+    '未找到对应版本，请刷新协作树。':('Version unavailable. Refresh the tree.','找不到對應版本，請重新整理協作樹。'),
+    '所选节点已不在协作树中。':('The selected node is no longer in the tree.','所選節點已不在協作樹中。'),
+    '未找到对应的协作记录。':('The linked turn is unavailable.','找不到對應的協作記錄。'),
+    '清除搜索后可收起命中路径。':('Clear the search to collapse matching paths.','清除搜尋後可收合相符路徑。'),
+    '重点文件保护…':('Protected files…','重點檔案保護…'),
+    '参与者与分工':('Participants and work','參與者與分工'),
+    '空格组合搜索，如 #20–26 DeepSeek 编辑':('Combine terms, e.g. #20–26 DeepSeek edit','以空格組合搜尋，例如 #20–26 DeepSeek 編輯'),
     '全部分支':('All branches','所有分支'),
     '刷新':('Refresh','重新整理'),
     '离线报告':('Offline report','離線報告'),
@@ -43,6 +54,9 @@ def searchable(row):
     parts.extend(row['refs'])
     parts.extend(row['files'])
     parts.extend(row['hints'].values())
+    for person in row.get('participants',[]):
+        parts.append(person.get('label',''))
+        parts.extend(person[k] for k in ('title','role_text','work','evidence'))
     for step in row['steps']:
         parts.extend((str(step['n']),step['source'],step['action'],step['info'],step['result'],step['id']))
     return '\n'.join(parts).casefold()
@@ -59,31 +73,43 @@ def fit(face,text,width):
         else:hi=mid
     return text[:lo]+'…'
 
-def open_window(parent,title,lang,load,report):
+def rounded(canvas,left,top,right,bottom,radius,**style):
+    canvas.create_polygon(left+radius,top,right-radius,top,right,top,right,top+radius,
+                          right,bottom-radius,right,bottom,right-radius,bottom,left+radius,bottom,
+                          left,bottom,left,bottom-radius,left,top+radius,left,top,smooth=True,**style)
+
+def open_window(parent,title,lang,load,report,agents,protect=None):
     # Headless installations import every runtime module during setup.
     from tkinter import Toplevel
     class Timeline(TimelineView,Toplevel):
         pass
-    return Timeline(parent,title,lang,load,report)
+    return Timeline(parent,title,lang,load,report,agents,protect)
 
 def option(key,value):
     # A tracked path or branch may itself look like an option to argparse.
     return (key+'='+value,) if value.startswith('-') else (key,value)
 
 class TimelineView:
-    def __init__(self,parent,title,lang,load,report):
+    def __init__(self,parent,title,lang,load,report,agents,protect=None):
         import tkinter as tk
         from tkinter import font,ttk
         super().__init__(parent)
+        self.agents=agents
+        self.protect=protect
         self.load=load
         self.lang=lang
         self.rows=[]
+        self.collapsed=set()
         self.selected=None
         self.mode='archive'
         self.busy=False
         self.timer=None
+        self.revision=''
+        self.stats=''
         self.preview=None
         self.context_buttons=[]
+        self.version_buttons=[]
+        self.participant_buttons=[]
         self.title(f'{self.tr("时间线")}  ·  {title}  —  TrailHistory')
         w=min(1190,max(770,self.winfo_screenwidth()-70))
         h=min(760,max(530,self.winfo_screenheight()-105))
@@ -96,6 +122,8 @@ class TimelineView:
         self.line=style.lookup('TButton','bordercolor') or '#dae2ef'
         dark=sum(self.winfo_rgb(self.paper))<sum(self.winfo_rgb(self.ink))
         self.active='#274861' if dark else '#ddedf9'
+        self.sheet=style.lookup('TFrame','background') or self.paper
+        self.pending='#473722' if dark else '#fff0d4'
         self.colors=(('#85b5ff','#5dd7bb','#bc9aff','#ffc46b','#ff92a0') if dark else
                      ('#255cbd','#0b806c','#8055bd','#a46006','#c13d58'))
         self.tint=('#203d39','#492c39') if dark else ('#e3f7ed','#ffedef')
@@ -124,6 +152,7 @@ class TimelineView:
         self.bind('<Control-f>',self.focus_search)
         if self.tk.call('tk','windowingsystem')=='aqua':self.bind('<Command-f>',self.focus_search)
         self.bind('<Escape>',lambda e:self.close_preview() if self.preview else self.destroy())
+        self.bind('<FocusIn>',self.watch)
         self.fetch('archive')
 
     def tr(self,key):
@@ -143,14 +172,17 @@ class TimelineView:
         self.guide_button.pack(side='right')
         self.archive_button=ttk.Button(bar,text=self.tr('留档版本'),width=0,command=lambda:self.fetch('archive'))
         self.git_button=ttk.Button(bar,text=self.tr('Git 分支'),width=0,command=lambda:self.fetch('git'))
+        self.agents_button=ttk.Button(bar,text=self.tr('协作树'),width=0,command=lambda:self.fetch('agents'))
+        self.modes=dict(archive=self.archive_button,git=self.git_button,agents=self.agents_button)
         self.archive_button.pack(side='left')
-        self.git_button.pack(side='left',padx=(4,10))
+        self.git_button.pack(side='left',padx=4)
+        self.agents_button.pack(side='left',padx=(0,10))
         self.branch=ttk.Combobox(bar,state='readonly',width=18)
         self.branch.bind('<<ComboboxSelected>>',lambda _:self.reload())
         self.project=ttk.Label(bar,text=title,style='Paper.TLabel',font=self.bold,anchor='w')
         self.project.pack(side='left',fill='x',expand=True)
         def arrange(event):
-            needed=actions.winfo_reqwidth()+self.archive_button.winfo_reqwidth()+self.git_button.winfo_reqwidth()+158
+            needed=actions.winfo_reqwidth()+sum(button.winfo_reqwidth() for button in self.modes.values())+162
             side='right' if event.width>=needed else 'bottom'
             if actions.pack_info()['side']!=side:actions.pack_configure(side=side,anchor='e',pady=0 if side=='right' else (5,0))
         bar.bind('<Configure>',arrange)
@@ -184,9 +216,11 @@ class TimelineView:
         self.query.trace_add('write',self.find)
         for text,cmd in [('↑',lambda:self.find(-1)),('↓',lambda:self.find(1)),('×',self.clear)]:
             ttk.Button(box,text=text,width=2,command=cmd).pack(side='left',padx=(3,0))
+        self.search_hint=ttk.Label(parent,text=self.tr('空格组合搜索，如 #20–26 DeepSeek 编辑'),style='Meta.TLabel')
         foot=ttk.Frame(parent,padding=(10,5))
         foot.pack(fill='x',side='bottom')
-        ttk.Label(foot,textvariable=self.count,style='Small.TLabel').pack(side='right')
+        self.count_label=ttk.Label(foot,textvariable=self.count,style='Small.TLabel',justify='left')
+        self.count_label.pack(side='right')
         ttk.Label(foot,textvariable=self.status,style='Small.TLabel').pack(side='left',fill='x',expand=True)
         self.graph=tk.Canvas(parent,bg=self.paper,highlightthickness=0,bd=0,takefocus=1,width=300,height=220)
         self.vbar=ttk.Scrollbar(parent,orient='vertical',command=self.scroll)
@@ -200,7 +234,9 @@ class TimelineView:
         self.graph.bind('<Button-4>',lambda _:self.scroll('scroll',-2,'units'))
         self.graph.bind('<Button-5>',lambda _:self.scroll('scroll',2,'units'))
         for key,step in [('Up',-1),('Down',1),('Prior',-8),('Next',8),('Home',-10**8),('End',10**8)]:
-            self.graph.bind('<'+key+'>',lambda _,delta=step:self.select((self.selected or 0)+delta))
+            self.graph.bind('<'+key+'>',lambda _,delta=step:self.move(delta))
+        for key in ('Left','Right','space'):self.graph.bind('<'+key+'>',self.tree_key)
+        self.graph.bind('<Return>',self.open_version)
 
     def detail_panel(self,parent):
         import tkinter as tk
@@ -238,6 +274,8 @@ class TimelineView:
         for name,color in [('ok',self.ok),('warn',self.colors[3]),('bad',self.bad),('quiet',self.quiet)]:
             self.info.tag_configure(name,foreground=color)
         self.info.tag_configure('strong',font=self.bold,spacing1=9)
+        self.info.tag_configure('participant',font=self.bold,spacing1=3)
+        self.info.tag_configure('target',background=self.active)
         self.diff.tag_configure('plus',background=self.tint[0],foreground=self.ok)
         self.diff.tag_configure('minus',background=self.tint[1],foreground=self.bad)
         self.diff.tag_configure('hunk',foreground=self.colors[0],background=self.active)
@@ -250,6 +288,8 @@ class TimelineView:
         self.pin.pack(side='left')
         self.compare_button=ttk.Button(controls,text=self.tr('比较'),width=0,command=self.compare)
         self.compare_button.pack(side='left',padx=6)
+        if self.protect:
+            ttk.Button(controls,text=self.tr('重点文件保护…'),width=0,command=self.protect).pack(side='right')
         line=ttk.Frame(self.changes,style='Paper.TFrame')
         line.pack(fill='x',pady=(12,6))
         self.patch_button=ttk.Button(line,text=self.tr('查看差异'),command=self.patch,state='disabled')
@@ -269,8 +309,9 @@ class TimelineView:
         self.files.bind('<Double-Button-1>',self.patch)
         self.files.bind('<Return>',self.patch)
 
-    def request(self,args,done):
-        """Wait only for a user-initiated job. Tk is never touched by the worker."""
+    def dispatch(self,args,done):
+        """A foreground request supersedes any pending background result. Tk stays on the main thread."""
+        if self.timer is not None:self.after_cancel(self.timer)
         result=queue.SimpleQueue()
         load=self.load
         def run():
@@ -282,21 +323,43 @@ class TimelineView:
             except queue.Empty:
                 self.timer=self.after(35,poll)
                 return
+            done(data)
+            self.watch()
+        threading.Thread(target=run,daemon=True).start()
+        self.timer=self.after(15,poll)
+
+    def request(self,args,done):
+        def finish(data):
             self.busy=False
             self.status.set('' if data else self.tr('加载失败，请刷新重试。'))
-            for widget in (self.refresh,self.archive_button,self.git_button,self.guide_button,*self.context_buttons):
+            for widget in (self.refresh,*self.modes.values(),self.guide_button,*self.detail_buttons()):
                 widget.state(['!disabled'])
             self.branch.configure(state='readonly')
             done(data)
             self.enable_patch()
         self.busy=True
         self.status.set(self.tr('加载中…'))
-        for widget in (self.refresh,self.archive_button,self.git_button,self.guide_button,
-                       self.patch_button,self.pin,self.compare_button,*self.context_buttons):
+        for widget in (self.refresh,*self.modes.values(),self.guide_button,self.patch_button,self.pin,
+                       self.compare_button,*self.detail_buttons()):
             widget.state(['disabled'])
         self.branch.configure(state='disabled')
-        threading.Thread(target=run,daemon=True).start()
-        self.timer=self.after(15,poll)
+        self.dispatch(args,finish)
+
+    def watching(self):
+        if self.mode!='agents' or not self.revision or self.busy or self.preview or not self.winfo_viewable():return False
+        focus=self.focus_displayof()
+        return focus is not None and focus.winfo_toplevel() is self
+
+    def watch(self,event=None):
+        if self.timer is None and self.watching():self.timer=self.after(4000,self.pulse)
+
+    def pulse(self):
+        self.timer=None
+        def changed(data):
+            revision=data and data.get('revision')
+            if revision and (revision!=self.revision or 0<self.expires<=time.time()) and self.watching():
+                self.dispatch(('agents',),lambda tree:self.show_agents(tree) if tree and self.watching() else None)
+        if self.watching():self.dispatch(('pulse',),changed)
 
     def destroy(self):
         if self.timer is not None:
@@ -308,27 +371,48 @@ class TimelineView:
         branch=self.branch.get() if self.mode=='git' and self.branch.current()>0 else ''
         self.fetch(self.mode,branch)
 
-    def fetch(self,mode,branch=''):
+    def fetch(self,mode,branch='',*,step_id=None,agent_id=None):
         if self.busy:
             self.close_preview()
             return
+        if self.mode==mode=='agents':
+            self.close_preview()
+            self.request(('agents',),self.show_agents)
+            return
         current=self.rows[self.selected]['id'] if mode==self.mode and self.selected not in (0,None) else None
-        if self.mode!=mode:self.query.set('')
+        clear_query=self.mode!=mode and self.query.get()
         self.mode=mode
+        self.revision=self.stats=''
         self.height=max(60,2*self.body.metrics('linespace')+24)
-        if mode=='archive':self.height+=self.small.metrics('linespace')+3
-        self.graph.configure(yscrollincrement=self.height)
+        if mode!='git':self.height+=self.small.metrics('linespace')+3
+        if mode=='agents':self.height+=12
+        self.graph.configure(yscrollincrement=self.height,bg=self.sheet if mode=='agents' else self.paper)
         self.ref=branch
         self.rows=[]
+        self.visible=[]
+        self.positions={}
+        self.agent_ids={}
+        self.branches=set()
+        self.revealed=set()
         self.max_lane=0
         self.selected=None
         self.matches=[]
+        self.match_steps={}
         self.index=[]
         self.base=None
-        self.details()
+        # Clear the search after dropping the old rows so its trace cannot render an unrelated node.
+        if clear_query:self.query.set('')
+        else:self.details()
         self.count.set('')
-        self.git_button.configure(style='Primary.TButton' if mode=='git' else 'TButton')
-        self.archive_button.configure(style='Primary.TButton' if mode=='archive' else 'TButton')
+        for name,button in self.modes.items():
+            button.configure(style='Primary.TButton' if mode==name else 'TButton')
+        if mode=='agents':
+            self.search_hint.pack(fill='x',padx=10,pady=(0,6),before=self.vbar)
+            self.count_label.pack_configure(side='top',anchor='w')
+        else:
+            self.search_hint.pack_forget()
+            self.count_label.pack_configure(side='right',anchor='center')
+            self.count_label.configure(wraplength=0)
         if mode=='git':
             self.project.pack_forget()
             self.branch.pack(side='left',fill='x',expand=True)
@@ -337,6 +421,7 @@ class TimelineView:
             self.project.pack(side='left',fill='x',expand=True)
         def show(data):
             self.rows=data['rows'] if data else []
+            self.visible=range(len(self.rows))
             self.note=self.tr('仅显示部分历史') if data and data['truncated'] else ''
             if mode=='git' and data:
                 refs=data['refs']
@@ -348,6 +433,19 @@ class TimelineView:
             self.index=[searchable(row) for row in self.rows]
             self.max_lane=max((row['lane'] for row in self.rows),default=0)
             self.resize()
+            if step_id and data and not self.query.get().strip():
+                # Retention can renumber both versions and steps. Only the exact step commit is stable.
+                self.matches=list(range(len(self.rows)))
+                for i,row in enumerate(self.rows):
+                    if any(step['id']==step_id for step in row['steps']):
+                        self.select(i,step_id)
+                        self.graph.focus_set()
+                        return
+                self.empty=self.tr('未找到对应版本，请刷新协作树。')
+                self.status.set(self.empty)
+                self.item_title.set(self.empty)
+                self.draw()
+                return
             if not self.rows:
                 empty='没有可显示的 Git 提交。' if mode=='git' else '尚无留档。保存纳入范围的源码后刷新。'
                 if data and not data['available']:empty='未找到本地 Git 历史。'
@@ -359,7 +457,61 @@ class TimelineView:
             if old is not None and (not self.query.get() or old in self.matches):self.select(old)
         self.empty=self.tr('加载中…')
         self.draw()
-        self.request((mode,)+self.ref_args(),show)
+        if mode=='agents':self.request(('agents',),lambda data:self.show_agents(data,agent_id))
+        else:self.request((mode,)+self.ref_args(),show)
+
+    def show_agents(self,data,agent_id=None):
+        if not data:
+            self.empty=self.tr('加载失败，请刷新重试。')
+            self.draw()
+            return
+        # Resolve the current selection and viewport when the response arrives, even for row zero.
+        old=self.rows[self.selected] if self.selected is not None else None
+        first=not self.rows
+        top=int(self.graph.canvasy(0)//self.height)
+        anchor=self.rows[self.visible[top]]['id'] if 0<=top<len(self.visible) else None
+        self.rows=data['rows']
+        self.revision=data.get('revision','')
+        self.expires=data.get('expires',0)
+        self.stats=data['current']
+        self.note=self.tr('仅显示部分历史') if data['truncated'] else ''
+        self.status.set(self.note)
+        self.empty=self.tr('暂无协作记录。')
+        self.index=[self.agents.agent_index(row) for row in self.rows]
+        self.agent_ids={row['id']:i for i,row in enumerate(self.rows)}
+        self.branches={row['parent'] for row in self.rows if row['parent']}
+        self.collapsed.intersection_update(self.agent_ids)
+        self.selected=self.agent_ids.get(old['id']) if old else None
+        if agent_id in self.agent_ids:self.collapsed.difference_update(self.ancestors([self.agent_ids[agent_id]]))
+        self.search_rows()
+        if agent_id and not self.query.get().strip():
+            if agent_id in self.agent_ids:
+                self.select(self.agent_ids[agent_id])
+                self.graph.focus_set()
+            else:
+                self.status.set(self.tr('未找到对应的协作记录。'))
+                self.item_title.set(self.status.get())
+                self.update_count()
+                self.draw()
+            return
+        if first and self.matches:
+            self.select(self.matches[0])
+            return
+        self.selected=self.visible_parent(self.selected)
+        if old and self.selected is None:self.status.set(self.tr('所选节点已不在协作树中。'))
+        if self.selected is None or self.rows[self.selected]!=old:
+            position=self.info.index('@0,0')
+            focus=getattr(self.focus_displayof(),'step_action',None)
+            self.details()
+            if self.selected is not None and old and self.rows[self.selected]['id']==old['id']:
+                self.highlight_step(self.match_steps.get(self.selected),scroll=False)
+                self.info.yview(position)
+            if focus:
+                buttons=(*self.context_buttons,*self.version_buttons)
+                next((b for b in buttons if b.step_action==focus),self.graph).focus_set()
+        self.update_count()
+        if self.visible:self.graph.yview_moveto(self.positions.get(self.agent_ids.get(anchor),top)/len(self.visible))
+        self.draw()
 
     def ref_args(self):
         return option('--ref',self.ref) if self.ref else ()
@@ -374,45 +526,151 @@ class TimelineView:
         self.graph.focus_set()
         return 'break'
 
-    def find(self,*args):
+    def ancestors(self,indices):
+        ids=set()
+        for i in indices:
+            parent=self.rows[i]['parent']
+            while parent in self.agent_ids and parent not in ids:
+                ids.add(parent)
+                parent=self.rows[self.agent_ids[parent]]['parent']
+        return ids
+
+    def visible_parent(self,i):
+        while i is not None and i not in self.positions:i=self.agent_ids.get(self.rows[i]['parent'])
+        return i
+
+    def outline(self):
+        """Keep step and selection indices stable. Only canvas positions change when a branch folds."""
+        self.visible=[]
+        hidden=None
+        for i,row in enumerate(self.rows):
+            if hidden is not None and row['lane']>hidden:continue
+            self.visible.append(i)
+            hidden=row['lane'] if row['id'] in self.collapsed and row['id'] not in self.revealed else None
+        self.positions={i:p for p,i in enumerate(self.visible)}
+        self.max_lane=max((self.rows[i]['lane'] for i in self.visible),default=0)
+        self.matches=list(self.match_steps) if self.query.get().strip() else self.visible
+        self.resize(redraw=False)
+
+    def toggle(self,i):
+        key=self.rows[i]['id']
+        if key not in self.branches:return
+        if key in self.revealed:
+            self.status.set(self.tr('清除搜索后可收起命中路径。'))
+            return
+        self.collapsed.symmetric_difference_update([key])
+        self.outline()
+        if self.selected not in self.positions:self.select(i)
+        else:
+            self.update_count()
+            self.draw()
+
+    def tree_key(self,event):
+        if self.mode!='agents' or self.selected is None:return
+        i=self.selected
+        row=self.rows[i]
+        parent=self.agent_ids.get(row['parent'])
+        branch=row['id'] in self.branches
+        folded=row['id'] in self.collapsed and row['id'] not in self.revealed
+        if event.keysym=='space':self.toggle(i)
+        elif event.keysym=='Left':
+            if branch and not folded:self.toggle(i)
+            elif parent is not None:self.select(parent)
+        elif branch:
+            if folded:self.toggle(i)
+            else:self.select(i+1)
+        return 'break'
+
+    def move(self,delta):
+        if not self.visible:return
+        pos=self.positions.get(self.selected,0) if self.mode=='agents' else (self.selected or 0)
+        self.select(self.visible[max(0,min(pos+delta,len(self.visible)-1))])
+
+    def search_rows(self):
         query=self.query.get().strip().casefold()
+        if self.mode=='agents':
+            self.match_steps=self.agents.agent_matches(self.index,query) if query else {}
+            self.revealed=self.ancestors(self.match_steps)
+            if self.status.get()==self.tr('清除搜索后可收起命中路径。'):self.status.set(self.note)
+            self.outline()
+        elif self.mode=='archive' and query.startswith('#') and query[1:].isdecimal() and len(query)<=20:
+            number=int(query[1:])
+            self.match_steps={i:step['id'] for i,row in enumerate(self.rows) for step in row['steps'] if step['n']==number}
+            self.matches=list(self.match_steps)
+        else:
+            self.match_steps={}
+            self.matches=[i for i,text in enumerate(self.index) if query in text]
+
+    def find(self,*args):
         if len(args)==1 and self.matches:
             at=self.matches.index(self.selected) if self.selected in self.matches else -1
             self.select(self.matches[(at+args[0])%len(self.matches)])
             return 'break'
-        self.matches=[i for i,text in enumerate(self.index) if query in text]
+        self.search_rows()
         if self.matches:
-            self.select(self.matches[0])
+            keep=self.mode=='agents' and not self.query.get().strip() and self.selected is not None
+            self.select(self.visible_parent(self.selected) if keep else self.matches[0])
         else:
-            self.count.set(self.tr('没有匹配项') if query else '')
             self.selected=None
             self.details()
-            if query:self.item_title.set(self.tr('没有匹配项'))
+            self.update_count()
+            if self.query.get().strip():self.item_title.set(self.tr('没有匹配项'))
             self.draw()
 
-    def select(self,i):
+    def update_count(self):
+        result=self.tr('没有匹配项') if self.query.get().strip() else ''
+        if self.matches:
+            n=self.matches.index(self.selected)+1 if self.selected in self.matches else '–'
+            result=f'{n} / {len(self.matches)}'
+        self.count.set('  ·  '.join(filter(None,[self.stats,result])))
+
+    def highlight_step(self,step_id,scroll=True):
+        self.info.tag_remove('target','1.0','end')
+        if step_id:
+            where=self.step_positions[step_id]
+            self.info.tag_add('target',where,where+' lineend')
+            if scroll:
+                # Embedded buttons and the file list change the visible text height on a mode switch.
+                self.info.update_idletasks()
+                self.info.yview(where)
+
+    def select(self,i,step_id=None):
         if not self.rows:return
         i=max(0,min(i,len(self.rows)-1))
-        if self.selected!=i:
+        if self.mode=='agents':i=self.visible_parent(i)
+        if i is None:return
+        step_id=step_id or self.match_steps.get(i)
+        if self.selected!=i or (step_id and (self.preview or self.comparison)):
+            if self.selected is None and not self.busy:self.status.set(self.note)
             self.selected=i
             self.details()
-        if self.matches:
-            n=self.matches.index(i)+1 if i in self.matches else '–'
-            self.count.set(f'{n} / {len(self.matches)}')
+        self.highlight_step(step_id)
+        self.update_count()
         top=self.graph.canvasy(0)
-        if i*self.height<top or (i+1)*self.height>top+self.graph.winfo_height():
-            self.graph.yview_moveto(max(0,i-self.graph.winfo_height()//(2*self.height))/len(self.rows))
+        pos=self.positions[i] if self.mode=='agents' else i
+        if pos*self.height<top or (pos+1)*self.height>top+self.graph.winfo_height():
+            self.graph.yview_moveto(max(0,pos-self.graph.winfo_height()//(2*self.height))/len(self.visible))
+        if self.mode=='agents' and self.content>self.graph.winfo_width():
+            indent=self.rows[i]['lane']*self.pitch
+            x=self.graph.canvasx(0)
+            if indent<x or indent+284>x+self.graph.winfo_width():self.graph.xview_moveto(indent/self.content)
         self.draw()
 
-    def resize(self,event=None):
+    def resize(self,event=None,*,redraw=True):
         width=self.graph.winfo_width()
-        self.pitch=min(20,max(12,int((width*.32-35)/max(self.max_lane,1))))
-        self.content=max(width,260+self.pitch*self.max_lane)
+        if self.mode=='agents':
+            self.count_label.configure(wraplength=max(280,width-14))
+            self.search_hint.configure(wraplength=max(280,width-14))
+            self.pitch=min(24,max(14,int((width-284)/max(self.max_lane,1))))
+            self.content=max(width,284+self.pitch*self.max_lane)
+        else:
+            self.pitch=min(20,max(12,int((width*.32-35)/max(self.max_lane,1))))
+            self.content=max(width,260+self.pitch*self.max_lane)
         if self.content>width and not self.hbar.winfo_manager():
             self.hbar.pack(side='bottom',fill='x',before=self.graph)
         elif self.content<=width:self.hbar.pack_forget()
-        self.graph.configure(scrollregion=(0,0,self.content,len(self.rows)*self.height))
-        self.draw()
+        self.graph.configure(scrollregion=(0,0,self.content,len(self.visible)*self.height))
+        if redraw:self.draw()
 
     def wheel(self,event):
         delta=event.delta
@@ -424,9 +682,16 @@ class TimelineView:
         self.draw()
 
     def click(self,event):
-        i=int(self.graph.canvasy(event.y)//self.height)
-        if 0<=i<len(self.rows):
+        pos=int(self.graph.canvasy(event.y)//self.height)
+        if 0<=pos<len(self.visible):
+            i=self.visible[pos]
             self.graph.focus_set()
+            if self.mode=='agents':
+                row=self.rows[i]
+                x=self.graph.canvasx(event.x)-row['lane']*self.pitch
+                if row['id'] in self.branches and 4<=x<=34:
+                    self.toggle(i)
+                    return
             self.select(i)
 
     def draw(self):
@@ -439,8 +704,11 @@ class TimelineView:
             return
         h=self.height
         start=max(0,int(g.canvasy(0)//h)-1)
-        stop=min(len(self.rows),start+g.winfo_height()//h+4)
+        stop=min(len(self.visible),start+g.winfo_height()//h+4)
         subset=range(start,stop)
+        if self.mode=='agents':
+            for pos in subset:self.agent_row(pos,self.visible[pos])
+            return
         # Include incoming and outgoing edges, even if the parent node is outside the viewport.
         width=self.content
         pitch=self.pitch
@@ -468,6 +736,76 @@ class TimelineView:
             g.create_oval(cx-radius,cy-radius,cx+radius,cy+radius,outline=color,width=2,
                           fill=self.paper if row['boundary'] else color,tags='node')
             self.row_label(row,left,cy,width,color)
+
+    def agent_row(self,pos,i):
+        """An indented list of turns. The square denotes a role, never a Git or archive node."""
+        row=self.rows[i]
+        g=self.graph
+        h=self.height
+        y=(pos+.5)*h
+        dy=h*.252
+        indent=row['lane']*self.pitch
+        right=min(self.content,indent+g.winfo_width())-9
+        key=row['id']
+        role=row['state']
+        color=self.colors[{'root':0,'native':1,'call':2,'declared':2,'spawned':3}.get(role,3)]
+        selected=self.selected==i
+        border=color if selected else (self.colors[3] if i in self.match_steps else self.line)
+        rounded(g,indent+7,pos*h+4,right,(pos+1)*h-4,9,fill=self.active if selected else self.paper,
+                outline=border,width=2 if selected or i in self.match_steps else 1,tags='agent')
+        if key in self.branches:
+            x=indent+21
+            folded=key in self.collapsed and key not in self.revealed
+            points=(x-3,y-5,x+3,y,x-3,y+5) if folded else (x-5,y-3,x,y+3,x+5,y-3)
+            g.create_line(*points,width=2,fill=self.quiet,capstyle='round',joinstyle='round',tags='disclosure')
+        # Keep the role marker legible on systems without symbol fonts.
+        tile=indent+33
+        size=max(41,self.small.measure(row['label'])+12)
+        cx=tile+size/2
+        rounded(g,tile,y-dy-5,tile+size,y+dy+5,7,fill=color,outline='',tags='identity')
+        ink=self.paper
+        if role in ('root','native'):
+            for x in ((cx-4.5,cx+4.5) if role=='native' else (cx,)):
+                g.create_oval(x-3.5,y-17,x+3.5,y-10,fill=ink,outline='')
+                g.create_arc(x-7,y-8,x+7,y+4,start=0,extent=180,fill=ink,outline='')
+        elif role in ('call','declared','spawned'):
+            g.create_line(cx-8,y-17,cx-8,y-9,cx+9,y-9,width=2,arrow='last',fill=ink)
+        else:g.create_text(cx,y-10,text='?',font=self.bold,fill=ink)
+        g.create_text(cx,y+11,text=row['label'],font=self.small,fill=ink)
+        left=tile+size+10
+        right-=11
+        def label(x,cy,text,face,fg,limit,tag):
+            text=fit(face,text,limit)
+            if text:g.create_text(x,cy,text=text,font=face,fill=fg,anchor='w',tags=tag)
+        status=row['status']
+        tone,body={'recent':(self.ok,self.tint[0]),'dispatched':(self.colors[3],self.pending)}.get(status,(self.quiet,self.sheet))
+        badge=row['status_text']
+        sw=self.small.measure(badge)+16
+        sh=self.small.metrics('linespace')/2+2
+        rounded(g,right-sw,y-dy-sh,right,y-dy+sh,sh,fill=body,outline='',tags='activity')
+        g.create_text(right-sw/2,y-dy,text=badge,font=self.small,fill=tone,tags='activity-label')
+        label(left,y-dy,row['title'],self.bold,self.ink,right-sw-left-7,'agent-title')
+        role_text='  ·  '.join(filter(None,[row['role_text'],row['group']]))
+        stamp=row['time'][-5:]
+        when=right-self.small.measure(stamp)
+        if when-left>self.small.measure(role_text)+8:
+            g.create_text(right,y,text=stamp,font=self.small,fill=self.quiet,anchor='e')
+        label(left,y,role_text,self.small,color,right-left,'role')
+        summary=row['summary']
+        spans=row['intervals']
+        if spans and summary.startswith('#'):summary=summary.partition(' · ')[2]
+        for a,b in spans[:3]:
+            value=f'#{a}' if a==b else f'#{a}–{b}'
+            width=self.small.measure(value)+11
+            if left+width>right-10:
+                summary='…'
+                break
+            rounded(g,left,y+dy-sh+1,left+width,y+dy+sh-1,4,fill=self.sheet,outline='')
+            g.create_text(left+width/2,y+dy,text=value,font=self.small,fill=self.ink,tags='interval')
+            left+=width+5
+        if len(spans)>3 and summary!='…':summary='…  '+summary
+        result={'ok':self.ok,'bad':self.bad,'warn':self.colors[3]}.get(row.get('check_tone'),self.quiet)
+        label(left,y+dy,summary,self.small,result,right-left,'agent-summary')
 
     def row_label(self,row,left,y,width,color):
         def write(x,offset,text,face,ink,limit):
@@ -517,14 +855,23 @@ class TimelineView:
         self.preview=None
         self.back.pack_forget()
         self.info.master.tkraise()
-        if text is self.context:self.changes.pack(fill='x')
+        if text is self.context and self.mode!='agents':self.changes.pack(fill='x')
         text.configure(state='normal')
         text.delete('1.0','end')
         text.configure(state='disabled')
         if self.selected is not None:self.item_title.set(self.rows[self.selected]['title'])
+        self.watch()
+
+    def open_version(self,event=None,*,step_id=None):
+        if self.busy or self.mode!='agents' or self.selected is None:return
+        if not step_id and self.query.get().strip() and self.selected not in self.match_steps:return
+        steps=self.rows[self.selected]['steps']
+        if not steps:return
+        target=step_id or self.match_steps.get(self.selected) or steps[0]['id']
+        self.fetch('archive',step_id=target)
 
     def show_context(self,step):
-        if self.busy or self.mode!='archive':return
+        if self.busy or self.mode=='git':return
         text=self.context
         self.open_preview(text,f"#{step['n']}   ·   {step['context']}")
         text.focus_set()
@@ -541,15 +888,30 @@ class TimelineView:
             text.yview_moveto(0)
         self.request(('context','--id',step['id']),show)
 
+    def detail_buttons(self):
+        return (*self.context_buttons,*self.version_buttons,*self.participant_buttons)
+
     def reset_info(self):
-        for button in self.context_buttons:button.destroy()
+        for button in self.detail_buttons():button.destroy()
         self.context_buttons.clear()
+        self.version_buttons.clear()
+        self.participant_buttons.clear()
+        self.step_positions={}
         self.info.configure(state='normal')
         self.info.delete('1.0','end')
 
     def details(self):
         from tkinter import ttk
+        def action(entry,buttons,label,command):
+            button=ttk.Button(self.info,text=label+'  ›',width=0,padding=(7,3),
+                              state='disabled' if self.busy else 'normal',command=command)
+            button.step_action=(entry['id'],buttons is self.context_buttons)
+            self.info.window_create('end',window=button,pady=3)
+            buttons.append(button)
         self.close_preview()
+        tree=self.mode=='agents'
+        if tree:self.changes.pack_forget()
+        elif not self.changes.winfo_manager():self.changes.pack(fill='x')
         self.comparison=None
         self.file_rows=[]
         self.reset_info()
@@ -562,27 +924,45 @@ class TimelineView:
             self.heading.set(row['label']+'   ·   '+row['state_text'])
             self.item_title.set(row['title'])
             add=lambda text,tag='':self.info.insert('end',text+'\n',tag)
-            add(row['short']+'   ·   '+row['time'],'quiet')
+            add('   ·   '.join(filter(None,[row['short'],row['time']])),'quiet')
+            if tree and row['summary']:add(row['summary'],'quiet')
             if row['refs']:add('   /   '.join(row['refs']),'ok')
-            if row['detail']:add(row['detail'])
+            detail=row['detail']
+            if not tree and row.get('participants'):
+                if row.get('rollup'):add(row['rollup'],'quiet')
+                add(self.tr('参与者与分工'),'strong')
+                for person in row['participants']:
+                    if person['id']:
+                        role=' · '.join(filter(None,[person.get('label'),person['role_text']]))
+                        action(person,self.participant_buttons,role,
+                               lambda key=person['id']:self.fetch('agents',agent_id=key))
+                        add('  '+person['title'],'participant')
+                    else:add(person['role_text']+'  ·  '+person['title'],'participant')
+                    add('  ·  '.join(filter(None,[person['work'],person['evidence']])),'quiet')
+            if detail:add(detail)
             if row['parents']:
                 label=self.tr('父提交' if self.mode=='git' else '上个版本')
                 add(label+'  '+'  '.join(s[:9] for s in row['parents']),'quiet')
             if row['steps']:add(self.tr('步骤与验证'),'strong')
+            elif tree:add(self.tr('暂无关联步骤。'),'quiet')
             for step in row['steps']:
-                add(f"#{step['n']}   {step['source']}  ·  {step['action']}",'strong')
-                if self.mode=='archive' and (step.get('context') or '').strip():
-                    button=ttk.Button(self.info,text=step['context']+'  ›',width=0,padding=(7,3),
-                                      state='disabled' if self.busy else 'normal',
-                                      command=lambda s=step:self.show_context(s))
-                    self.info.window_create('end',window=button,pady=3)
-                    self.context_buttons.append(button)
-                    add('')
+                self.step_positions[step['id']]=self.info.index('end-1c')
+                stamp='    '+step['time'][-5:] if tree and step.get('time') else ''
+                add(f"#{step['n']}   {step['source']}  ·  {step['action']}"+stamp,'strong')
+                context=self.mode!='git' and (step.get('context') or '').strip()
+                if tree:
+                    state=' · '+step['version_text'] if step.get('version_text') else ''
+                    action(step,self.version_buttons,self.tr('查看版本')+' '+step['version']+state,
+                           lambda sha=step['id']:self.open_version(step_id=sha))
+                if context:
+                    if tree:self.info.insert('end','  ',())
+                    action(step,self.context_buttons,context,lambda s=step:self.show_context(s))
+                if context or tree:add('')
                 if step['info']:add(step['info'],'quiet')
                 if step['result']:add(step['result'],step['tone'])
             if row.get('hints'):
                 for path,hint in row['hints'].items():add(path+'  ·  '+hint,'warn')
-            self.populate(row)
+            if not tree:self.populate(row)
         self.info.configure(state='disabled')
         self.info.yview_moveto(0)
         self.enable_patch()
@@ -600,12 +980,14 @@ class TimelineView:
         if self.file_rows:self.files.selection_set(0)
 
     def toggle_base(self):
+        if self.mode=='agents' or self.selected is None or self.busy:return
         if self.base is not None:self.base=None
         else:self.base=self.rows[self.selected]
         self.details()
         self.draw()
 
     def compare(self):
+        if self.mode=='agents' or self.selected is None or not self.base or self.busy:return
         if self.comparison:
             self.details()
             return
@@ -627,7 +1009,7 @@ class TimelineView:
         self.request(('compare','--source',self.mode,'--id',row['id'],'--base',base['id'])+self.ref_args(),show)
 
     def enable_patch(self):
-        ready=not self.busy and self.selected is not None
+        ready=self.mode!='agents' and not self.busy and self.selected is not None
         self.pin.configure(text=self.tr('清除基准' if self.base else '设为基准'),state='normal' if ready else 'disabled')
         text=self.tr('回到单步') if self.comparison else self.tr('比较')+('  '+self.base['label'] if self.base else '')
         self.compare_button.configure(text=text,state='normal' if ready and self.base else 'disabled')
@@ -638,7 +1020,7 @@ class TimelineView:
         self.close_preview()
 
     def patch(self,event=None):
-        if self.busy or self.selected is None or not self.files.curselection():return
+        if self.mode=='agents' or self.busy or self.selected is None or not self.files.curselection():return
         row=self.rows[self.selected]
         index=self.files.curselection()[0]
         path=self.file_rows[index].partition('\t')[2]

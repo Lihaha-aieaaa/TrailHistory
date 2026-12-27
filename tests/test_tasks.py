@@ -124,3 +124,41 @@ class ProjectTasks(unittest.TestCase):
         self.assertFalse(any(b'outside_task' in p.read_bytes() for p in out.iterdir()))
         last=r.read(out/'timeline.json')['steps'][-1]
         self.assertEqual(last.get('patch_omitted'),'interleaved_file')
+
+        health=r.read(out/'quality.json')['tasks'][0]
+        self.assertIn('patch_omitted',health['evidence']['gaps'])
+        self.assertIn('已省略共享文件补丁',(out/'index.html').read_text())
+
+    def test_task_exports_are_diagnosed_before_writing(self):
+        for n,group in enumerate(('other','chosen','other','chosen','chosen'),1):
+            turn=str(n)*10
+            (r.HOME/'links').mkdir(exist_ok=True)
+            r.write(r.HOME/'links'/(turn+'.json'),dict(round=turn,group=group,trace=turn))
+            self.c.f.write_text(str(n))
+            r.snapshot('codex',turn,'edit')
+        before=r.head()
+        with patch.object(r,'inventory',side_effect=AssertionError),patch.object(report,'diff',side_effect=AssertionError),\
+             patch.object(r,'scan',side_effect=AssertionError),patch.object(r,'git',wraps=r.git) as git:
+            stream=io.StringIO()
+            with contextlib.redirect_stdout(stream):
+                r.command(['report','--task','label-chosen','--preview'])
+            preview=json.loads(stream.getvalue())
+            self.assertEqual(git.call_count,1)
+            self.assertFalse((r.HOME/'reports').exists())
+            self.assertEqual(preview['steps'],[2,4,5])
+            self.assertEqual(preview['hidden'],[3])
+            self.assertEqual(preview['omitted'],[4,5])
+            self.assertFalse(preview['standalone_possible'])
+            self.assertNotIn('maker.gd',str(preview))
+            self.assertNotIn('other',str(preview))
+            self.assertNotIn('3333333333',str(preview))
+            with self.assertRaisesRegex(ValueError,'contiguous'):
+                report.build(r,None,r.HOME/'reports',task_id='label-chosen',standalone=True)
+        self.assertEqual(before,r.head())
+        self.assertFalse((r.HOME/'reports').exists())
+        out=report.build(r,None,r.HOME/'reports',task_id='label-chosen')
+        info=r.read(out/'timeline.json')
+        self.assertEqual(info['first_archive_step'],2)
+        self.assertEqual(len(info['steps']),4)
+        self.assertEqual([i for i,e in enumerate(info['steps'],2) if e.get('patch_omitted')],[4,5])
+        self.assertIn('留档步骤 #2',(out/'index.html').read_text())

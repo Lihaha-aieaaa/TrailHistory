@@ -6,16 +6,20 @@ private struct HistoryData: Decodable {
     let refs: [String]
     let current: String
     let available, truncated: Bool
+    let expires: Double?
 }
-private struct HistoryStep: Decodable {
+struct HistoryStep: Decodable {
     let n: Int
     let id, source, action, info, result, tone: String
-    let context: String?
+    let context, tags, version, version_text, time: String?
     var contextTitle:String { context?.trimmingCharacters(in:.whitespacesAndNewlines) ?? "" }
 }
-private struct HistoryNode: Decodable {
+struct HistoryNode: Decodable {
     let id, short, label, group, title, summary, state, state_text, time, detail: String
     let refs, parents, files: [String]
+    let status, tags, role_text, status_text, rollup, check_tone: String?
+    let intervals: [[Int]]?
+    let participants: [Participant]?
     let steps: [HistoryStep]
     let hints: [String:String]
     let lane: Int
@@ -24,9 +28,16 @@ private struct HistoryNode: Decodable {
     var searchText: String {
         let words = [id,label,group,title,summary,state_text,time,detail] + refs + files
         let events = steps.map { "#\($0.n) \($0.source) \($0.id) \($0.info) \($0.action) \($0.result)" }
-        return (words + events + Array(hints.values)).joined(separator:"\n").lowercased()
+        let people = (participants ?? []).map { [$0.label ?? "",$0.title,$0.role_text,$0.work,$0.evidence].joined(separator:" ") }
+        return (words + events + people + Array(hints.values)).joined(separator:"\n").lowercased()
     }
     var tone: NSColor {
+        switch status {
+        case "recent":return tint
+        case "dispatched":return caution
+        case "ended":return routeColor(0)
+        default:break
+        }
         switch state {
         case "current","head":return tint
         case "reverted","side":return caution
@@ -35,6 +46,58 @@ private struct HistoryNode: Decodable {
         }
     }
 }
+// A match must be wholly explained by the node plus ONE step. In particular,
+// the gap between #21 and #26 in a parent is not part of that parent's work.
+private struct AgentQuery {
+    var words=[String]()
+    var ranges=[(Int,Int)]()
+    var times=[(Int,Int)]()
+    init(_ text:String) {
+        for word in text.lowercased().split(whereSeparator:{$0.isWhitespace}).map(String.init) {
+            let bounds=word.replacingOccurrences(of:"–",with:"-").components(separatedBy:"-")
+            if (1...2).contains(bounds.count),word.hasPrefix("#"),
+               let lo=Self.number(String(bounds[0].dropFirst())),
+               let hi=bounds.count==1 ? lo : Self.number(String(bounds[1].dropFirst(bounds[1].hasPrefix("#") ? 1:0))) {
+                ranges.append((lo,hi))
+            } else if bounds.count==2,let lo=Self.minute(bounds[0]),let hi=Self.minute(bounds[1]) {
+                times.append((lo,hi))
+            } else { words.append(word) }
+        }
+    }
+    static func number(_ s:String)->Int? {
+        guard s.count<=19,s.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return Int(s)
+    }
+    static func minute(_ s:String)->Int? {
+        let fields=s.components(separatedBy:":")
+        guard fields.count==2,(1...2).contains(fields[0].count),fields[1].count==2,
+              let h=number(fields[0]),let m=number(fields[1]),h<24,m<60 else { return nil }
+        return h*60+m
+    }
+    func within(_ stamp:String) -> Bool {
+        if times.isEmpty { return true }
+        guard let minute=Self.minute(String(stamp.suffix(5))) else { return false }
+        return times.allSatisfy { lo,hi in lo<=hi ? lo<=minute && minute<=hi : lo<=minute || minute<=hi }
+    }
+    func match(_ row:HistoryNode)->String? {
+        let fields=[row.label,row.short,row.title,row.group,row.state_text,row.tags ?? ""]
+        let node=fields.joined(separator:"\n").lowercased()
+        for key in words where ["同模型","不同模型","跨模型","same-model","cross-model"].contains(key) {
+            if !node.split(whereSeparator:{$0.isWhitespace}).contains(Substring(key)) { return nil }
+        }
+        let needed=words.filter{ !node.contains($0) }
+        if ranges.isEmpty && times.isEmpty && needed.isEmpty { return "" }
+        if row.steps.isEmpty && ranges.isEmpty && within(row.time) && needed.allSatisfy({row.time.contains($0)}) { return "" }
+        for step in row.steps where ranges.allSatisfy({ $0.0<=step.n && step.n<=$0.1 }) {
+            guard within(step.time ?? "") else { continue }
+            let fields=[step.version ?? "",step.action,step.tags ?? "",step.time ?? ""]
+            let detail=fields.joined(separator:"\n").lowercased()
+            if needed.allSatisfy({detail.contains($0)}) { return step.id }
+        }
+        return nil
+    }
+}
+
 private struct HistoryDiff: Decodable {
     let text, notice: String
     let truncated: Bool
@@ -53,16 +116,19 @@ private func adaptive(_ light: Int, _ dark: Int) -> NSColor {
 }
 private let routes = [adaptive(0x325DB7,0x87B2FF),adaptive(0x07806D,0x67D3BC),
                       adaptive(0x7E51B0,0xC3A4FA),adaptive(0xAA5C0A,0xF1B770),adaptive(0xB04763,0xFD91AB)]
-private let paper = adaptive(0xFFFFFF,0x1D2431)
-private let subtle = adaptive(0xF6F8FC,0x181F2B)
-private let divider = adaptive(0xE3E8F1,0x333C4C)
-private let focus = adaptive(0xEAF1FF,0x223956)
-private func routeColor(_ lane:Int) -> NSColor { routes[lane % routes.count] }
+let paper = adaptive(0xFFFFFF,0x1D2431)
+let subtle = adaptive(0xF6F8FC,0x181F2B)
+let divider = adaptive(0xE3E8F1,0x333C4C)
+let focus = adaptive(0xEAF1FF,0x223956)
+func routeColor(_ lane:Int) -> NSColor { routes[lane % routes.count] }
 
 // Draw only visible rows. Search can jump without discarding intermediate edges.
 private final class RouteList: NSView {
-    let height:CGFloat = 74
+    var height:CGFloat { agents ? 86 : 74 }
+    let outline=AgentOutline()
+    var toggle:((Int,Bool?)->Void)?
     var nodes = [HistoryNode]()
+    var agents = false
     var widest = 0
     var selected: Int? { didSet { needsDisplay = true } }
     var marked: String? { didSet { needsDisplay = true } }
@@ -79,8 +145,13 @@ private final class RouteList: NSView {
     }
     override func mouseDown(with event:NSEvent) {
         window?.makeFirstResponder(self)
-        let index = Int(floor(convert(event.locationInWindow,from:nil).y/height))
+        let point=convert(event.locationInWindow,from:nil)
+        let index = Int(floor(point.y/height))
         guard nodes.indices.contains(index) else { return }
+        if agents,outline.branch(nodes[index].id),point.x<=outline.inset(nodes[index],bounds.width)+27 {
+            if event.clickCount==1 { toggle?(index,nil) }
+            return
+        }
         choose?(index)
         if event.clickCount==2 { activate?() }
     }
@@ -88,6 +159,10 @@ private final class RouteList: NSView {
         guard !nodes.isEmpty else { return }
         var i = selected ?? 0
         switch event.keyCode {
+        case 123,124:
+            guard agents else { super.keyDown(with:event);return }
+            toggle?(i,event.keyCode==123)
+            return
         case 125:i+=1
         case 126:i-=1
         case 115:i=0
@@ -123,7 +198,11 @@ private final class RouteList: NSView {
         let end = min(nodes.count,Int(rect.maxY/height)+2)
         guard start<end else { return }
         let width = bounds.width
-        let pitch = min(19,max(2,(width*0.33-36)/CGFloat(max(1,widest))))
+        if agents {
+            outline.draw(nodes,start..<end,width,height,selected,matches)
+            return
+        }
+        let pitch = min(19,max(1,(width*0.36-36)/CGFloat(max(1,widest))))
         func x(_ lane:Int)->CGFloat { 23+CGFloat(lane)*pitch }
         let left = min(x(widest)+22,width*0.40)
         let right = width-20
@@ -163,7 +242,9 @@ private final class RouteList: NSView {
             color.setStroke()
             let outer=dot(radius)
             outer.lineWidth=2
-            if !node.boundary { color.setFill();outer.fill() }
+            if !node.boundary {
+                color.setFill();outer.fill()
+            }
             outer.stroke()
             if i==selected || marked==node.id {
                 let ring=dot(radius+4)
@@ -267,7 +348,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private let request:Request
     private let closed:()->Void
     private let project:Project
-    private let report:()->Void
+    private let report,protect:()->Void
     private let canvas=HistoryCanvas()
     private let graph=RouteList(frame:.zero)
     private let list=NSScrollView()
@@ -289,6 +370,17 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private var refreshing=false
     private var ref=""
     private var mode="archive"
+    private let historyFolder:URL?
+    private var agentTimer:Timer?
+    private var lastMarker=""
+    private var expiry:TimeInterval=0
+    private var agentRequest=false
+    private var stepHits=[Int:String]()
+    private var versionTarget:String?
+    private var agentTarget:String?
+    private var expectedAgent:String?
+    private var targetY:CGFloat?
+    private var tree:Bool { mode=="agents" }
     private var matching=[Int]()
     private var lookups=[String]()
     private var selection:Int?
@@ -316,12 +408,14 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private func t(_ zh:String,_ en:String,_ traditional:String)->String {
         language=="en" ? en : language=="zh-Hant" ? traditional : zh
     }
-    init(project:Project,language:String,request:@escaping Request,report:@escaping ()->Void,closed:@escaping ()->Void) {
+    init(project:Project,language:String,historyFolder:URL?=nil,request:@escaping Request,report:@escaping ()->Void,protect:@escaping ()->Void,closed:@escaping ()->Void) {
         self.project=project
+        self.historyFolder=historyFolder
         self.projectRoot=project.root
         self.language=language
         self.request=request
         self.report=report
+        self.protect=protect
         self.closed=closed
         let frame=NSScreen.main?.visibleFrame ?? NSRect(x:0,y:0,width:1300,height:860)
         let compact=checking && CommandLine.arguments.contains("--compact")
@@ -343,11 +437,13 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         projectLabel.toolTip=project.title
         projectLabel.lineBreakMode = .byTruncatingMiddle
         projectLabel.setAccessibilityLabel(project.title)
-        modes.segmentCount=2
+        modes.segmentCount=3
         modes.segmentStyle = .rounded
         modes.controlSize = .large
         modes.setLabel(t("留档版本","Versions","留檔版本"),forSegment:0)
         modes.setLabel(t("Git 分支","Git branches","Git 分支"),forSegment:1)
+        modes.setLabel(t("协作树","Agents","協作樹"),forSegment:2)
+        modes.setImage(NSImage(systemSymbolName:"person.3",accessibilityDescription:nil),forSegment:2)
         modes.setImage(NSImage(systemSymbolName:"clock.arrow.circlepath",accessibilityDescription:nil),forSegment:0)
         modes.setImage(NSImage(systemSymbolName:"point.3.connected.trianglepath.dotted",accessibilityDescription:nil),forSegment:1)
         modes.selectedSegment=0
@@ -381,6 +477,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         graph.autoresizingMask=[.width]
         graph.setAccessibilityRole(.list)
         graph.choose={ [weak self] i in self?.select(i) }
+        graph.toggle={ [weak self] i,collapse in self?.toggleAgent(i,collapse) }
         graph.activate={ [weak self] in self?.openFirst() }
         right.documentView=details
         right.drawsBackground=false
@@ -430,10 +527,12 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         canvas.layoutSubtreeIfNeeded()
         if checking && CommandLine.arguments.contains("--collaboration") { checkCollaboration();return }
         if checking && CommandLine.arguments.contains("--git") { mode="git";modes.selectedSegment=1 }
+        if checking && CommandLine.arguments.contains("--agents") { mode="agents";modes.selectedSegment=2 }
         reload()
     }
     func windowWillClose(_ notification:Notification) {
         isClosing=true
+        agentTimer?.invalidate();agentTimer=nil
         revision+=1
         clearContext()
         closed()
@@ -454,15 +553,18 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             let width = (button.title as NSString).size(withAttributes:[.font:button.font!]).width
             return ceil(max(width+62,button.intrinsicContentSize.width+18))
         }
-        let compact=w<1040
+        let compact=w<(language=="en" ? 1180:1060)
         for button in [refresh,openReport] {
             let position:NSControl.ImagePosition=compact ? .imageOnly:.imageLeading
             if button.imagePosition != position { button.imagePosition=position }
         }
         let rw:CGFloat=compact ? 46:buttonWidth(refresh)
         let ow:CGFloat=compact ? 46:buttonWidth(openReport)
-        let gw=ceil((guideTitle as NSString).size(withAttributes:[.font:guide.font!]).width)+66
-        let mw:CGFloat=language=="en" ? 255:222
+        let small=w<955
+        let icon:NSControl.ImagePosition=small ? .imageOnly:.imageLeading
+        if guide.imagePosition != icon { guide.imagePosition=icon }
+        let gw:CGFloat=small ? 46 : ceil((guideTitle as NSString).size(withAttributes:[.font:guide.font!]).width)+66
+        let mw:CGFloat=language=="en" ? 336:320
         let toolbar=w-ow-rw-gw-38
         let modeX=min(x-15,toolbar-mw-12)
         place(projectLabel,20,12,modeX-32,25)
@@ -471,7 +573,9 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         place(refresh,toolbar,18,rw,36)
         place(openReport,toolbar+rw+6,18,ow,36)
         place(guide,w-gw-26,18,gw,36)
-        search.placeholderString=(x<515 && mode=="git") ? t("查找","Find","尋找") : t("查版本、文件、任务或客户端","Find a version, file, task or client","尋找版本、檔案、任務或用戶端")
+        search.placeholderString=tree ? t("#20–26 子代理 验证失败","Try #20–26 subagent failed","#20–26 子代理 驗證失敗") : (x<515 && mode=="git") ? t("查找","Find","尋找") : (mode=="archive"
+            ? t("查版本、#步骤、有提示词或有说明","Find a version, #step, Prompt or Note","尋找版本、#步驟、有提示詞或有說明")
+            : t("查版本、文件、任务或客户端","Find a version, file, task or client","尋找版本、檔案、任務或用戶端"))
         let bw:CGFloat = mode=="git" ? min(180,x*0.32) : 0
         place(branch,14,86,bw,32)
         let sx:CGFloat=mode=="git" ? bw+22 : 16
@@ -483,7 +587,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         place(help,18,h-29,x-36,20)
         let pw=buttonWidth(pin)
         let cw=buttonWidth(compare)
-        place(chip,left,91,side-(back.isHidden ? pw+cw : buttonWidth(back))-12,22)
+        place(chip,left,91,side-(back.isHidden ? (tree ? 0 : pw+cw) : buttonWidth(back))-12,22)
         place(pin,w-gap-pw-cw-6,84,pw,34)
         place(compare,w-gap-cw,84,cw,34)
         place(back,w-gap-buttonWidth(back),84,buttonWidth(back),34)
@@ -539,7 +643,9 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     }
     func reload() {
         guard !refreshing && !isClosing else { return }
-        let preserve = selection==0 ? nil : selectionNode?.id
+        let preserve = selection==0 && !tree ? nil : selectionNode?.id
+        agentTimer?.invalidate();agentTimer=nil
+        if tree { lastMarker=marker() }
         refreshing=true
         reference=nil
         graph.marked=nil
@@ -566,9 +672,53 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             self.present(data,preserve)
         }
     }
-    private func present(_ data:HistoryData,_ preserve:String?) {
+    // Only a focused collaboration view stats the fixed local markers. No CLI
+    // calls on idle ticks. A change during a read is caught on the next tick.
+    private func marker()->String {
+        guard let home=historyFolder,directPath(home) else { return "" }
+        let names=["last.json","graph.json","links","candidates.json","association.json","trimmed.json","verified-results.json","milestones"]
+        var info=stat()
+        return names.map { name -> String in
+            guard lstat(home.appendingPathComponent(name).path,&info)==0 else { return "-" }
+            return "\(info.st_ino).\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
+        }.joined(separator:"/")
+    }
+    private var watching:Bool {
+        tree && !refreshing && !isClosing && diff.isHidden && guide.isEnabled &&
+            window.isVisible && !window.isMiniaturized && window.isKeyWindow && NSApp.isActive
+    }
+    private func pulse() {
+        guard watching,!agentRequest else { return }
+        let mark=marker()
+        guard !mark.isEmpty, mark != lastMarker || (expiry>0 && Date().timeIntervalSince1970>=expiry) else { return }
+        refreshAgents(mark)
+    }
+    private func refreshAgents(_ mark:String) {
+        let generation=revision
+        agentRequest=true
+        request(["agents"]) { [weak self] bytes in
+            guard let self else { return }
+            self.agentRequest=false
+            guard generation==self.revision,self.tree,!self.isClosing,self.diff.isHidden,
+                  self.watching || (checking && self.checkCopy != nil),
+                  let bytes,let data=try? JSONDecoder().decode(HistoryData.self,from:bytes) else { return }
+            self.lastMarker=mark
+            self.present(data,self.selectionNode?.id,silent:true)
+        }
+    }
+    private func present(_ data:HistoryData,_ preserve:String?,silent:Bool=false) {
         let git=mode=="git"
         let rows=data.rows
+        let top=list.contentView.bounds.minY
+        let index=Int(top/graph.height)
+        let anchor=graph.nodes.indices.contains(index) ? graph.nodes[index].id:nil
+        let offset=right.contentView.bounds.origin
+        expiry=data.expires ?? 0
+        if tree && !checking && agentTimer==nil {
+            let timer=Timer.scheduledTimer(withTimeInterval:4,repeats:true) { [weak self] _ in self?.pulse() }
+            timer.tolerance=0.5
+            agentTimer=timer
+        }
         branch.removeAllItems()
         branch.addItem(withTitle:t("全部分支","All branches","所有分支"))
         for name in data.refs {
@@ -596,18 +746,47 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         count.toolTip=count.stringValue
         help.stringValue=git ? t("本地分支  ·  未合入不代表已放弃","Local branches  ·  Unmerged does not mean abandoned","本機分支  ·  未合併不代表已放棄")
                          : t("按留档源码识别回退  ·  相同版本的步骤合并展示","Returns use exact tree matches  ·  Identical steps grouped","依留檔原始碼識別回復  ·  相同版本的步驟合併顯示")
+        if tree { help.stringValue=data.current }
         help.toolTip=help.stringValue
         ready=true
+        graph.agents=tree
+        let keep=agentTarget ?? preserve
+        if tree {
+            graph.outline.install(rows)
+            if let id=agentTarget { graph.outline.expandPath(to:id) }
+        } else { graph.outline.install([]) }
+        agentTarget=nil
         graph.populate(rows)
-        lookups=rows.map { $0.searchText }
+        lookups=tree ? [] : rows.map { $0.searchText }
         search.isEnabled = !rows.isEmpty
+        let target=versionTarget
+        versionTarget=nil
         if rows.isEmpty {
             empty()
+            if tree { help.stringValue=t("尚无协作记录。","No collaboration records yet.","尚無協作記錄。") }
             if !data.available { count.stringValue=t("没有可读取的本地 Git 仓库","No supported local Git repository","沒有可讀取的本機 Git 儲存庫") }
         } else {
-            searchChanged()
-            if let preserve, let i=rows.firstIndex(where:{ $0.id==preserve }),search.stringValue.isEmpty { select(i) }
-            if search.stringValue.isEmpty { window.makeFirstResponder(graph) }
+            let selected=keep.flatMap { id in rows.firstIndex(where:{ $0.id==id }) }
+            if let target {
+                if let i=rows.firstIndex(where:{$0.steps.contains(where:{$0.id==target})}) {
+                    stepHits=[i:target]
+                    matching=[];graph.matches=[]
+                    previous.isEnabled=false;next.isEnabled=false
+                    select(i)
+                } else {
+                    select(nil)
+                    title.stringValue=t("原步骤已不在留档中","Original step no longer retained","原步驟已不在留檔中")
+                }
+            } else {
+                selection=nil
+                searchChanged(preferred:selected,missing:tree && keep != nil && selected==nil)
+            }
+            if silent {
+                if let anchor,let i=graph.nodes.firstIndex(where:{$0.id==anchor}) {
+                    list.contentView.scroll(to:NSPoint(x:0,y:CGFloat(i)*graph.height+top.truncatingRemainder(dividingBy:graph.height)))
+                }
+                if keep != nil && selectionNode?.id==keep { right.contentView.scroll(to:offset) }
+            } else if search.stringValue.isEmpty { window.makeFirstResponder(graph) }
         }
         canvas.needsLayout=true
         if checking && checkCopy==nil { check() }
@@ -617,9 +796,10 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         help.stringValue=t("可切回留档版本查看自动记录。","Switch to Versions for recorded history.","請切回留檔版本查看自動記錄。")
     }
     @objc private func changeMode() {
-        let choice=modes.selectedSegment==1 ? "git" : "archive"
+        let choice=modes.selectedSegment==2 ? "agents" : (modes.selectedSegment==1 ? "git" : "archive")
         guard mode != choice,!refreshing else { return }
         mode=choice
+        stepHits.removeAll();matching.removeAll();graph.matches=[]
         ref=""
         selection=nil
         search.stringValue=""
@@ -642,13 +822,57 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         let index=matching.firstIndex(of:selection ?? -1) ?? (step>0 ? -1:0)
         select(matching[(index+step+matching.count)%matching.count])
     }
-    private func searchChanged() {
+    private func toggleAgent(_ i:Int,_ collapse:Bool?) {
+        guard tree,graph.nodes.indices.contains(i) else { return }
+        let id=graph.nodes[i].id
+        let closed=graph.outline.collapsed(id)
+        if graph.outline.branch(id),collapse==nil || collapse != closed {
+            if !closed { search.stringValue="" }
+            graph.outline.fold(id,!closed)
+            searchChanged(preferred:i)
+        } else if collapse==true,let parent=graph.outline.parent[id],let p=graph.nodes.firstIndex(where:{$0.id==parent}) {
+            select(p)
+        } else if collapse==false,graph.nodes.indices.contains(i+1),graph.outline.parent[graph.nodes[i+1].id]==id {
+            select(i+1)
+        }
+    }
+    private func searchChanged(preferred:Int?=nil,missing:Bool=false) {
         let term=search.stringValue.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
-        matching=term.isEmpty ? [] : lookups.indices.filter { lookups[$0].contains(term) }
+        stepHits.removeAll()
+        var preferred=preferred
+        if tree {
+            let current=preferred.map { graph.nodes[$0].id } ?? selectionNode?.id
+            var hits=[String:String]()
+            if !term.isEmpty {
+                let query=AgentQuery(term)
+                for row in graph.outline.all {
+                    if let hit=query.match(row) { hits[row.id]=hit }
+                }
+            }
+            graph.populate(graph.outline.visible(hits:Set(hits.keys)))
+            preferred=current.flatMap { id in
+                let visible=graph.outline.visibleAncestor(id)
+                return graph.nodes.firstIndex(where:{$0.id==visible})
+            }
+            selection=nil
+            matching=graph.nodes.indices.filter { i in
+                guard let hit=hits[graph.nodes[i].id] else { return false }
+                if !hit.isEmpty { stepHits[i]=hit }
+                return true
+            }
+        } else if mode=="archive", term.hasPrefix("#"), let n=Int(term.dropFirst()), n>0 {
+            matching=graph.nodes.indices.filter { graph.nodes[$0].steps.contains { $0.n==n } }
+        } else {
+            matching=term.isEmpty ? [] : lookups.indices.filter { lookups[$0].contains(term) }
+        }
         graph.matches=Set(matching)
         previous.isEnabled=matching.count>1
         next.isEnabled=previous.isEnabled
-        select(term.isEmpty ? (selection ?? 0) : matching.first)
+        if missing {
+            select(nil)
+            title.stringValue=t("所选节点已不在协作树中","Selected node no longer present","所選節點已不在協作樹中")
+        } else if let preferred,term.isEmpty || matching.contains(preferred) { select(preferred) }
+        else { select(term.isEmpty ? (selection ?? 0) : matching.first) }
     }
     private func select(_ i:Int?) {
         selection=i
@@ -667,7 +891,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         diffName=nil
         diff.isHidden=true;right.isHidden=false
         code.string=""
-        pin.isHidden=false;compare.isHidden=false;back.isHidden=true
+        pin.isHidden=tree;compare.isHidden=tree;back.isHidden=true
         let item=selectionNode
         pin.isEnabled=item != nil
         compare.isEnabled=reference != nil && item != nil && reference?.id != item?.id
@@ -694,10 +918,11 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         title.toolTip=title.stringValue
         chip.toolTip=chip.stringValue
         buildDetails()
-        right.contentView.scroll(to:origin)
+        right.contentView.scroll(to:clearComparison && targetY != nil ? NSPoint(x:0,y:max(0,targetY!-8)):origin)
         canvas.needsLayout=true
     }
     private func mark() {
+        guard !tree else { return }
         reference=reference==nil ? selectionNode:nil
         graph.marked=reference?.id
         showOverview(clearComparison:true)
@@ -719,6 +944,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         t("未能加载差异，请刷新重试。","Cannot load changes. Refresh and retry.","未能載入差異，請重新整理再試。")
     }
     private func buildDetails() {
+        targetY=nil
         details.subviews.forEach { $0.removeFromSuperview() }
         guard let node=selectionNode else { return }
         let width=max(200,detailsWidth-6)
@@ -747,11 +973,24 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             if !node.group.isEmpty { metadata.append(node.group) }
             line(metadata.joined(separator:"    ·    "),12,secondary)
             line(node.refs.joined(separator:"   /   "),13,routes[0],true)
+            if mode=="archive",let people=node.participants,!people.isEmpty {
+                line(node.rollup ?? "",12,secondary,false,12)
+                line(t("参与者与分工","Participants and work","參與者與分工"),14,ink,true,8)
+                for entry in people {
+                    let card=ParticipantCard(entry) { [weak self] id in self?.openAgent(id) }
+                    if !entry.id.isEmpty {
+                        let label=t("查看这轮协作","Show this turn","檢視這輪協作")
+                        card.toolTip=(card.toolTip ?? "")+"\n"+label+"  ·  "+entry.id
+                        card.setAccessibilityHelp(label)
+                    }
+                    add(card,card.height(at:width),6)
+                }
+                y+=4
+            } else if mode != "git" { line(node.summary,13,ink,true,8) }
             if mode=="git" && !node.parents.isEmpty {
                 line(t("父提交  ","Parents  ","父提交  ")+node.parents.map{String($0.prefix(8))}.joined(separator:"   "),12)
             }
-            if mode=="archive" { line(node.summary,13,ink,true,8) }
-            line(node.detail,13,node.tone,false,8)
+            line(node.detail,13,tree ? secondary:node.tone,false,8)
             if node.boundary { line(t("本地历史在此处不完整。","Local history is incomplete here.","本機歷史在此處不完整。"),12,caution) }
         }
         let changes=activeComparison?.files ?? node.files
@@ -766,6 +1005,13 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         if !changes.isEmpty || truncated {
             y+=12
             line(t("变更文件","Changed files","變更檔案")+"    \(changes.count)"+(truncated ? "+":""),14,ink,true,9)
+            if project.protection != nil && mode=="archive" && activeComparison==nil {
+                let button=Click(t("重点文件保护…","Protected files…","重點檔案保護…"),symbol:"shield") { [weak self] in self?.protect() }
+                button.toolTip=t("选择当前磁盘上的文件。开启保护需要本人验证。",
+                                 "Choose an on-disk file. Identity verification is required.",
+                                 "選取目前磁碟上的檔案。啟用保護需本人驗證。")
+                add(button,30,5)
+            }
             if truncated { line(t("部分文件未显示","Some files omitted","部分檔案未顯示"),12,caution) }
             for file in changes {
                 let name=String(file.dropFirst(2))
@@ -779,11 +1025,21 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             jumpToSteps?.run={ [weak self] in self?.details.scroll(NSPoint(x:0,y:start)) }
             line(stepsTitle,14,ink,true,11)
             for step in node.steps {
-                line("#\(step.n)    "+step.source+"    ·    "+step.action,13,ink,true,4)
+                let hit=selection.flatMap { stepHits[$0] }==step.id
+                if hit && (node.steps.count>3 || !changes.isEmpty) { targetY=y }
+                let stamp=tree ? "    "+String((step.time ?? "").suffix(5)):""
+                line((hit ? "●  ":"")+"#\(step.n)    "+step.source+"    ·    "+step.action+stamp,13,hit ? routes[0]:ink,true,4)
                 line(step.info,12,secondary,false,4)
                 let tone=step.tone=="ok" ? tint : (step.tone=="bad" ? routes[4] : caution)
                 line(step.result,12,tone,true,4)
-                if mode=="archive" && !step.contextTitle.isEmpty {
+                if tree,let version=step.version {
+                    let state=step.version_text.map { "  ·  "+$0 } ?? ""
+                    let label=t("查看版本 ","View version ","查看版本 ")+version+state
+                    let button=Click(label,symbol:"arrow.right.circle") { [weak self] in self?.openVersion(step) }
+                    button.setAccessibilityLabel("#\(step.n)  "+label)
+                    add(button,30,4)
+                }
+                if mode != "git" && !step.contextTitle.isEmpty {
                     let button=Click(step.contextTitle,symbol:"text.alignleft") { [weak self] in self?.openContext(step) }
                     button.toolTip=step.contextTitle
                     button.setAccessibilityLabel("#\(step.n)  "+step.contextTitle)
@@ -794,7 +1050,24 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         }
         details.setFrameSize(NSSize(width:width,height:y+10))
     }
+    private func openAgent(_ id:String) {
+        guard mode=="archive",!refreshing,!isClosing,!id.isEmpty,
+              selectionNode?.participants?.contains(where:{$0.id==id})==true else { return }
+        agentTarget=id
+        modes.selectedSegment=2
+        changeMode()
+    }
+    private func openVersion(_ step:HistoryStep) {
+        guard tree,!refreshing,!isClosing,selectionNode?.steps.contains(where:{$0.id==step.id})==true else { return }
+        versionTarget=step.id
+        modes.selectedSegment=0
+        changeMode()
+    }
     private func openFirst() {
+        if tree,let i=selection,let item=selectionNode {
+            if let step=item.steps.first(where:{$0.id==stepHits[i]}) ?? item.steps.first { openVersion(step) }
+            return
+        }
         guard let item=selectionNode,let file=(activeComparison?.files ?? item.files).first else { return }
         openFile(String(file.dropFirst(2)))
     }
@@ -808,7 +1081,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         diff.hasHorizontalScroller=true
     }
     private func openContext(_ step:HistoryStep) {
-        guard !isClosing,mode=="archive",!step.contextTitle.isEmpty,
+        guard !isClosing,mode != "git",!step.contextTitle.isEmpty,
               selectionNode?.steps.contains(where:{$0.id==step.id})==true else { return }
         readDetail(["context","--id",step.id],heading:"#\(step.n)   "+step.contextTitle,into:contextText)
     }
@@ -904,7 +1177,8 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         // Mock both I/O boundaries. Even a failed test never writes to the system pasteboard.
         let pending=PendingChecks()
         var copies=[String]()
-        let view=HistoryWindow(project:project,language:language,request:pending.send,report:{},closed:{})
+        var protectionRequests=0
+        let view=HistoryWindow(project:project,language:language,request:pending.send,report:{},protect:{ protectionRequests+=1 },closed:{})
         view.checkCopy={ copies.append($0);return true }
         view.canvas.layoutSubtreeIfNeeded()
         guard let fixture=ProcessInfo.processInfo.environment["TRAIL_UI_FIXTURE"],
@@ -915,7 +1189,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         view.select(0)
         view.canvas.layoutSubtreeIfNeeded()
         let buttons=view.details.subviews.compactMap{ $0 as? Click }
-        guard buttons.count==2,let show=buttons.last,show.title==step.contextTitle,
+        guard buttons.count==3,let show=buttons.last,show.title==step.contextTitle,
               view.projectLabel.frame.width>120,view.modes.frame.maxX<view.refresh.frame.minX,
               view.openReport.frame.maxX<view.guide.frame.minX,view.guide.frame.maxX<view.canvas.bounds.width,
               pending.args.isEmpty,copies.isEmpty else { exit(1) }
@@ -923,6 +1197,8 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             pending.finish(try? JSONSerialization.data(withJSONObject:["text":body,"notice":notice,"truncated":partial]))
         }
         let sample="  + Fixture URL https://example.invalid/\n"+String(repeating:"界面 ",count:240)+"\n"
+        buttons[1].performAction()
+        guard protectionRequests==1,pending.args.isEmpty else { exit(1) }
         buttons[0].performAction()
         guard view.right.contentView.bounds.minY>0 else { exit(1) }
         show.performAction()
@@ -981,8 +1257,54 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         }
         if flags.contains("--check-empty") { finishCheck(graph.nodes.isEmpty);return }
         guard !graph.nodes.isEmpty else { finishCheck(false);return }
+        if flags.contains("--jump-agent") {
+            if tree {
+                finishCheck(expectedAgent != nil && selectionNode?.id==expectedAgent)
+                return
+            }
+            guard let entry=selectionNode?.participants?.last(where:{!$0.id.isEmpty}),
+                  let card=details.subviews.compactMap({ $0 as? ParticipantCard }).last(where:{ $0.isEnabled }) else {
+                finishCheck(false);return
+            }
+            expectedAgent=entry.id
+            card.performClick(nil)
+            return
+        }
+        if tree,let query=ProcessInfo.processInfo.environment["TRAIL_TEST_QUERY"] {
+            if flags.contains("--exercise-agents") {
+                let count=graph.nodes.count
+                guard count>2,graph.outline.branch(graph.nodes[0].id) else { finishCheck(false);return }
+                graph.toggle?(0,nil)
+                guard graph.nodes.count<count else { finishCheck(false);return }
+                search.stringValue=query
+                searchChanged()
+                guard let hit=selectionNode,hit.lane>0 else { finishCheck(false);return }
+                search.stringValue=""
+                searchChanged()
+                guard graph.nodes.count<count,selection==0 else { finishCheck(false);return }
+                graph.toggle?(0,false)
+                graph.toggle?(0,false)
+                guard graph.nodes.count==count,selection==1 else { finishCheck(false);return }
+                graph.toggle?(1,true)
+                if selection==1 {
+                    graph.toggle?(1,true)
+                    guard selection==0 else { finishCheck(false);return }
+                    graph.toggle?(1,false)
+                }
+                guard graph.nodes.count==count else { finishCheck(false);return }
+            }
+            search.stringValue=query
+            searchChanged()
+            guard !matching.isEmpty,selectionNode != nil else { finishCheck(false);return }
+            if flags.contains("--jump-version") { openFirst();return }
+        }
         if flags.contains("--exercise") {
             guard graph.nodes.count>=2,let first=graph.nodes.first else { finishCheck(false);return }
+            if mode=="archive",let n=first.steps.first?.n, n>0 {
+                search.stringValue="#\(n)"
+                searchChanged()
+                guard matching==[0] else { finishCheck(false);return }
+            }
             search.stringValue=first.id
             searchChanged()
             guard selection==0,matching.contains(0) else { finishCheck(false);return }

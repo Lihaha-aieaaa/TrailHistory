@@ -37,17 +37,7 @@ def list_traces(r,group=None,external=False):
         print(v['n'],v['agent'],v['mode']+(' ← '+r.fingerprint(v['parent']) if v['parent'] else ''),r.fingerprint(sid),children[agent,sid],', '.join(links) or '-',sep=' | ')
 
 def tree(r,key=None):
-    rows=r.extension('report').history(r)
-    links={e['round']:e for e in rows if e.get('trace')}
-    if not links:return '暂无协作记录'
-    if not key:key=next(e['trace'] for e in reversed(rows) if e.get('trace'))
-    trace=links.get(key,{}).get('trace',key)
-    lines=[]
-    for e,edge in r.extension('report').forest(rows,trace):
-        token=e['round']
-        parent=e['parent_round']
-        lines.append('  '*e['depth']+f"{e['trigger']} · {edge} · {token}"+(' ← '+parent if parent else ''))
-    return ('协作链 '+trace+'\n'+'\n'.join(lines)) if lines else '本地近期历史中未找到协作链'
+    return r.extension('agent_tree').text(r,key)
 
 def collaboration(r,key=None):
     """Show all retained project events by default. Only filter on an explicit task."""
@@ -88,7 +78,7 @@ def collaboration(r,key=None):
             pending+=1
         link=e['link']
         mode=link.get('mode','unknown')
-        kind={'subagent':'子代理','terminal-child':'跨模型子代理','unresolved':'上游未确认','declared-child':'指定接力','side':'侧聊','rewind':'回退','unknown':'未确认'}.get(mode,'主会话')
+        kind={'subagent':'子代理','terminal-child':'跨客户端子代理','unresolved':'上游未确认','declared-child':'指定接力','side':'侧聊','rewind':'回退','unknown':'未确认'}.get(mode,'主会话')
         actor=e['agent']+' '+kind
         if included and actor not in actors:actors.append(actor)
         if link.get('session'):actor+=' '+link['session']

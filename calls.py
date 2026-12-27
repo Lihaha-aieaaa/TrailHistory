@@ -1,7 +1,7 @@
 """Project-scoped rendezvous. A shell call can complete before or after its child starts.
 Only digests, round keys and expiration times are kept. Caller holds capture.lock.
 """
-import hashlib,re,time
+import hashlib,os,re,time
 
 def identifier(agent,sid,call):
     if not agent or not isinstance(sid,str) or not re.fullmatch(r'[\w-]{1,100}',sid,re.ASCII):return ''
@@ -38,35 +38,71 @@ def connect(r,parent,child,cid):
     r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
     return True
 
-def recent(r):
+def recent(r,records=None):
     now=time.time()
-    return {k:v for k,v in r.read(r.HOME/'calls.json',{}).items()
+    if records is None:records=r.read(r.HOME/'calls.json',{})
+    return {k:v for k,v in records.items()
             if isinstance(v,dict) and type(v.get('time')) in (int,float) and 0<=now-v['time']<86400}
+
+def pending_spawn(cid,row):
+    """Shape of a dispatch awaiting its first child. Apply recent() for age."""
+    return bool(isinstance(cid,str) and cid.startswith('spawn:') and isinstance(row,dict)
+                and re.fullmatch('spawn:agent-[0-9a-f]{24}',cid)
+                and isinstance(row.get('parent'),str) and re.fullmatch('[0-9a-f]{10}',row['parent'])
+                and not (row.get('blocked') or row.get('child') or row.get('done')))
 
 def observe(r,cid,side,task,launcher=None):
     if not cid:return
     path=r.HOME/'calls.json'
-    now=time.time()
-    records=recent(r)
-    row=records.setdefault(cid,dict(time=now))
+    saved=r.read(path,{})
+    records=recent(r,saved)
+    pruned=len(records)!=len(saved)
+    previous=saved.get(cid)
+    row=records[cid]=records[cid].copy() if cid in records else dict(time=time.time())
+    _receive(r,records,cid,side,task,launcher)
+    if len(records)>1024:
+        records=dict(sorted(records.items(),key=lambda pair:pair[1]['time'])[-1024:])
+        pruned=True
+    changed=row!=previous
+    if not changed and not pruned:return
+    r.write(path,records)
+    if changed and row.get('done'):return  # connect() already notified the graph.
+    # Check unrelated rows only when a receipt expired or was evicted. An
+    # ordinary shell call must not refresh the tree or the offline HTML report.
+    if ((changed and (pending_spawn(cid,previous) or pending_spawn(cid,row))) or
+            (pruned and any(pending_spawn(k,v) for k,v in saved.items() if k not in records))):
+        links=r.HOME/'links'
+        if links.is_dir() and links.resolve()==links:os.utime(links,None)
+
+def _receive(r,records,cid,side,task,launcher):
+    row=records[cid]
     if row.get('blocked'):return
-    if row.get('done'):
-        # A second start in the same child session is not another spawn.
-        # Contradictory launch receipts invalidate the previously attached edge.
-        if cid.startswith('spawn:') and side=='parent' and task!=row['parent']:
-            item=r.relationship(row['child'])
-            if item.get('edge')=='native' and item.get('parent_round')==row['parent']:
-                item.update(edge='unresolved',confidence='unknown',parent='',parent_agent='',parent_round='',
-                            trace=row['child'],group='',depth=0)
-                r.write(r.HOME/'links'/(row['child']+'.json'),item)
-                r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
-            row.update(done=False,blocked=True)
-            r.write(path,records)
+    if row.get(side) and row[side]!=task:
+        native=cid.startswith('spawn:')
+        # A follow-up in the same session can inherit the original shell
+        # environment. It neither consumes nor contradicts the first start.
+        if side=='child' and native:return  # The key already identifies one child.
+        item=r.relationship(row.get('child',''))
+        if side=='child':
+            later=r.relationship(task)
+            if item and later and (item['agent'],item['session'])==(later['agent'],later['session']):return
+        # A conflicting parent turn or a second child session makes the
+        # receipt ambiguous even when the first pair has already joined.
+        if (row.get('done') and item.get('edge')==('native' if native else 'call')
+                and item.get('parent_round')==row['parent'] and (native or item.get('call_id')==cid[:16])):
+            item.update(edge='unresolved',confidence='unknown',parent='',parent_agent='',parent_round='',
+                        trace=row['child'],group='',depth=0)
+            if not native:
+                item.pop('call_id',None)
+                item['mode']='unresolved'
+            r.write(r.HOME/'links'/(row['child']+'.json'),item)
+            r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
+        row.update(done=False,blocked=True)
         return
+    if row.get('done'):return
     if launcher:row['launcher']=r.fingerprint(launcher)
-    if row.get(side) and row[side]!=task:row['blocked']=True
-    else:row[side]=task
-    if not row.get('blocked') and row.get('child') and row.get('parent'):
+    row[side]=task
+    if row.get('child') and row.get('parent'):
         row['done']=connect(r,row['parent'],row['child'],cid)
         if row['done']:
             # A grandchild's event and its spawn may both precede the
@@ -81,9 +117,6 @@ def observe(r,cid,side,task,launcher=None):
                 for key,value in waiting.pop(owner,()):
                     value['done']=connect(r,owner,value['child'],key)
                     if value['done']:queue.append(value['child'])
-    if len(records)>1024:
-        records=dict(sorted(records.items(),key=lambda pair:pair[1]['time'])[-1024:])
-    r.write(path,records)
 
 def complete(r,link,data):
     """Resolve late Codex completions even if the hook has a different envelope ID.

@@ -42,7 +42,9 @@ class Share(unittest.TestCase):
         for d in (r.ROOT,r.HOME,r.SESSIONS):d.mkdir()
         self.source=r.SESSIONS/'rollout-abc.jsonl'
         self.source.write_text('sample')
-        self.link=dict(agent='codex',session='abc',round='1234567890')
+        self.link=dict(agent='codex',session='abc',round='1234567890',time=12345,closed=True)
+        (r.HOME/'links').mkdir()
+        r.write(r.HOME/'links'/(self.link['round']+'.json'),self.link)
         self.meta=dict(title='test',notes='sample only',outcome='unsure')
         self.allowed=True
         self.sent=[]
@@ -51,6 +53,9 @@ class Share(unittest.TestCase):
         self.folder=share.prepare(r,r.HOME/'share',self.source,self.link['round'])
 
     def fake(self,cmd,*args):
+        if cmd=='whoami':
+            name=getattr(self,'account','fixture-user')
+            return dict(logged_in=bool(name),name=name,site=share.SITE)
         if cmd=='folders':return dict(include=[str(r.ROOT)],exclude=[] if self.allowed else [str(r.ROOT)])
         if cmd=='list':return [dict(harness='codex',folder=str(r.ROOT),path=str(self.source))]
         if cmd=='check':return dict(allowed=True,path=str(self.source),folder=str(r.ROOT))
@@ -70,8 +75,28 @@ class Share(unittest.TestCase):
     def attempt(self,confirm):
         with patch.object(sys.stdin,'isatty',return_value=True),patch('builtins.input',side_effect=confirm):
             share.draft(r,self.link,self.folder,self.meta)
+    def test_query_failure_is_not_an_upload_warning(self):
+        command=self.adapter.temp_original
+        with patch.object(share,'executable',return_value=['local']),patch.object(share.subprocess,'run') as run:
+            run.return_value.returncode=2
+            for op in ('list','folders','check','prep','whoami'):
+                with self.assertRaises(ValueError) as ex:command(op)
+                self.assertIn('未发送',str(ex.exception))
+                self.assertNotIn('上传结果不明',str(ex.exception))
+            with self.assertRaisesRegex(ValueError,'上传结果不明'):command('upload')
+    def test_demo_cannot_prepare_or_send_a_draft_even_with_review_files(self):
+        with patch.dict(r.CFG,demo=True),patch.object(share,'cli',side_effect=AssertionError):
+            self.assertEqual(share.closed_sessions(r),[])
+            with self.assertRaisesRegex(ValueError,'演示'):
+                share.prepare(r,r.HOME/'share',self.source,self.link['round'])
+            with self.assertRaisesRegex(ValueError,'演示'):self.attempt(lambda prompt:self.fail())
+        self.assertFalse(self.sent)
     def test_confirmation(self):
-        with self.assertRaises(ValueError):self.attempt(lambda prompt:'yes')
+        def decline(prompt):
+            for word in ('真实会话','CC0','第三方','草稿会离开本机'):
+                self.assertIn(word,prompt)
+            return 'yes'
+        with self.assertRaises(ValueError):self.attempt(decline)
         self.assertFalse(self.sent)
         self.attempt(lambda prompt:'DRAFT '+prompt.split()[-2])
         args,=self.sent
@@ -85,8 +110,6 @@ class Share(unittest.TestCase):
         with self.assertRaises(ValueError):self.attempt(lambda prompt:self.fail('outdated review'))
         self.assertTrue((self.folder/'trace.cleaned.jsonl').is_file())
         key=self.link['round']
-        (r.HOME/'links').mkdir()
-        r.write(r.HOME/'links'/(key+'.json'),self.link)
         self.folder=share.prepare(r,r.HOME/'share',self.source,key)
         def change(prompt):
             self.assertIn('已清理',prompt)
@@ -113,7 +136,7 @@ class Share(unittest.TestCase):
         with self.assertRaises(ValueError):self.attempt(lambda _:self.fail())
         self.source.write_text('sample')
         with (self.folder/'trace.cleaned.jsonl').open('a') as f:f.write('{"image_url":"ignored"}\n')
-        with self.assertRaises(ValueError):share.validate(self.folder,self.source)
+        with self.assertRaises(ValueError):share.validate(r,self.folder,self.source)
         self.assertFalse(self.sent)
     def test_unsupported(self):
         for agent in ['kimi','deepseek','zcode']:
@@ -129,3 +152,25 @@ class Share(unittest.TestCase):
         with patch.object(share,'cli',redirect):
             with self.assertRaises(ValueError):self.attempt(lambda prompt:'DRAFT '+prompt.split()[-2])
         self.assertFalse(self.sent)
+
+    def test_reopened_session_or_wrong_source_cannot_be_shared(self):
+        source=self.source.with_name('rollout-other.jsonl')
+        source.write_text('wrong')
+        with patch.object(share,'cli',side_effect=AssertionError):
+            with self.assertRaises(ValueError):share.prepare(r,r.HOME/'share',source,self.link['round'])
+        def reopen(prompt):
+            later=dict(self.link,closed=False,round='b'*10)
+            r.write(r.HOME/'links'/(later['round']+'.json'),later)
+            (r.HOME/'current').mkdir()
+            r.write(r.HOME/'current'/r.fingerprint('codex|abc'),dict(round=later['round']))
+            return 'DRAFT '+prompt.split()[-2]
+        with self.assertRaises(ValueError):self.attempt(reopen)
+        self.assertEqual(share.closed_sessions(r),[])
+        with patch.object(share,'cli',side_effect=AssertionError):
+            with self.assertRaises(ValueError):share.prepare(r,r.HOME/'share',self.source,self.link['round'])
+        self.assertFalse(self.sent)
+
+    def test_no_read_if_project_revoked_before_prep(self):
+        self.allowed=False
+        with patch.object(share,'check',side_effect=AssertionError):
+            with self.assertRaises(ValueError):share.prepare(r,r.HOME/'share',self.source,self.link['round'])

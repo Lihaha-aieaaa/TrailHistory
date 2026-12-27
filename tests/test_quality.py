@@ -49,6 +49,15 @@ class Signals(unittest.TestCase):
         self.assertNotIn('changed_after_check',row['evidence']['gaps'])
         self.assertIn('request_missing',row['evidence']['gaps'])
 
+    def test_ambiguous_requests_and_per_round_gaps(self):
+        rows=[step(1,action='prompt'),step(1,action='prompt'),step(1,tree=2,files=['M\\ta.py']),
+              step(2,tree=2,action='test',result='pytest exit=0')]
+        row=assessment(rows)['tasks'][0]
+        self.assertIn('ambiguous_request',row['evidence']['gaps'])
+        self.assertIn('partial_request',row['evidence']['gaps'])
+        self.assertNotIn('request_missing',row['evidence']['gaps'])
+        rows=[step(1,action='prompt'),step(2,mode='subagent',parent_round='1'*10,edge='native',confidence='confirmed',session='8'*10)]
+        self.assertNotIn('partial_request',assessment(rows)['tasks'][0]['evidence']['gaps'])
     def test_no_merge_of_legacy_or_heuristic_links(self):
         rows=[step(1,'request',action='import',retrospective=True),step(2,confidence='inferred',action='prompt'),
               step(3,'filesystem',round='local',files=['A\tapp.py'])]

@@ -98,14 +98,15 @@ def kimi(base,r,state,emit,mode,cache,classify):
                         if not r.scope.accepts(r,dict(cwd=row['workDir'],tool_input=args)):continue
                         patharg=relative(r,row['workDir'],args.get('path') or args.get('file_path'))
                         if command or name in ('Edit','Write','WriteFile','StrReplaceFile','Bash','Shell','ApplyPatch'):
-                            pending[call]=[turn,command,patharg]
+                            pending[call]=[turn,command,patharg if name not in ('Bash','Shell') else '']
                     elif e.get('type')=='tool.result' and call in pending:
                         turn,command,file=pending.pop(call)
                         res=e.get('result') or {}
                         if not isinstance(res,dict):res={}
                         code=r.extension('adapters').exit_value(res)
                         send(turn,'test' if command else 'activity',command=command,code=code,
-                             output=res.get('output',''),file=file,tool_error=res.get('isError'),event_ms=o.get('time'))
+                             output=res.get('output',''),file=file,tool_error=res.get('isError'),event_ms=o.get('time'),
+                             selected=models.get(str(turn)))
             for turn,model in models.items():
                 r.record_model('kimi',session,r.turn_key('kimi',session,turn),model)
             if len(cursor.get('pending',{}))>64:cursor['pending']={}
@@ -187,7 +188,7 @@ def zcode(path,r,state,emit,classify):
                 command=classify(cmd)
                 target=relative(r,cwd,file)
                 if file and not target:continue
-                batch.append((ts,'t'+str(call),turn,'test' if command else 'activity',dict(command=command,code=code,file=target,event_ms=ts)))
+                batch.append((ts,'t'+str(call),turn,'test' if command else 'activity',dict(command=command,code=code,file=target if name not in ('Bash','Shell') else '',event_ms=ts)))
             for ts,ident,turn,event,kw in sorted(batch,key=lambda x:x[0]):
                 cursor=turns if event=='start' else seen
                 digest=key(ident)
@@ -301,6 +302,11 @@ class Reader:
                 if model:=r.extension('adapters').model(selected):data['_model']=model
                 if original:data['_original']=original
                 if kind=='activity' and file and r.allowed(file):
+                    if (not tool_error and (code is None or type(code) is int and code==0)
+                            and type(event_ms) in (float,int) and 0<=time.time()-event_ms/1000<5
+                            and (r.HOME/'file-guard').is_dir()):
+                        r.extension('file_guard').check_tool(r,agent,dict(data,hook_event_name='PostToolUse',
+                            tool_input={'file_path':file}))
                     hint=r.record(agent,data,metadata_only=True)
                     now=time.monotonic()
                     previous=self.active.get(file)

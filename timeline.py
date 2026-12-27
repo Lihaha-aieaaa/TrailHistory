@@ -7,7 +7,7 @@ NAMES={'external':'外部工具','codex':'Codex','deepseek':'DeepSeek','claude':
        'git':'Git 补录','note':'说明','request':'需求补录','backup':'历史备份'}
 ACTIONS={'boundary':'清理衔接点','delegation-pending':'上游未确认','prompt':'收到需求','subagent':'子代理事件','test':'验证',
          'edit':'编辑','shell':'终端改动','change':'文件变化','checkpoint':'检查点','gap':'其他任务 · 已隐藏'}
-EDGES={'root':'主会话','unknown':'角色未确认','call':'跨模型调用','native':'原生子代理','declared':'指定接力',
+EDGES={'root':'主会话','unknown':'角色未确认','call':'跨客户端调用','native':'原生子代理','declared':'指定接力',
        'candidate':'候选上游 · 未合并','unresolved':'上游未确认'}
 OUTCOME={'passed':'退出成功','failed':'退出失败','unknown':'结果未知','tool_error':'工具错误','sandbox_unavailable':'沙箱受阻',
          'success':'CI 成功','failure':'CI 失败','timed_out':'CI 超时','cancelled':'CI 取消','skipped':'CI 跳过',
@@ -131,7 +131,8 @@ def task_controls(data):
     return select,''.join(summary)
 
 def diagnostics(data):
-    gaps=dict(request_missing='没有留存需求',reply_unverified='部分回复未知',reference_missing='缺少原件索引',
+    gaps=dict(partial_request='部分主轮次缺少提示词',ambiguous_request='同轮多条提示词',patch_omitted='已省略共享文件补丁',
+              request_missing='没有留存需求',reply_unverified='部分回复未知',reference_missing='缺少原件索引',
               uncertain_link='关联待核对',reconstructed='补录',interleaved='有交错步骤',
               check_missing='缺少明确退出码',check_uncertain='有不确定结果',changed_after_check='验证后又修改了源码')
     flags=dict(prompt='需求原文',source='源码和补丁',other_tasks='其他任务',unassigned='未关联步骤',reconstructed='补录来源')
@@ -522,6 +523,11 @@ def document(path,obj,group,auto,data,languages,task_data,assessment,mark):
     if obj.get('source_replay'):
         notice='含完整受监控基线源码和补丁，请勿直接公开。解压后运行 python3 -I replay.py 逐步核验。运行环境和素材未打包。'
     omissions='' if obj['complete_range'] else '<p>部分历史缺失或含其他任务，无法完整重放。</p>'
+    if obj.get('first_archive_step'):
+        omitted=[str(n) for n,e in enumerate(events,obj['first_archive_step']) if e.get('patch_omitted')]
+        hidden=sum(bool(e.get('unconfirmed')) for e in events)
+        omissions+=f'<p>报告 #1 对应留档步骤 #{obj["first_archive_step"]} · 隐藏步骤 {hidden}</p>'
+        if omitted:omissions+='<p>已省略共享文件补丁 · 留档步骤 #'+', #'.join(omitted)+'</p>'
     if obj.get('retained_start'):
         omissions+='<p>从最早保留的快照开始重放。第 0 步与第 1 步源码相同，更早的差异不在本机。</p>'
     if obj.get('history_trimmed'):

@@ -4,6 +4,19 @@ Each process runs a single recorder context. No project switch mutates another c
 import argparse,contextlib,importlib.util,json,os,re,subprocess,sys,time
 from pathlib import Path
 
+def command_prefix(r):
+    """A copyable, explicitly scoped command with no absolute path or user content."""
+    project=r.HOME.name if r.HOME.parent==r.BASE/'projects' else 'default'
+    if not re.fullmatch('[a-z][a-z0-9_-]{0,31}',project):raise ValueError('Invalid project')
+    # The old per-user installation uses a different command. Never interpolate
+    # an absolute path, a client-provided string or any archived data.
+    cmd='trail-history'
+    if not r.host.WINDOWS and r.BASE.name!=cmd and re.fullmatch('[a-z][a-z0-9-]{0,31}',r.BASE.name):
+        entry=Path.home()/'.local/bin'/r.BASE.name
+        if entry.is_symlink() and entry.resolve()==r.BASE/'recorder.py':cmd=r.BASE.name
+    entry=('& "$HOME/.local/bin/'+cmd+'.cmd"') if r.host.WINDOWS else '"$HOME/.local/bin/'+cmd+'"'
+    return entry+' --project '+project
+
 def entries(r):
     return r.read(r.HOME/'projects.json',{})
 
@@ -95,6 +108,7 @@ def overview(r,records):
         except (OSError,ValueError):
             readers={}
             if health not in ('paused','archived'):health='attention'
+        guard=r.extension('file_guard').summary(home)
         hooks,optional=adapters.selected(cfg,readers)
         seen={}
         summary=[]
@@ -106,13 +120,13 @@ def overview(r,records):
                     seen[label]=stamp
                     received.append(stamp)
             summary.append(dict(id=key,title=adapters.CLIENTS[key].title,received=max(received,default=None)))
-        rows.append(dict(name=name,root=cfg['root'],hooks=hooks,scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
+        rows.append(dict(name=name,root=cfg['root'],hooks=hooks,protection=guard,scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
                          exclusions=cfg.get('excluded_files',[]),clientEvents=seen,optionalClients=optional,clientSummary=summary,
                          include_top=bool(cfg.get('include_top')),sync=bool(cfg.get('repo')),state=health,
                          files=len(r.read(home/'files.json',{})),mode=beat.get('mode'),
                          counts=beat.get('counts'),updated=beat.get('time'),build=beat.get('build'),
                          sources=bool(readers),lastChange=r.read(home/'last.json',{}).get('time'),
-                         associated=(home/'association.json').is_file()))
+                         captureBlocked=(home/'capture.issue').is_file(),associated=(home/'association.json').is_file()))
     return rows
 
 def main(r,argv):
@@ -149,6 +163,7 @@ def main(r,argv):
         if a.op=='archive':
             project=bind(r,a.name)
             if project is r or project.CFG.get('archived'):raise ValueError('Expected an active additional project')
+            r.extension('file_guard').ensure_cancellable(project.HOME)
             with contextlib.ExitStack() as tx,project.lock('capture.lock'):
                 if (project.HOME/'paused').exists():records[a.name]['paused_before_archive']=True
                 else:
@@ -206,15 +221,22 @@ class Workers:
 
 def parent_edit(r,kind,event):
     """Use only an explicit scoped target. Never register the outer conversation."""
-    pair=r.extension('associations').target(event)
-    if not pair:return
+    evidence=r.extension('associations')
+    if event.get('_failed'):return
+    pair=evidence.target(event)
+    targets={pair[0]} if pair else evidence.edit_targets(event)
+    if not targets:return
     cwd=Path(event['cwd'])
     if '..' in cwd.parts or cwd.resolve()!=cwd:return
-    hits=[key for key,root in registered(r).items() if root.is_relative_to(cwd) and pair[0].is_relative_to(root)]
+    hits=[key for key,root in registered(r).items() if root.is_relative_to(cwd)
+          and any(path.is_relative_to(root) for path in targets)]
     if len(hits)!=1:return
     target=bind(r,hits[0])
     with target.extension('client_access').permission(target,kind) as allowed:
         if not allowed:return
+        if (not pair or pair[1]=='file') and (target.HOME/'file-guard').is_dir():
+            target.extension('file_guard').check_tool(target,kind,event,outer=True)
+        if not pair:return  # Never snapshot or import an outer multi-file patch.
         try:target.extension('associations').hook(target,kind,event,outer=True)
         except Exception as exc:target.notice('association',exc)
 
@@ -254,6 +276,7 @@ def dispatch(r,args):
             and not target.accepts_directory(Path.cwd())):
         raise ValueError('Outside the selected folders. Use --project default or --project NAME.')
     if (target.HOME/'reset.json').exists():
+        if args[:1]==['privacy']:raise ValueError('Local maintenance in progress')
         with target.lock('capture.lock'):pass
     if target.CFG.get('archived') and args[:1] not in ([],['status'],['tree'],['collab'],['log'],['report'],['diff'],['analyze'],['tasks'],['quality'],['timeline']):
         raise ValueError('Archived project')

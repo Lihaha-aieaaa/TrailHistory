@@ -46,7 +46,7 @@ def record(r,changes,turn=None):
         elif links[key] and (links[key]['session']!=sid or links[key]['client']!=agent):links[key]=None
         elif links[key] and EVIDENCE.index(why)<EVIDENCE.index(links[key]['evidence']):links[key]=candidate
         elif links[key] and turn and links[key].get('turn') and links[key]['turn']!=turn:
-            links[key].pop('turn')
+            links[key]={k:v for k,v in links[key].items() if k!='turn'}
     if before!=links:
         r.write(r.HOME/INDEX,dict(list(links.items())[-LIMIT:]))
         r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
@@ -135,6 +135,35 @@ def target(event):
     path=paths.pop()
     if '..' in path.parts or '\x00' in str(path):return
     return path,why
+
+def edit_targets(event):
+    """Yield lexical paths, never open a file named by the tool. Ignore shell scripts."""
+    if event.get('hook_event_name')!='PostToolUse' or event.get('_failed'):return set()
+    tool=str(event.get('tool_name','')).lower()
+    args=event.get('tool_input')
+    if tool!='apply_patch' or isinstance(args,dict) and not ('input' in args or 'patch' in args):
+        pair=target(event)
+        return {pair[0]} if pair and pair[1]=='file' else set()
+    if isinstance(args,dict):
+        keys=[k for k in ('input','patch','workdir','path','file_path') if k in args]
+        if len(keys)!=1:return set()
+        args=args[keys[0]]
+    cwd=event.get('cwd')
+    if (not isinstance(args,str) or len(args)>2*1024**2 or '\0' in args or
+            not isinstance(cwd,str) or not Path(cwd).is_absolute()):return set()
+    lines=args.rstrip('\r\n').split('\n')
+    if not lines or lines[0].rstrip('\r')!='*** Begin Patch' or lines[-1]!='*** End Patch':return set()
+    paths=set()
+    for line in lines[1:-1]:
+        if not line.startswith('*** '):continue
+        header=line.rstrip('\r')
+        if header=='*** End of File':continue
+        match=re.fullmatch(r'\*\*\* (?:(?:Update|Delete|Add) File|Move to): ([^\r\n]+)',header)
+        if not match or len(paths)>=256:return set()
+        path=Path(cwd)/match[1]
+        if '..' in path.parts:return set()
+        paths.add(path)
+    return paths
 
 def hook(r,agent,event,*,outer=False,turn=None):
     """Associate only a matching single-file delta, not the rest of a mixed batch."""

@@ -1,5 +1,6 @@
 """Exercise real previous releases against the newly packaged code, with no external accounts."""
 import hashlib,importlib.util,io,json,os,subprocess,sys,tempfile,time,zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -168,12 +169,16 @@ def trial(src,prior,version,mode):
         cli('stop')
         run(store/'setup.py','uninstall')
 
-def main(src):
+def main(src,jobs):
+    started=time.monotonic()
     exe=src/('python/python.exe' if os.name=='nt' else 'python/bin/python3.13')
     # Several RC.5 builds share their marketing version.
-    for version,commit in [*PREVIOUS.items(),('1.0.0-rc.5','ea0010922b2631fffd4e95e770e166eb191d82d1'),
+    cases=[*PREVIOUS.items(),('1.0.0-rc.5','ea0010922b2631fffd4e95e770e166eb191d82d1'),
                            ('1.0.0-rc.5','b4487954c7dd6eba351084215cbe03a07f35c8a5'),
-                           ('1.0.0-rc.5','aabc712ed401f201216a496ac4fb92a477a81b7f')]:
+                           ('1.0.0-rc.5','aabc712ed401f201216a496ac4fb92a477a81b7f'),
+                           ('1.0.0-rc.5','93ea9de541f3907adefd99d47a9a57f6e5547144')]
+    def check(entry):
+        version,commit=entry
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve()
             home=root/'demo account'
@@ -189,6 +194,18 @@ def main(src):
             mode='feed' if version in ('0.7.0-beta.3','1.0.0-rc.2') else 'bundle'
             subprocess.run([exe,'-IB',Path(__file__).resolve(),src,prior,version,mode],env=env,check=True,timeout=210)
 
+    # Each child has a separate home, prior release, temp tree and watcher.
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        list(pool.map(check,cases))
+    print(f'{len(cases)} upgrade cases passed in {time.monotonic()-started:.1f}s ({jobs} workers)')
+
 if __name__=='__main__':
-    if len(sys.argv)==2:main(Path(sys.argv[1]).resolve())
-    else:trial(Path(sys.argv[1]),Path(sys.argv[2]),*sys.argv[3:])
+    if len(sys.argv)==5 and sys.argv[-1] in ('feed','bundle'):
+        trial(Path(sys.argv[1]),Path(sys.argv[2]),*sys.argv[3:])
+    else:
+        import argparse
+        parser=argparse.ArgumentParser(description=__doc__)
+        parser.add_argument('src',type=Path)
+        parser.add_argument('-j','--jobs',type=int,choices=range(1,5),default=3)
+        args=parser.parse_args()
+        main(args.src.resolve(),args.jobs)

@@ -3,6 +3,10 @@ import os,re,secrets,stat,subprocess,sys,time
 from pathlib import Path
 
 _ACTIONS={
+    'guard-add':('开启所选文件的本机备份和盯防','Enable local backup and monitoring for the selected file','啟用所選檔案的本機備份和監看'),
+    'guard-stop':('取消所选文件的盯防，保留保护副本','Stop watching the selected file and keep its backup','取消監看所選檔案，保留保護副本'),
+    'guard-purge':('永久删除所选文件的保护副本和事件','Permanently delete the selected file’s backup and events','永久刪除所選檔案的保護副本和事件'),
+    'guard-restore':('用已验证的保护副本恢复原文件','Restore the original file from its verified backup','以已驗證的保護副本還原原檔案'),
     'clear':('永久清空本地时间线','Permanently clear the local timeline','永久清空本機時間軸'),
     'trim':('永久删除所选步骤的本地记录','Permanently remove the selected local steps','永久刪除選定步驟的本機記錄'),
     'undo':('恢复本地时间线','Restore the local timeline','還原本機時間軸'),

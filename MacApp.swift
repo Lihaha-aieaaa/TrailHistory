@@ -80,7 +80,14 @@ struct ClientSummary: Decodable {
     let received: Double?
 }
 
+struct FileProtectionInfo: Decodable {
+    let watching, unread: Int
+    let issue: Bool
+    var alert: Bool { issue || unread > 0 }
+}
+
 struct Project: Decodable {
+    let protection: FileProtectionInfo?
     let name, root, state: String
     let files: Int
     let sync: Bool
@@ -90,6 +97,7 @@ struct Project: Decodable {
     let clientSummary: [ClientSummary]?
     let lastChange: Double?
     let associated: Bool?
+    let captureBlocked: Bool?
     var title: String { URL(fileURLWithPath: root).lastPathComponent }
     var paused: Bool { state == "paused" }
     var valid: Bool {
@@ -183,7 +191,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     var status: NSStatusItem!
     var projects = [Project]()
     var timelines = [String:HistoryWindow]()
-    var panel: Process?
+    var panels = [String:Process]()
     var busy = false
     var issue = false
     var installed = false
@@ -198,7 +206,15 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     var manageTitle: String { t("管理项目…","Manage projects…","管理專案…") }
     var timelineTitle: String { t("打开时间线","Open timeline","打開時間軸") }
     var quitTitle: String { t("退出界面，保留后台留档","Quit interface, keep recording","結束介面，保留背景留檔") }
+    var protectedTitle: String { t("重点文件保护…","Protected files…","重點檔案保護…") }
     func state(_ project: Project) -> String {
+        if let info = project.protection, info.alert {
+            if info.issue { return t("请检查文件保护","Check file protection","請檢查檔案保護") }
+            return t("重点文件提醒 ","File alerts ","重點檔案提醒 ") + String(info.unread)
+        }
+        if project.captureBlocked == true && project.state == "attention" {
+            return t("源码留档被拦截","Source capture blocked","原始碼留檔遭攔截")
+        }
         switch project.state {
         case "running": return t("留档中","Recording","留檔中")
         case "offline": return t("后台未响应","Recorder offline","背景未回應")
@@ -250,7 +266,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if let child = panel, child.isRunning {
+        if let child = panels.values.first(where:{ $0.isRunning }) {
             NSRunningApplication(processIdentifier:child.processIdentifier)?.activate(options:[.activateIgnoringOtherApps])
             alert(t("请先关闭项目管理窗口，避免中断当前操作。","Close the manager first so its current operation can finish.","請先關閉專案管理視窗，避免中斷操作。"))
             return .terminateCancel
@@ -281,6 +297,9 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     }
     @objc func openFromMenu(_ item: NSMenuItem) {
         if let project = item.representedObject as? Project { openTimeline(project) }
+    }
+    @objc func protectedFromMenu(_ item: NSMenuItem) {
+        if let project = item.representedObject as? Project { openManager(project.name, protection: true) }
     }
     @objc func toggleFromMenu(_ item: NSMenuItem) {
         if let project = item.representedObject as? Project { toggle(project) }
@@ -338,6 +357,9 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             let parent = item(project.title+"   ·   "+state(project),nil)
             let actions = NSMenu()
             actions.addItem(item(timelineTitle,#selector(openFromMenu(_:)),project:project))
+            if project.protection != nil {
+                actions.addItem(item(protectedTitle,#selector(protectedFromMenu(_:)),project:project))
+            }
             actions.addItem(item(toggleTitle(project),#selector(toggleFromMenu(_:)),project:project))
             parent.submenu = actions
             menu.addItem(parent)
@@ -346,34 +368,35 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         if store != nil { menu.addItem(item(manageTitle,#selector(manage))) }
         menu.addItem(item(quitTitle,#selector(quit)))
     }
-    func openManager(_ name: String) {
+    func openManager(_ name: String, protection: Bool = false) {
         guard let store else { return }
-        if let child = panel, child.isRunning {
+        let key = protection ? name : ""
+        if let child = panels[key], child.isRunning {
             NSRunningApplication(processIdentifier:child.processIdentifier)?.activate(options:[.activateIgnoringOtherApps])
             return
         }
         let child = Process()
         child.executableURL = python
         child.currentDirectoryURL = resources
-        child.arguments = ["-IB",resources.appendingPathComponent("launcher.py").path,"--mac-panel",store.lastPathComponent,name]
+        child.arguments = ["-IB",resources.appendingPathComponent("launcher.py").path,"--mac-panel",store.lastPathComponent,name] + (protection ? ["--protected"] : [])
         child.standardError = FileHandle.nullDevice
         child.standardOutput = FileHandle.nullDevice
         child.terminationHandler = { [weak self] task in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.panel = nil
+                if self.panels[key] === task { self.panels[key] = nil }
                 if task.terminationStatus != 0 {
                     self.alert(self.t("管理窗口打开失败。请检查应用包和本地安装。","Cannot open manager. Check the app bundle and local installation.","管理視窗開啟失敗。請檢查應用程式和本機安裝。"))
                 }
                 self.refresh()
-                self.show()
+                if !protection { self.show() }
             }
         }
-        do { try child.run(); panel = child }
+        do { try child.run(); panels[key] = child }
         catch { alert(t("无法启动管理窗口。","Unable to start manager.","無法啟動管理視窗。")) }
     }
     func openTimeline(_ project: Project) {
-        guard store != nil,project.valid else { return }
+        guard let store,project.valid else { return }
         let key = project.name
         if let existing = timelines[key] {
             if existing.projectRoot == project.root && existing.language == language {
@@ -382,9 +405,12 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             }
             existing.window.close()
         }
-        let graph = HistoryWindow(project:project,language:language,request:{ [weak self] args,done in
+        let folder = key == "default" ? store : store.appendingPathComponent("projects/"+key)
+        let graph = HistoryWindow(project:project,language:language,historyFolder:folder,request:{ [weak self] args,done in
             self?.invoke(["--project",key,"timeline","--lang",self?.language ?? "zh"]+args,done)
-        },report:{ [weak self] in self?.openReport(project) },closed:{ [weak self] in
+        },report:{ [weak self] in self?.openReport(project) },protect:{ [weak self] in
+            self?.openManager(key,protection:true)
+        },closed:{ [weak self] in
             self?.timelines[key] = nil
         })
         timelines[key] = graph
@@ -405,6 +431,10 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     }
     func toggle(_ project: Project) {
         guard project.valid, project.state != "archived" else { return }
+        if !project.paused && (project.protection?.watching ?? 0) > 0 {
+            alert(t("请先在重点文件保护中逐个验证并取消盯防。","Verify and stop monitoring each file in Protected files first.","請先在重點檔案保護中逐一驗證並取消監看。"))
+            return
+        }
         if busy {
             // A menu opening can already be refreshing status. Keep the explicit user action.
             if !pendingChanges.contains(where:{ $0.name == project.name }) { pendingChanges.append(project) }
@@ -483,7 +513,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         card.contentViewMargins = .zero
         let name = label(project.title,18,.semibold,ink)
         name.toolTip = project.root
-        let stateColor: NSColor = project.state == "running" ? tint :
+        let stateColor: NSColor = project.protection?.alert == true ? caution : project.state == "running" ? tint :
             (project.paused || project.state == "archived" ? secondary : caution)
         let health = label("●  " + state(project), 12, .medium, stateColor)
         health.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -497,7 +527,9 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let count = "\(project.files) " + t("个文件",project.files == 1 ? "file" : "files","個檔案")
         let extra = project.associated == true ? "    ·    " + t("已关联对话","Conversation linked","已關聯對話") : ""
         var detail = count
-        if let stamp = project.lastChange {
+        if project.captureBlocked == true && project.state == "attention" {
+            detail += "    ·    " + t("请在项目设置中查看拦截位置","See project settings for affected lines","請在專案設定查看攔截位置")
+        } else if let stamp = project.lastChange {
             let formatter = DateFormatter()
             formatter.dateFormat = "MM-dd HH:mm"
             detail += "    ·    " + t("最近留档 ","Last snapshot ","最近留檔 ") + formatter.string(from:Date(timeIntervalSince1970:stamp))
@@ -506,6 +538,13 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         summary.toolTip = detail+extra
         let actions = stack([Click(timelineTitle,symbol:"clock.arrow.circlepath",primary:true) { [weak self] in self?.openTimeline(project) }],spacing:8)
         if project.state != "archived" {
+            if let info = project.protection {
+                let protect = Click(protectedTitle,symbol:info.alert ? "exclamationmark.shield.fill" : "shield") { [weak self] in
+                    self?.openManager(project.name, protection: true)
+                }
+                protect.toolTip = t("正在盯防的文件数 ","Files monitored ","監看檔案數 ") + String(info.watching)
+                actions.addArrangedSubview(protect)
+            }
             actions.addArrangedSubview(Click(toggleTitle(project),symbol:project.paused ? "play" : "pause") { [weak self] in self?.toggle(project) })
         }
         actions.addArrangedSubview(spacer())
@@ -615,14 +654,24 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         window.contentView = content
         content.layoutSubtreeIfNeeded()
         list.contentView.scroll(to:NSPoint(x:0,y:max(0,min(y,document.bounds.height-list.contentView.bounds.height))))
-        status.button?.toolTip = "TrailHistory  ·  "+info
+        let alerts=projects.compactMap { $0.protection }.filter { $0.alert }
+        let unread=alerts.reduce(0) { $0+$1.unread }
+        let badge=alerts.isEmpty ? "" : (unread==0 ? " !" : " • \(unread)")
+        status.length=badge.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
+        if let button=status.button {
+            button.imagePosition = button.image==nil ? .noImage : (badge.isEmpty ? .imageOnly : .imageLeading)
+            button.title = (button.image==nil ? "TH":"")+badge
+            button.toolTip = "TrailHistory  ·  "+info+(badge.isEmpty ? "":"  ·  "+protectedTitle+badge)
+        }
         if checking {
             populate(status.menu!)
             let actions = status.menu!.items.filter { $0.submenu != nil }
             let sizesOK = rows.arrangedSubviews.allSatisfy { $0.bounds.width > 440 && $0.bounds.height >= 80 }
             let enabled = status.button?.image != nil && status.menu?.delegate != nil && !issue && sizesOK
                 && actions.count == projects.filter({ $0.state != "archived" }).count
-                && actions.allSatisfy({ $0.submenu?.items.count == 2 })
+                && zip(actions,projects.filter { $0.state != "archived" }).allSatisfy { action, project in
+                    action.submenu?.items.count == (project.protection == nil ? 2 : 3)
+                }
             print("Native window",Int(content.bounds.width),"x",Int(content.bounds.height),
                   "projects", projects.count, "submenus", actions.count, "layout",sizesOK, "ok", enabled)
             if enabled && CommandLine.arguments.contains("--timeline") {
@@ -647,6 +696,10 @@ final class FlippedView: NSView {
 // passwords or reusable approvals enter this process.
 private func verifyOwner(_ app: NSApplication) -> Never {
     let prompts = [
+        "guard-add":["开启所选文件的本机备份和盯防","Enable local backup and monitoring for the selected file","啟用所選檔案的本機備份和監看"],
+        "guard-stop":["取消所选文件的盯防，保留保护副本","Stop watching the selected file and keep its backup","取消監看所選檔案，保留保護副本"],
+        "guard-purge":["永久删除所选文件的保护副本和事件","Permanently delete the selected file’s backup and events","永久刪除所選檔案的保護副本和事件"],
+        "guard-restore":["用已验证的保护副本恢复原文件","Restore the original file from its verified backup","以已驗證的保護副本還原原檔案"],
         "clear":["永久清空本地时间线","Permanently clear the local timeline","永久清空本機時間軸"],
         "trim":["永久删除所选步骤的本地记录","Permanently remove the selected local steps","永久刪除選定步驟的本機記錄"],
         "undo":["恢复本地时间线","Restore the local timeline","還原本機時間軸"],

@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 VERSION='1.0.0-rc.5'
-RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','milestones.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
+RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','milestones.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -63,6 +63,8 @@ def allowed(rel):
 def accepts_directory(folder):
     return scope.directory(context(),folder)
 
+def stamp(st):return [st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_mode,st.st_ino]
+
 def inventory():
     COUNTS['inventories']+=1
     try:root=ROOT.lstat()
@@ -77,7 +79,7 @@ def inventory():
             if not allowed(r):continue
             st=p.lstat()
             if host.linked_info(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size>1024*1024:raise RuntimeError('unsafe link or oversized source: '+r)
-            items[r]=[st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_mode,st.st_ino]
+            items[r]=stamp(st)
     if sum(x[0] for x in items.values())>32*1024**2:raise RuntimeError('source size limit')
     return items
 
@@ -109,29 +111,40 @@ def execute(argv,cwd=None,timeout=60,stdin=None):
         raise RuntimeError(f'{Path(argv[0]).name} exit {p.returncode} '+','.join(info))
     return p.stdout.decode().strip()
 
-def blocked_source(rel,text):
+def source_matches(rel,text):
     # Local secondary projects may pin reviewed detector literals and test fixtures.
     # The registry lives outside the source tree. Never exempt a file or a prompt.
     approved=CFG.get('reviewed_lines',{}).get(rel,())
-    if REPO or HOME==BASE or not approved:return bool(BLOCK.search(text))
+    if REPO or HOME==BASE:approved=()
     for m in BLOCK.finditer(text):
+        if not approved:
+            yield m
+            continue
         start=text.rfind('\n',0,m.start())+1
         end=text.find('\n',m.start())
         if end<0:end=len(text)
         if m.end()>end or hashlib.sha256(text[start:end].encode()).hexdigest() not in approved:
-            return True
-    return False
+            yield m
+
+def blocked_source(rel,text):
+    return next(source_matches(rel,text),None) is not None
+
+def read_selected(rel,st):
+    # Use the selected inventory only. Reject replaced files even if their size did not change.
+    with host.open_source(ROOT/rel) as f:
+        before=os.fstat(f.fileno())
+        if stamp(before)!=st:raise RuntimeError('source changed')
+        b=f.read(1024*1024+1)
+        COUNTS['source_reads']+=1
+        COUNTS['source_bytes']+=len(b)
+        if len(b)!=st[0] or len(b)>1024*1024 or stamp(os.fstat(f.fileno()))!=st:
+            raise RuntimeError('source changed during read')
+    return b
 
 def copy_checked(out,items,names=None):
     for rel in (items if names is None else names):
         st=items[rel]
-        p=ROOT/rel
-        with host.open_source(p) as f:
-            if os.fstat(f.fileno()).st_ino!=st[4]:raise RuntimeError('source changed')
-            b=f.read(1024*1024+1)
-            COUNTS['source_reads']+=1
-            COUNTS['source_bytes']+=len(b)
-        if len(b)!=st[0] or len(b)>1024*1024:raise RuntimeError('source changed during read')
+        b=read_selected(rel,st)
         s=b.decode('utf-8')
         if blocked_source(rel,s) or BLOCK.search(rel) or Path.home().name.lower() in (s+'\n'+rel).lower():
             raise SourceBlocked('sensitive pattern in selected source')
@@ -298,6 +311,7 @@ def round_link(kind,task,data,start):
         relation=extension('lineage').resolve(HOME,kind,sid,task,mode,parent,manual,data.get('_launcher'),
                                              matched,group,not (raw and not text),upstream,data.get('_native_round'))
         link=dict(agent=kind,session=sid,role=role,round=task,time=int(time.time()),**relation)
+        if not existing and data.get('hook_event_name') in ('Stop','Interrupt'):link['end_only']=True
         prior=existing.get('reported_model')
         if model or prior:link['reported_model']='multiple' if model and prior and model!=prior else model or prior
         if launcher:link['local_launcher']=launcher
@@ -318,7 +332,7 @@ def round_link(kind,task,data,start):
             link=relationship(task)
             edge=link['edge']
             if edge=='call':child=True;text=''
-        write(active/fingerprint(kind+'|'+sid),{'round':task})
+        if not link.get('end_only'):write(active/fingerprint(kind+'|'+sid),{'round':task})
         if text or (child and not existing):
             base=head()
             action='prompt' if text else ('delegation-pending' if edge=='unresolved' else 'subagent')
@@ -481,12 +495,28 @@ def _notice(where,msg=None):
     write(path,dict(time=int(time.time()),problem=safe))
 
 def record(kind,data,metadata_only=False):
-    if not scope.accepts(context(),data):return
     if (HOME/'paused').exists() or kind not in extension('adapters').CLIENTS:return
     if 'identity' in CFG and [ROOT.stat().st_dev,ROOT.stat().st_ino]!=CFG['identity']:return
+    # A manually protected document may be outside the source file types.
+    # Only the guard receives its exact target. Normal capture rules still apply.
+    if (data.get('hook_event_name')=='PostToolUse' and not metadata_only
+            and str(data.get('tool_name','')).lower() in extension('associations').TOOLS
+            and (HOME/'file-guard').is_dir() and scope.directory(context(),data.get('cwd'))):
+        extension('file_guard').check_tool(context(),kind,data)
+    if not scope.accepts(context(),data):return
     try:
         if (data.get('hook_event_name') in (None,'PostToolUse') and
                 str(data.get('tool_name','')).lower() in ('read','read_file','glob','grep','list_dir','list_files','view_image')):
+            # Most reads need no work. A native child may only ever read:
+            # register its first scoped turn without scanning or snapshotting files.
+            if kind=='codex' and data.get('agent_id') and data.get('_shared_session'):
+                sid=data['session_id']
+                if sid==extension('adapters').child_key(data['_shared_session'],data['agent_id']):
+                    task=turn_key(kind,sid,data.get('turn_id',''))
+                    existing=relationship(task)
+                    if not existing:round_link(kind,task,data,True)
+                    elif (model:=extension('adapters').model(data.get('_model'))) and existing.get('reported_model') not in (model,'multiple'):
+                        record_model(kind,sid,task,model)
             return
         e=event(kind,data)
         link=round_link(kind,e[1],data,e[2]=='start')
@@ -498,7 +528,8 @@ def record(kind,data,metadata_only=False):
             else:calls.complete(context(),link,data)
         if link and data.get('hook_event_name') in ('PreToolUse','PostToolUse'):
             calls=extension('calls')
-            cid=calls.identifier(kind,link['session'],data.get('tool_use_id'))
+            sid=extension('adapters').launch_session(kind,data,link)
+            cid=calls.identifier(kind,sid,data.get('tool_use_id'))
             if cid and (data.get('hook_event_name')=='PreToolUse' or e[2] in ('test','shell')):
                 with lock('capture.lock'):calls.observe(context(),cid,'parent',e[1])
         if data.get('hook_event_name')=='PreToolUse':
@@ -506,12 +537,15 @@ def record(kind,data,metadata_only=False):
             return
         if link and e[2]=='stop':
             with lock('capture.lock'):
-                closed=dict(relationship(e[1]),closed=True)
+                current=relationship(e[1])
+                if not current or current.get('session')!=link.get('session'):return
+                closed=dict(current,closed=True)
+                if data.get('hook_event_name')=='Interrupt':closed['interrupted']=True
                 reply=data.get('last_assistant_message')
                 if (data.get('_reply_observed') is True or (kind=='codex' and isinstance(reply,str) and reply.strip())) and not closed.get('reply_observed'):
                     closed['reply_observed']=True
                     write(HOME/'graph.json',dict(revision=time.time_ns()))
-                write(HOME/'links'/(e[1]+'.json'),closed)
+                if closed!=current:write(HOME/'links'/(e[1]+'.json'),closed)
         # Readers record their own source timestamp and Kimi surface once in Reader.emit.
         if not metadata_only:
             now=time.time()
@@ -548,22 +582,39 @@ def command(argv):
     if argv[:1] in (['adapters'],['ingest']):return extension('protocol').main(context(),argv)
     if argv[:1]==['clients']:return extension('client_access').clients(context(),argv[1:])
     if argv[:1]==['milestone']:return extension('milestones').main(context(),argv[1:])
+    if argv[:1]==['tree']:return extension('agent_tree').main(context(),argv[1:])
     if argv[:1]==['timeline']:return extension('version_view').main(context(),argv[1:])
     if argv[:1]==['analyze']:return extension('versions').main(context(),argv[1:])
-    if argv[:1] in (['share'],['storage'],['cleanup'],['actions'],['tasks'],['quality'],['originals'],['associations']):return extension(argv[0]).main(context(),argv[1:])
-    parser=argparse.ArgumentParser(description='项目源码历史')
-    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','storage','analyze','cleanup','actions','tasks','quality','originals','adapters','ingest','associations','timeline','milestone'])
+    if argv[:1] in (['share'],['privacy'],['storage'],['cleanup'],['actions'],['tasks'],['quality'],['originals'],['associations']):return extension(argv[0]).main(context(),argv[1:])
+    parser=argparse.ArgumentParser(description='项目源码历史',formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='选择项目  ·  启动入口后、子命令前可加 --project NAME。default 为默认项目。\n'
+               '未指定时按所在目录匹配。例  --project default privacy --plan\n\n'
+               '本地复核  ·  只读，不上传\n'
+               '  privacy --review REVIEW_ID    用已有复核代号查整份无图副本和验证缺口\n'
+               '  privacy --plan                查目录规则与会话范围，不读取原始会话\n'
+               '  privacy --step N              查指定步骤的文件名特征，不显示真实名称\n'
+               '  tree --find "#20–26 子代理 验证"   按实际步骤和调用关系检索\n'
+               '  timeline context --step N     仅限本人在本机查看留存的提示词和模型说明')
+    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','privacy','storage','analyze','cleanup','actions','tasks','quality','originals','adapters','ingest','associations','timeline','milestone'])
     parser.add_argument('sha',nargs='?')
     parser.add_argument('--out')
     parser.add_argument('--standalone',action='store_true',help='include all tracked baseline sources for offline verification')
     parser.add_argument('--commontraces',action='store_true',help='look up Codex numbers for registered sessions only')
+    parser.add_argument('--preview',action='store_true',help='inspect report coverage without writing a package')
     parser.add_argument('--task',help='report only the selected task ID from tasks')
     args=parser.parse_args(argv)
     if args.commontraces and args.action!='traces':parser.error('--commontraces requires traces')
     if args.task is not None and (args.action!='report' or not args.task):parser.error('--task requires report and a task ID')
     if args.standalone and args.action!='report':parser.error('--standalone requires report')
+    if args.preview:
+        if args.action!='report' or args.out:parser.error('--preview requires report without --out')
+        return print(json.dumps(extension('report').preview(context(),args.sha,args.task)))
     if args.action in ('start','stop'):
         if BASE!=HOME:raise ValueError('Run start/stop on the default installation')
+        if args.action=='stop':
+            with host.locked(BASE/'setup.lock',timeout=2):
+                extension('file_guard').before_shutdown(context())
+                return host.background(context(),args.action)
         return host.background(context(),args.action)
     if args.action=='watch':
         if (HOME/'uninstalled').exists():raise ValueError('Restore this installation first')
@@ -572,8 +623,10 @@ def command(argv):
         with host.locked(HOME/'watch.lock',timeout=0),contextlib.closing(extension('projects').Workers(context())) as workers:
             extension('monitor').run(context(),workers.tick)
     elif args.action in ('pause','resume'):
-        with lock('capture.lock'):
-            if args.action=='pause':(HOME/'paused').touch()
+        with host.locked(BASE/'projects.lock',timeout=2),lock('capture.lock'):
+            if args.action=='pause':
+                extension('file_guard').ensure_cancellable(HOME)
+                (HOME/'paused').touch()
             elif (HOME/'paused').exists():
                 write(HOME/'resumed.json',{'since':int(time.time()*1000)})
                 (HOME/'paused').unlink(missing_ok=True)
@@ -584,6 +637,8 @@ def command(argv):
         print('Paused' if (HOME/'paused').exists() or (HOME/'storage.issue').exists() else 'Enabled',URL)
         print('HEAD',head()[:12],'verified remote',(synced() or '-')[:12],'files',len(read(HOME/'files.json',{})))
         print('Last step',last.get('tool'),last.get('step'),last.get('count'),'changed files')
+        guard=extension('file_guard').summary(HOME)
+        if any(guard.values()):print('Protected files',guard['watching'],'unread',guard['unread'],'issue',guard['issue'])
         catalog=extension('adapters')
         receipts=[k+'.seen' for key in catalog.hooks()+catalog.optional() for k,_ in catalog.surfaces(key)]
         issues=[k+'.issue' for key in catalog.readers() for k,_ in catalog.surfaces(key)]
@@ -594,7 +649,6 @@ def command(argv):
     elif args.action=='log':print(git('-c','core.quotepath=false','log','-20','--format=%h %as %s','--stat','main'))
     elif args.action=='traces':list_traces(args.sha,args.commontraces)
     elif args.action=='report':extension('report').build(sys.modules[__name__],args.sha,Path(args.out) if args.out else HOME/'reports',standalone=args.standalone,task_id=args.task)
-    elif args.action=='tree':print(tree(args.sha))
     elif args.action=='collab':print(collaboration(args.sha))
     elif args.action=='trace':
         if not re.fullmatch('[a-f0-9]{10}',args.sha or ''):parser.error('provide a 10-character task ID')

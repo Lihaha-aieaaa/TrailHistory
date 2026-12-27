@@ -151,6 +151,13 @@ def desktop_runtime():
     spec.loader.exec_module(r)
     return r
 
+def guard_panel(window,selected,language,changed):
+    runtime=desktop_runtime()
+    target=runtime.extension('projects').bind(runtime,selected)
+    m=target.extension('file_guard').Manager(target,language)
+    return local_module('file_guard_panel').open_panel(window,target.ROOT.name,target.ROOT,language,
+        m.load,m.protect,m.save_copy,m.acknowledge,m.remove,changed,m.purge,m.restore,m.save_previous,m.revision)
+
 def cleanup_panel(window,tr,selected='default',language='zh'):
     from tkinter import messagebox
     # An earlier installation only knows the old CLI reset. Never fall back to it.
@@ -203,6 +210,17 @@ def main():
     pref=languages.preference()
     language=tk.StringVar(value=languages.NAMES[languages.read(pref)])
     def code():return next(k for k,v in languages.NAMES.items() if v==language.get())
+    if panel and sys.argv[4:5]==['--protected']:
+        # Show only this project's protection panel. The command line cannot
+        # select files or perform any operation.
+        window.withdraw()
+        protected=guard_panel(window,sys.argv[3],code(),window.destroy)
+        if sys.argv[5:]==['--check-panel']:
+            window.update()
+            if not protected.winfo_viewable():raise ValueError('Missing protection panel')
+            window.after(80,window.destroy)
+        window.mainloop()
+        return
     top=ttk.Frame(window,style='Paper.TFrame',padding=(18,10))
     top.pack(fill='x')
     ttk.Label(top,image=window.trail_icons[1],style='Paper.TLabel').pack(side='left')
@@ -253,12 +271,17 @@ def main():
             return
         language=code()
         exe=config()['python']
+        graph=local_module('agent_tree')
+        home=STORE if name=='default' else STORE/'projects'/name
         def load(*args):
+            if args==('pulse',):return dict(revision=graph.revision(home))
             result=subprocess.run([exe,'-IB',STORE/'recorder.py','--project',name,'timeline','--lang',language,*args],
                 stdin=subprocess.DEVNULL,cwd=STORE,capture_output=True,check=True,timeout=55)
             return json.loads(result.stdout)
         timelines[name]=local_module('desktop_timeline').open_window(
-            window,project_titles.get(name,name),language,load,lambda:open_report(name,language))
+            window,project_titles.get(name,name),language,load,lambda:open_report(name,language),graph,
+            (lambda:guard_panel(timelines[name],name,language,manage)) if name in guard_projects else None)
+    guard_projects=set()
     project_titles={}
     def open_report(name,language):
         home=STORE if name=='default' else STORE/'projects'/name
@@ -348,6 +371,8 @@ def main():
         if current.get() not in rows:current.set('default')
         row=rows[current.get()]
         project_titles.update({k:Path(v['root']).name for k,v in rows.items()})
+        guard_projects.clear()
+        guard_projects.update(k for k,v in rows.items() if v.get('protection') and v['state']!='archived')
         state={'legacy':'需要更新','attention':'需要检查','archived':'已归档','running':'后台运行中','offline':'后台未响应','paused':'已暂停'}
         def select(name):
             current.set(name)
@@ -366,12 +391,24 @@ def main():
         main=line(body,(15,18))
         action(main,'打开时间线',open_page,'Primary.TButton')
         archived=row['state']=='archived'
+        protection=row.get('protection')
+        if protection and not archived:
+            alert=protection['issue'] or protection['unread']>0
+            def open_guard():return guard_panel(window,row['name'],code(),manage)
+            action(main,'检查重点文件…' if alert else '重点文件保护…',open_guard,'Risk.TButton' if alert else 'TButton')
         if modern and not archived:
             paused=row['state']=='paused'
             def toggle():
+                if not paused and protection and protection['watching']:
+                    messagebox.showinfo('TrailHistory',tr('请先在重点文件保护中逐个验证并取消盯防。'),parent=window)
+                    return
                 run(cli,'--project',current.get(),'resume' if paused else 'pause')
                 manage()
             action(main,'继续此项目' if paused else '暂停此项目',toggle)
+        if row.get('captureBlocked') and not archived and (STORE/'privacy.py').is_file():
+            warning=line(body)
+            note(warning,tr('源码留档被拦截。提示词仍可能单独记录。'))
+            action(warning,'查看拦截位置…',lambda:dashboard.privacy_panel(window,row,run,cli,tr))
         details,exports,settings=dashboard.sections(body,tr,active_tab)
         path=Path(row['root'])
         display='~/'+path.relative_to(HOME).as_posix() if path.is_relative_to(HOME) else str(path)
@@ -413,6 +450,12 @@ def main():
             clients=line(details)
             action(clients,'Kimi、ZCode、DeepSeek…',lambda:dashboard.clients_panel(window,row,run,cli,tr,manage,catalog))
             if not custom and current.get()=='default':action(clients,'项目钩子与分享…',connect)
+            elif (STORE/'privacy_search.py').is_file():
+                def review_only():
+                    root=desktop_runtime()
+                    target=root.extension('projects').bind(root,row['name'])
+                    target.extension('connections').open_panel(window,target,None,None,review_only=True)
+                action(clients,'本地隐私复核…',review_only)
         def export():
             if not messagebox.askyesno(tr('导出独立报告'),tr('包含已留档的基线源码、补丁和事件。请先检查隐私与分享权限。')):return
             target=filedialog.askdirectory(parent=window,title=tr('选择本地导出目录'))
@@ -423,6 +466,8 @@ def main():
         export_row=line(exports)
         action(export_row,'导出独立报告',export,'Primary.TButton')
         action(export_row,'仅校验',lambda:replay('verify'))
+        if modern and (STORE/'privacy.py').is_file():
+            action(export_row,'任务导出预览…',lambda:dashboard.preview_panel(window,row,run,cli,tr))
         replay_row=line(exports)
         action(replay_row,'按步骤还原…',lambda:replay('step'))
         action(replay_row,'从独立报告还原源码',replay)

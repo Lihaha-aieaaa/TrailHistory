@@ -104,6 +104,26 @@ def child_key(sid,agent):
         raise ValueError('Invalid agent identity')
     return 'agent-'+hashlib.sha256((sid+'|'+agent).encode()).hexdigest()[:24]
 
+def launch_session(kind,data,link):
+    """Use the shell's thread ID only for the in-memory call digest."""
+    sid=link.get('session')
+    if not sid or link.get('agent')!=kind or data.get('session_id')!=sid:return ''
+    if kind=='codex' and data.get('agent_id'):
+        thread=data['agent_id']
+        root=data.get('_shared_session')
+        if not root or thread==root or link.get('mode')!='subagent':return ''
+        return thread if child_key(root,thread)==sid else ''
+    return sid
+
+def tool_failed(data):
+    """Negative edit evidence survives normalization, without retaining output."""
+    for obj in (data,data.get('tool_response'),data.get('tool_result'),data.get('result')):
+        if not isinstance(obj,dict):continue
+        if any(obj.get(k) for k in ('error','is_error','isError','tool_error')) or obj.get('success',True) is not True:return True
+        # The Harness bridge sends null when an edit has no shell exit code.
+        if any(obj.get(k) is not None and (type(obj[k]) is not int or obj[k]!=0) for k in ('exitCode','exit_code')):return True
+    return False
+
 def spawned(data):
     """The tool result identifies a specific new thread. Do not retain the returned text."""
     if data.get('hook_event_name')!='PostToolUse' or data.get('tool_name')!='spawn_agent':return
@@ -115,8 +135,7 @@ def spawned(data):
     try:
         if isinstance(result,str) and len(result)<=2048:result=json.loads(result,object_pairs_hook=unique)
         if not isinstance(result,dict):return
-        for obj in (data,result):
-            if any(obj.get(k) for k in ('error','is_error','isError','tool_error')) or obj.get('success',True) is not True:return
+        if tool_failed(data) or tool_failed(result):return
         return child_key(data.get('session_id'),result.get('agent_id'))
     except (ValueError,RecursionError):pass
 
@@ -143,6 +162,7 @@ def hook(kind,data,env):
             if data.get('agent_id'):
                 # A shared session and turn can identify the root rather than
                 # the immediate launcher. Only spawn_agent proves that edge.
+                row['_shared_session']=data.get('session_id')
                 child(row,data.get('session_id'),None,data['agent_id'])
                 row.pop('parent_session',None)
                 for key in ('transcript_path','prompt','_launcher','_call'):row.pop(key,None)
@@ -154,6 +174,7 @@ def hook(kind,data,env):
                     row['_status_path']=path
             elif data.get('agent_type'):
                 raise ValueError('Missing agent identity')
+    if row.get('hook_event_name')=='PostToolUse' and tool_failed(data):row['_failed']=True
     if kind in ('codex','claude','deepseek','antigravity'):
         value=model(data.get('modelName' if kind=='antigravity' else 'model'))
         if value:row['_model']=value
@@ -191,8 +212,8 @@ def locations(args):
     if 'Cwd' in args:result['workdir']=args['Cwd']
     return result
 
-def signal(row,data,key):
-    if isinstance(data.get('transcript_path'),str):row['transcript_path']=data['transcript_path']
+def signal(row,data,key,*,transcript=True):
+    if transcript and isinstance(data.get('transcript_path'),str):row['transcript_path']=data['transcript_path']
     reply=data.get(key)
     if row.get('hook_event_name')=='Stop' and isinstance(reply,str) and reply.strip():row['_reply_observed']=True
 
@@ -212,11 +233,11 @@ def claude_hook(data,env):
         raise ValueError('Missing Claude Code identity')
     if event in ('SubagentStart','SubagentStop') and not agent:raise ValueError('Missing agent id')
     row=dict(cwd=data.get('cwd'),session_id=sid,turn_id=turn,hook_event_name=event)
-    if not agent:signal(row,data,'last_assistant_message')
     if agent:
         child(row,sid,turn,agent)
         row['hook_event_name']={'SubagentStart':'UserPromptSubmit','SubagentStop':'Stop'}.get(event,event)
-    elif event=='UserPromptSubmit':
+    signal(row,data,'last_assistant_message',transcript=not agent)
+    if not agent and event=='UserPromptSubmit':
         prompt=data.get('prompt')
         if isinstance(prompt,str) and not re.search(r'<(?:task-notification|system-reminder|teammate-message|local-command-[\w-]+)\b',prompt,re.I):
             row['prompt']=prompt
@@ -287,7 +308,8 @@ def google_hook(kind,data,env):
             if not workspace.is_absolute() or not cwd.is_relative_to(workspace):raise ValueError('Outside workspace')
             if cwd!=workspace:row['_workspace']=str(workspace)
         root=data.get('rootConversationId')
-        if root and root!=sid:row.update(session_origin='subagent',parent_session=root)
+        # A root conversation can be several levels above the direct caller.
+        if root and root!=sid:row['session_origin']='subagent'
     if name[event]=='UserPromptSubmit':
         if ag and data.get('invocationNum',0)!=0:raise ValueError('Repeated invocation')
         row['prompt']=data.get('lastUserInput' if ag else 'prompt','')

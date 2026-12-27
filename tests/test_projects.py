@@ -80,7 +80,7 @@ class Projects(unittest.TestCase):
         call='exec-1234567891234'
         self.event(self.first,'codex','one',tool_name='Bash',tool_use_id=call,hook_event_name='PostToolUse')
         self.event(self.second,'deepseek','nested',env=dict(CODEX_TOOL_CALL_ID=call,CODEX_THREAD_ID='one'))
-        self.assertNotIn('跨模型调用',self.cmd('tree',cwd=self.second))
+        self.assertNotIn('跨客户端调用',self.cmd('tree',cwd=self.second))
         key=r.fingerprint('one|one')
         self.assertIn('first source',self.cmd('trace',key,cwd=self.first))
         self.assertNotIn('first source',self.cmd('trace',key,cwd=self.second/'src'))
@@ -152,7 +152,7 @@ class Projects(unittest.TestCase):
         self.event(self.second,'codex','main',turn_id='two')
         self.event(self.second,'codex','main',hook_event_name='PostToolUse',tool_name='Bash',tool_use_id=call)
         graph=self.cmd('tree',r.fingerprint('main|one'),cwd=self.second)
-        self.assertIn('跨模型调用',graph)
+        self.assertIn('跨客户端调用',graph)
         self.assertIn('原生子代理',graph)
         self.assertFalse((self.store/'links').exists())
     def test_claude_project(self):

@@ -60,6 +60,10 @@ def run(root):
             assert host.running(store)
         assert not host.running(store)
     initial=head()
+    # Exercise the platform's real replacement primitive, simulating only the
+    # identity dialog. Never register anything outside this disposable project.
+    cmd(sys.executable,'-IB',Path(__file__).resolve(),'--guard',store)
+    assert head()==initial
     assert len(read('files.json'))==402
     assert 'src/local.py' not in read('files.json')
     assert b'TrailHistory' in cmd(tool,'status')
@@ -151,7 +155,7 @@ def run(root):
     cmd(sys.executable,'-IB',report/'replay.py','--out',out)
     for path in src.iterdir():
         restored=out/'src'/path.name
-        if path.name in ('.env','local.py'):assert not restored.exists()
+        if path.name in ('.env','local.py','保护 sample.dat'):assert not restored.exists()
         else:assert restored.read_bytes()==path.read_bytes()
     assert not (out/'src/other.js').exists() and not (out/'outside.py').exists()
     # A separate CLI process starts the watcher, then exits. Check a second project too.
@@ -278,5 +282,40 @@ print(json.dumps(cleanup.apply(target,state,op,1,1,object(),'zh')))"""
     cmd(*setup,'uninstall')
     print('402 files, change batch, lock, upgrade, offline replay, background multi-project capture, crash recovery, segmented removal and restore OK')
 
+def guard(store):
+    import importlib.util
+    from unittest.mock import patch
+    assert store==Path.home()/'.local/share/trail-history' and Path.home().name=='sample account'
+    spec=importlib.util.spec_from_file_location('recorder',store/'recorder.py')
+    r=importlib.util.module_from_spec(spec)
+    sys.modules[spec.name]=r
+    spec.loader.exec_module(r)
+    assert r.ROOT==Path.cwd() and r.ROOT.parent==Path.home().parent
+    file=r.ROOT/'src/保护 sample.dat'
+    file.write_bytes(b'preserve')
+    manager=r.extension('file_guard').Manager(r,'zh')
+    def current():return manager.load()['items'][0]
+    window=object()
+    with patch.object(r.extension('owner_check'),'verify',return_value=True) as check:
+        key=manager.protect(file,window)
+        file.write_bytes(b'changed')
+        row=current()
+        assert row['unread'] and row['watching']
+        check.return_value=False
+        try:manager.restore(key,row['revision'],window)
+        except ValueError:pass
+        else:raise AssertionError('Denied restoration was accepted')
+        assert file.read_bytes()==b'changed'
+        check.return_value=True
+        manager.restore(key,row['revision'],window)
+        assert file.read_bytes()==b'preserve' and current()['previous']
+        manager.remove(key,current()['revision'],window)
+        assert not current()['watching']
+        manager.purge(key,current()['revision'],window)
+        assert not manager.load()['items'] and file.read_bytes()==b'preserve'
+        assert check.call_count==5
+
 if __name__=='__main__':
-    with tempfile.TemporaryDirectory() as tmp:run(Path(tmp).resolve())
+    if len(sys.argv)==3 and sys.argv[1]=='--guard':guard(Path(sys.argv[2]))
+    else:
+        with tempfile.TemporaryDirectory() as tmp:run(Path(tmp).resolve())

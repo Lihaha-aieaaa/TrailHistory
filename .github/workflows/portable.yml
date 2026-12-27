@@ -9,10 +9,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-26]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    steps:
+    steps: &portable-checks
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -63,6 +63,10 @@ jobs:
         env:
           CLI_BIN: ${{ github.workspace }}/client-fixture/node_modules/.bin
         run: python -IB tests/clients.py
+  portable-mac:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps: *portable-checks
   replay:
     needs: portable
     # Do not schedule downloads when a source runner never produced evidence.
@@ -73,12 +77,7 @@ jobs:
         include:
           - {target: ubuntu-latest, source: Windows}
           - {target: windows-latest, source: Linux}
-          # Use Intel for architecture-independent replay. The app and full suite run on arm64.
-          - {target: macos-26-intel, source: Linux}
-          - {target: macos-26-intel, source: Windows}
-          - {target: ubuntu-latest, source: macOS}
-          - {target: windows-latest, source: macOS}
-    steps:
+    steps: &replay-checks
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -102,6 +101,19 @@ jobs:
           expected.update({'src/地图 [1].py':b'n=2\r\n','src/new.py':b'x=1\n'})
           assert files==expected
           print('Replayed 402 files byte-for-byte')
+  replay-mac:
+    needs: [portable, portable-mac]
+    runs-on: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Use Intel for architecture-independent replay. The app and full suite run on arm64.
+          - {target: macos-26-intel, source: Linux}
+          - {target: macos-26-intel, source: Windows}
+          - {target: ubuntu-latest, source: macOS}
+          - {target: windows-latest, source: macOS}
+    steps: *replay-checks
   desktop:
     strategy:
       fail-fast: false
@@ -143,6 +155,10 @@ jobs:
         run: python -IB tests/timeline_desktop.py packages/trial/TrailHistory
       - if: runner.os == 'Linux'
         run: xvfb-run -a python -IB tests/timeline_desktop.py packages/trial/TrailHistory
+      - if: runner.os != 'Linux'
+        run: python -IB tests/guard_desktop.py packages/trial/TrailHistory
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a python -IB tests/guard_desktop.py packages/trial/TrailHistory
       - name: Test owner interaction with simulated approval only
         if: runner.os != 'Linux'
         run: python -IB tests/removal_panel.py packages/trial/TrailHistory
