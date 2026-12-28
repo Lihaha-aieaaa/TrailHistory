@@ -1,5 +1,5 @@
 """Use a single upgrade path for an explicitly opened package or a verified release asset."""
-import hashlib,io,json,importlib.util,re,subprocess,sys,tempfile,time,urllib.request,zipfile
+import hashlib,io,json,importlib.util,os,re,subprocess,sys,tempfile,time,urllib.request,zipfile
 from pathlib import Path
 
 REPO='Lihaha-aieaaa/TrailHistory'
@@ -7,23 +7,28 @@ ASSET='TrailHistory-update.zip'
 MAX=4*1024*1024
 
 def version(tag):
+    if not isinstance(tag,str) or len(tag)>80:return ()
     m=re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)(?:-(beta|rc)\.(\d+))?',tag)
     if not m:return ()
     return (*map(int,m.groups()[:3]),{'beta':0,'rc':1,None:2}[m[4]],int(m[5] or 0))
 
 def candidate(records,current):
     installed=version(current)
-    if not installed:return None
+    if not installed or not isinstance(records,list):return None
     matches=[]
     for release in records:
-        tag=release['tag_name']
+        if (not isinstance(release,dict) or release.get('draft') is not False
+                or type(release.get('prerelease')) is not bool or not isinstance(release.get('assets'),list)):continue
+        tag=release.get('tag_name')
         target=version(tag)
-        if release['draft'] or not tag.startswith('v') or target<=installed:continue
+        if target<=installed or not tag.startswith('v'):continue
         if (release['prerelease'] or target[3]<2) and installed[3]==2:continue
+        url=f'https://github.com/{REPO}/releases/download/{tag}/{ASSET}'
         for asset in release['assets']:
-            url=f'https://github.com/{REPO}/releases/download/{tag}/{ASSET}'
-            if asset['name']==ASSET and asset['browser_download_url']==url and 0<asset['size']<=MAX:
-                matches.append((target,tag[1:],url,asset.get('digest') or ''))
+            if not isinstance(asset,dict) or asset.get('name')!=ASSET or asset.get('browser_download_url')!=url:continue
+            size,digest=asset.get('size'),asset.get('digest')
+            if type(size) is int and 0<size<=MAX and isinstance(digest,str) and re.fullmatch('sha256:[0-9a-f]{64}',digest):
+                matches.append((target,tag[1:],url,digest))
     return max(matches,default=None)
 
 def fetch(url):
@@ -90,7 +95,13 @@ def apply_newer(base,scheduled,host):
     cfg=json.loads((base/'settings.json').read_bytes())
     stamp=base/'update-check.txt'
     if (base/'uninstalled').exists() or (base/'maintenance').exists():return
-    if scheduled and (not cfg.get('updates') or (stamp.exists() and time.time()-stamp.stat().st_mtime<86400)):return
+    if scheduled and cfg.get('updates') is not True:return
+    if os.path.lexists(stamp):
+        info=host.regular_file(stamp)
+        if scheduled and 0<=time.time()-info.st_mtime<86400:return
+    # A failed network attempt counts towards the daily background budget.
+    # An explicit manual retry always bypasses the interval.
+    stamp.touch()
     records=json.loads(fetch(f'https://api.github.com/repos/{REPO}/releases?per_page=20'))
     item=candidate(records,cfg['version'])
     if item:
@@ -101,7 +112,6 @@ def apply_newer(base,scheduled,host):
             install(base,folder,cfg,host)
         print('Updated to',target)
     else:print('No newer compatible update')
-    stamp.touch()
 
 if __name__=='__main__':
     folder=Path(__file__).resolve().parent

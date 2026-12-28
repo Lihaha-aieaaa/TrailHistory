@@ -11,6 +11,9 @@ RESULT={'ready':'清洗完成，等待你复核。未上传。','blocked':'仍�
         'check_sent':'这份副本已有发送标记，请先核对网站。不会自动重发。',
         'retry':'上次清洗中断，约两分钟后从头重试一次。未上传。',
         'interrupted':'清洗中断，未上传。请重新选择会话进行本机清洗。','size':'清洗文本或报告超过复核限制，未上传。',
+        'format':'请检查原件格式、项目范围和结束事件。无法核对时仅保留项目索引，未上传。',
+        'decoder':'读取压缩日志需要支持 Zstandard 的 Python、Node.js 或 zstd。未上传。',
+        'version':'请核对 CommonTraces 版本和本机清洗模型。未上传。',
         'changed':'清洗期间会话发生变化，请等会话结束后重试。未上传。'}
 MODES=('关闭定期清洗','每天一次','积满指定数量','每天或积满，先到先清洗')
 
@@ -268,7 +271,15 @@ def mask_preview(page,tr,reader,result,apply):
     update()
     return w
 
-def choose(parent,tr,items,coverage,evidence,start):
+def client(r,link):
+    spec=r.extension('adapters').CLIENTS.get(link.get('agent'))
+    if not spec:return '—'
+    mode=link.get('local_launcher') or link.get('mode')
+    surface={'cli':'CLI','kimi-cli':'CLI','desktop/IDE':'Desktop / IDE','desktop':'Desktop',
+             'headless':'CLI','kimi-app':'Desktop','subagent':'Subagent'}.get(mode,'')
+    return spec.title+(' · '+surface if surface and not spec.title.endswith(surface) else '')
+
+def choose(parent,tr,items,coverage,evidence,start,*,skipped=()):
     import tkinter as tk
     from tkinter import ttk
     chooser=tk.Toplevel(parent)
@@ -286,7 +297,7 @@ def choose(parent,tr,items,coverage,evidence,start):
     chooser.configure(background=skin.lookup('TFrame','background'))
     ttk.Label(chooser,text=tr('请对照时间线选择轮次。每条对应整个会话，可能含多轮或跨项目内容。'),
               wraplength=510,justify='left').grid(row=0,column=0,columnspan=2,padx=16,pady=13,sticky='w')
-    listing=tk.Listbox(chooser,width=55,height=max(2,min(len(items),7)),exportselection=False,selectmode='browse',
+    listing=tk.Listbox(chooser,width=64,height=max(2,min(len(items),7)),exportselection=False,selectmode='browse',
                        background=paper,foreground=ink,selectbackground='#2458ac',selectforeground='white',
                        activestyle='none',borderwidth=0,highlightthickness=1)
     listing.grid(row=1,column=0,sticky='nsew',padx=(16,0))
@@ -297,7 +308,7 @@ def choose(parent,tr,items,coverage,evidence,start):
     chooser.rowconfigure(1,weight=1)
     for item in items:
         listing.insert('end','  '+time.strftime('%Y-%m-%d %H:%M',time.localtime(item['time']))+
-                       '    '+item['round']+'    '+item.get('mode','unknown'))
+                       '    '+item['round']+'    '+item['client'])
     explanation=ttk.Label(chooser,wraplength=510,justify='left')
     explanation.grid(row=2,column=0,columnspan=2,padx=16,pady=12,sticky='w')
     row=ttk.Frame(chooser)
@@ -319,6 +330,10 @@ def choose(parent,tr,items,coverage,evidence,start):
         close()
         start(turn)
     ttk.Button(row,text=tr('取消'),command=close).pack(side='left')
+    if skipped:
+        from tkinter import messagebox
+        title=tr('哪些会话未列入？')
+        ttk.Button(row,text=title,command=lambda:messagebox.showinfo(title,'\n'.join(skipped),parent=chooser)).pack(side='left',padx=8)
     submit=ttk.Button(row,text=tr('仅在本机清洗，不上传'),command=prep,style='Primary.TButton',state='disabled')
     submit.pack(side='right')
     listing.bind('<<ListboxSelect>>',describe)
@@ -398,13 +413,14 @@ def recent(parent,r,api,tr,open_review):
     ttk.Label(box,text=tr('最近 64 次本机清洗。仅本人点选才会打开副本。'),wraplength=490).pack(anchor='w',pady=5)
     area=ttk.Frame(box)
     area.pack(fill='both',expand=True,pady=6)
-    table=ttk.Treeview(area,columns=('when','round','result'),show='headings',height=9,selectmode='browse')
-    for col,title,width in [('when','时间',113),('round','轮次',128),('result','状态',202)]:
+    table=ttk.Treeview(area,columns=('when','client','round','result'),show='headings',height=9,selectmode='browse')
+    for col,title,width in [('when','时间',110),('client','客户端',163),('round','轮次',118),('result','状态',202)]:
         table.heading(col,text=tr(title))
         table.column(col,width=width)
+    names=r.extension('adapters').names()
     for i,item in enumerate(data['results']):
         table.insert('','end',iid=str(i),values=(time.strftime('%m-%d %H:%M',time.localtime(item['time'])),
-                    item['round'],tr(RESULT.get(item.get('state'),RESULT['failed']))))
+                    names.get(item.get('agent'),'—'),item['round'],tr(RESULT.get(item.get('state'),RESULT['failed']))))
     scroll=ttk.Scrollbar(area,command=table.yview)
     scroll.pack(side='right',fill='y')
     table.configure(yscrollcommand=scroll.set)

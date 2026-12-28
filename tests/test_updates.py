@@ -17,6 +17,21 @@ class Updates(unittest.TestCase):
         self.assertIsNone(update.candidate([self.release],'0.7.0'))
         self.assertIsNone(update.candidate([self.release],self.version))
         self.assertEqual(update.candidate([self.release],'0.7.0-beta.4')[1],self.version)
+
+    def test_incomplete_release_does_not_mask_a_valid_update(self):
+        current='0.7.0-beta.4'
+        later='0.7.0-beta.6'
+        sample=self.release['assets'][0]
+        entry=dict(sample,browser_download_url=sample['browser_download_url'].replace(self.version,later))
+        newer=dict(self.release,tag_name='v'+later,assets=[entry])
+        baseline=update.candidate([self.release],current)
+        for bad in (None,{},dict(newer,tag_name=None),dict(newer,draft=None),dict(newer,prerelease=None),
+                    dict(newer,assets=None),dict(newer,assets=[None]),dict(newer,assets=[dict(entry,size=True)]),
+                    dict(newer,assets=[dict(entry,digest=None)]),dict(newer,assets=[dict(entry,digest='sha256:abcd')])):
+            with self.subTest(bad=bad):
+                self.assertEqual(update.candidate([bad,self.release],current),baseline)
+        self.assertEqual(update.candidate([dict(newer,assets=[{},entry])],current)[1],later)
+
     def test_rc_is_newer_than_beta_and_older_than_final(self):
         names=['1.0.0-beta.15','1.0.0-rc.1','1.0.0-rc.11','1.0.0']
         order=list(map(update.version,names))
@@ -39,6 +54,28 @@ class Updates(unittest.TestCase):
         data=raw.getvalue()
         with self.assertRaises(ValueError):update.unpack(data,'sha256:'+hashlib.sha256(data).hexdigest(),self.version,self.path)
         self.assertFalse((self.path/'settings.json').exists())
+
+    def test_failed_scheduled_check_is_rate_limited_but_manual_retry_works(self):
+        (self.path/'settings.json').write_text(json.dumps(dict(version=self.version,updates=True)))
+        host=update.platform_host()
+        with patch.object(update,'fetch',side_effect=[OSError('offline'),b'[]']) as fetch:
+            with self.assertRaises(OSError):update.apply_newer(self.path,True,host)
+            update.apply_newer(self.path,True,host)
+            self.assertEqual(fetch.call_count,1)
+            update.apply_newer(self.path,False,host)
+            self.assertEqual(fetch.call_count,2)
+
+    def test_update_check_never_touches_a_linked_timestamp(self):
+        (self.path/'settings.json').write_text(json.dumps(dict(version=self.version,updates=True)))
+        outside=self.path/'unrelated'
+        outside.write_bytes(b'sample')
+        stamp=self.path/'update-check.txt'
+        stamp.symlink_to(outside)
+        with patch.object(update,'fetch',return_value=b'[]') as fetch:
+            with self.assertRaises(ValueError):update.apply_newer(self.path,False,update.platform_host())
+            fetch.assert_not_called()
+        self.assertTrue(stamp.is_symlink())
+        self.assertEqual(outside.read_bytes(),b'sample')
     def test_offline_downgrade_and_reinstall(self):
         (self.path/'settings.json').write_text(json.dumps(dict(version=self.version,manual=True)))
         with patch.object(update.subprocess,'run') as run:

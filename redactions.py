@@ -1,5 +1,5 @@
 """Project-local redaction jobs. No uploader, account, browser or client discovery."""
-import contextlib,datetime,json,os,re,secrets,shutil,subprocess,threading,time
+import contextlib,datetime,json,math,os,re,secrets,shutil,subprocess,threading,time
 from pathlib import Path
 
 STATE='redactions.json'
@@ -20,6 +20,9 @@ def empty():
 def valid_turn(value):
     return isinstance(value,str) and bool(ROUND.fullmatch(value))
 
+def valid_time(value):
+    return type(value)==int and 0<value<32503680000
+
 def valid_folder(job):
     return (isinstance(job.get('folder'),str) and valid_turn(job.get('round')) and
             bool(re.fullmatch(job['round']+'-[A-Za-z0-9_-]{6,40}',job['folder'])))
@@ -39,15 +42,14 @@ def read(r):
         raise ValueError('Invalid local redaction state')
     if state['mode']!='off':
         root=state.get('root_id')
-        if (type(state.get('enabled'))!=int or type(state.get('last'))!=int or
+        if (not valid_time(state.get('enabled')) or not valid_time(state.get('last')) or
                 not isinstance(root,list) or len(root)!=3 or not valid_turn(root[2]) or
                 type(root[0])!=int or type(root[1])!=int):
             raise ValueError('Unverified schedule')
     # Reject invalid consent or active ownership. Isolate individual non-authoritative
     # queue pointers so a damaged item cannot stop other independently verified jobs.
     def item(row):
-        return (isinstance(row,dict) and valid_turn(row.get('round')) and
-                type(row.get('time'))==int and 0<row['time']<32503680000)
+        return isinstance(row,dict) and valid_turn(row.get('round')) and valid_time(row.get('time'))
     waiting={k:v for k,v in state['pending'].items() if valid_turn(k) and item(v)
              and type(v.get('retry_at',0))==int}
     results=[v for v in state['results'] if item(v) and isinstance(v.get('state'),str)
@@ -63,9 +65,9 @@ def read(r):
     if job is not None and (not isinstance(job,dict) or not valid_turn(job.get('round')) or
             job.get('phase') not in BUSY or not isinstance(job.get('token'),str) or
             not re.fullmatch('[0-9a-f]{32}',job['token']) or type(job.get('automatic'))!=bool or
-            type(job.get('started'))!=int or ('folder' in job and not valid_folder(job)) or
+            not valid_time(job.get('started')) or ('folder' in job and not valid_folder(job)) or
             type(job.get('size',0))!=int or type(job.get('percent',0))!=int or
-            (job['automatic'] and (not valid_turn(job.get('key')) or type(job.get('enabled'))!=int or
+            (job['automatic'] and (not valid_turn(job.get('key')) or not valid_time(job.get('enabled')) or
                                   type(job.get('local_only'))!=bool))):
         raise ValueError('Invalid redaction job')
     return state
@@ -89,6 +91,7 @@ def edit(r):
 def finish(data,state,folder=None):
     job=data['job']
     entry=dict(round=job['round'],state=state,time=now(),automatic=job['automatic'])
+    if job.get('agent'):entry['agent']=job['agent']
     if folder:entry['folder']=folder
     if job['automatic'] and state!='retry':
         key=job['key']
@@ -132,7 +135,7 @@ def recover(r,data):
         with worker_lock(r):
             if job.get('folder'):
                 folder=r.HOME/'share'/job['folder']
-                if folder.resolve()!=folder or any(os.path.lexists(folder/f) for f in ('draft.attempt','draft.sent')):
+                if folder.resolve()!=folder or r.extension('share').attempted(folder):
                     finish(data,'check_sent')
                     return
             result=completed(r,job,data.get('generation',0))
@@ -199,6 +202,9 @@ def closed(r,link):
             return
         if any(x['round']==link['round'] for x in data['results']):return
         if (data['job'] or {}).get('round')==link['round']:return
+        if queue.get(key,{}).get('round')==link['round']:return
+        if key in queue and r.extension('share').current_round(r,link['session'])!=link['round']:return
+        if key in data.get('batch',[]):data['batch'].remove(key)
         queue[key]=dict(round=link['round'],time=now())
 
 def spawn(r,token):
@@ -216,7 +222,7 @@ def reserve(r,data,turn,automatic):
     token=secrets.token_hex(16)
     data['generation']=r.extension('share').generation(r)
     data['job']=dict(round=turn,token=token,started=now(),phase='starting',automatic=automatic)
-    if automatic:data['job'].update(enabled=data['enabled'],local_only=data.get('local_only',False))
+    if automatic:data['job'].update(agent='codex',enabled=data['enabled'],local_only=data.get('local_only',False))
     return token
 
 def launch(r,token):
@@ -234,7 +240,8 @@ def start(r,turn):
     with edit(r) as data:
         recover(r,data)
         token=reserve(r,data,turn,False)
-        data['pending'].pop(r.fingerprint(link['session']),None)
+        data['job']['agent']=link['agent']
+        if link['agent']=='codex':data['pending'].pop(r.fingerprint(link['session']),None)
     return launch(r,token)
 
 def model_slot(r):
@@ -257,18 +264,19 @@ def tick(r):
         recover(r,data)
         if data['job'] or data['mode']=='off' or data.get('root_id')!=identity(r):return
         queue=data['pending']
-        ready=[k for k,v in queue.items() if now()-v['time']>=QUIET]
+        ready={k:v['time'] for k,v in queue.items() if now()-v['time']>=QUIET}
         if not ready:return
+        # Keep an admitted turn if its last write postponed the quiet period.
         batch=[k for k in data.get('batch',[]) if k in ready]
         if not batch:
             by_time=data['mode'] in ('daily','either') and now()-data['last']>=DAY
             by_count=data['mode'] in ('count','either') and len(ready)>=data['threshold']
             if not (by_time or by_count):return
-            batch=sorted(ready,key=lambda k:queue[k]['time'])
+            batch=sorted(ready,key=ready.get)
             data['last']=now()
         # Keep the request until the receipt is durable. A delayed retry never
         # blocks the rest of the batch, nor does it need to reach the threshold again.
-        data['batch']=batch
+        data['batch']=batch+[k for k in data.get('batch',[]) if k not in ready]
         key=next((k for k in batch if queue[k].get('retry_at',0)<=now()),None)
         if key is None:return
         token=reserve(r,data,queue[key]['round'],True)
@@ -348,6 +356,7 @@ def process(r,token):
         job['phase']='locating'
     state='failed'
     folder=None
+    deferred=None
     try:
         share=r.extension('share')
         turn=job['round']
@@ -358,15 +367,18 @@ def process(r,token):
             state='skipped'
             return
         info=r.host.regular_file(source)
-        if job['automatic'] and now()-info.st_mtime<QUIET:
-            state='skipped'
-            return
         stamp=[info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns]
         if job['automatic'] and request.get('source_stat',stamp)!=stamp:
             state='changed'
             return
-        update('checking',size=info.st_size,source_stat=stamp)
-        if shutil.disk_usage(r.HOME).free<max(512*1024**2,info.st_size+128*1024**2):
+        if job['automatic'] and now()-info.st_mtime<QUIET:
+            # Stop can precede the final flush. Postpone this exact turn without
+            # consuming the one retry reserved for a genuine worker interruption.
+            deferred=min(now(),math.ceil(info.st_mtime))
+            return
+        shared=r.extension('trace_sources').shared(link['agent'],source)
+        update('checking',**({} if shared else dict(size=info.st_size,source_stat=stamp)))
+        if shutil.disk_usage(r.HOME).free<max(512*1024**2,(0 if shared else info.st_size)+128*1024**2):
             state='space'
             return
         r.extension('storage').guard(r)
@@ -376,6 +388,10 @@ def process(r,token):
         state='blocked' if summary['blocked'] else 'local' if job.get('local_only') else 'ready'
     except ValueError as exc:
         state={'检测到附件或编码数据':'media','检测到图片目录':'media','Unexpected media field':'media',
+               '原始会话格式不支持、记录未结束或跨越了已确认的范围。':'format',
+               '无法核对原始会话、所属项目或客户端权限。':'format','原始会话超过本机转换限制。':'size',
+               '跨客户端清洗需要已核验的 CommonTraces 和本机模型。':'version','请检查 CommonTraces 版本。':'version',
+               '读取 DeepSeek 压缩记录需要 zstd 或支持 Zstandard 的 Node.js。':'decoder',
                '未通过清洗检查':'unsafe','清洗未通过':'unsafe','复核文件过大':'size','文本过大，无法整份复核':'size','替换后文本过大':'size',
                '原始会话有更新，请待会话结束后重新清洗':'changed','Schedule disabled':'skipped'}.get(str(exc),'failed')
     except Exception:
@@ -384,4 +400,9 @@ def process(r,token):
     finally:
         with edit(r) as data:
             if (data['job'] or {}).get('token')==token:
-                finish(data,state,folder.name if folder else None)
+                if deferred is None:
+                    finish(data,state,folder.name if folder else None)
+                else:
+                    waiting=data['pending'].get(key)
+                    if waiting and waiting['round']==turn:waiting['time']=deferred
+                    data['job']=None

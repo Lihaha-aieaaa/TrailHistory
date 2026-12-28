@@ -466,8 +466,8 @@ class Manager:
     def load(self):
         r=self.r
         bind(r)
-        beat=r.read(r.HOME/'heartbeat.json',{})
-        active=0<=time.time()-beat.get('time',0)<16 and not (r.HOME/'paused').exists()
+        active=not (r.HOME/'paused').exists() and r.worker_state(
+                r.diagnostic(r.HOME/'heartbeat.json'),r.package_build())=='running'
         if not (r.HOME/FOLDER).exists() and not r.host.linked(r.HOME/FOLDER):return dict(active=active,items=[])
         self.observer.check()
         return dict(active=active,revision=self.observer.marker,items=[public(r,k,row) for k,row in self.observer.items.items()])

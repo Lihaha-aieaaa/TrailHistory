@@ -1,6 +1,5 @@
 """Local privacy diagnostics. No prompt log, network client or archive writer."""
 import argparse,json,os,re,subprocess
-from pathlib import Path
 
 # Do not persist the location of a rejected source. A user can request a fresh
 # diagnosis of the exact rejected delta, never an arbitrary path or stale tree.
@@ -34,12 +33,12 @@ def inspect_delta(r,locate=False):
             delta=sorted(name for name,st in now.items() if prev.get(name)!=st)
             info.update(state='blocked',pending=len(delta)+len(prev.keys()-now.keys()))
         # Do not hold the recorder lock for source reads. read_selected checks each stamp.
-        handle=Path.home().name.lower()
+        account=r.account_rule()
         for name in delta:
             if not r.allowed(name):raise ValueError('Selection changed')
             text=r.read_selected(name,now[name]).decode('utf-8')
             info['checked']+=1
-            hidden=(r.BLOCK.search(name) or not name.isprintable() or (handle and handle in name.lower()))
+            hidden=(r.BLOCK.search(name) or not name.isprintable() or (account and account.search(name)))
             file='' if hidden else name
             if hidden:
                 info['findings'].append(dict(file='',line=0,kind='filename'))
@@ -53,9 +52,8 @@ def inspect_delta(r,locate=False):
                 offset=match.start()
                 info['findings'].append(dict(file=file,line=line,kind=category(match[0])))
                 if len(info['findings'])>=LIMIT:break
-            if handle and handle in text.lower() and not any(item['file']==file for item in info['findings']):
-                num=next((n for n,s in enumerate(text.split('\n'),1) if handle in s.lower()),0)
-                info['findings'].append(dict(file=file,line=num,kind='account'))
+            if account and (match:=account.search(text)) and not any(item['file']==file for item in info['findings']):
+                info['findings'].append(dict(file=file,line=text.count('\n',0,match.start())+1,kind='account'))
             if len(info['findings'])>=LIMIT:
                 info['truncated']=True
                 break

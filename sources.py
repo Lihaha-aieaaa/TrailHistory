@@ -50,7 +50,8 @@ def kimi(base,r,state,emit,mode,cache,classify):
             session=sid if aid=='main' else 'branch-'+key(sid+aid)
             def send(turn,kind,**kwargs):
                 emit('kimi',session,turn,kind,mode if aid=='main' else 'subagent',sid if aid!='main' else '',
-                     original=dict(kind=mode,relative=path.relative_to(base).as_posix(),identity=[st.st_dev,st.st_ino]),**kwargs)
+                     original=dict(kind=mode,relative=path.relative_to(base).as_posix(),identity=[st.st_dev,st.st_ino],
+                                   since=since,cwd=Path(row['workDir']).relative_to(r.ROOT).as_posix()),**kwargs)
             models={}
             with r.host.open_source(path,expected=st) as f:
                 f.seek(cursor['offset'])
@@ -71,6 +72,9 @@ def kimi(base,r,state,emit,mode,cache,classify):
                         else:text=inp if isinstance(inp,str) else ''
                         user=aid=='main' and (o.get('origin') or {}).get('kind')=='user'
                         send(turn,'start',prompt=text if user else '',event_ms=o.get('time'))
+                    if (o.get('type')=='turn.ended' and o.get('agentId')==aid and 'turn' in cursor
+                            and str(o.get('turnId'))==str(cursor['turn'])):
+                        send(cursor.pop('turn'),'stop',event_ms=o.get('time'))
                     if o.get('type')!='context.append_loop_event':continue
                     e=o.get('event') or {}
                     if e.get('type')=='step.end':
@@ -142,6 +146,10 @@ def zcode(path,r,state,emit,classify):
         db.execute('pragma query_only=on')
         db.execute('pragma trusted_schema=off')
         direct=db.execute("select 1 from sqlite_master where type='table' and name='message'").fetchone()
+        # Older schemas have no terminal event. Continue recording, without offering an original.
+        terminal=direct and {'completed_at','status'}<={row[1] for row in db.execute('pragma table_info(turn_usage)')}
+        finish='u.completed_at,u.status' if terminal else 'NULL,NULL'
+        info=r.host.regular_file(path) if terminal else None
         rows=db.execute('select id,directory,parent_id,task_type from session where time_updated>=? and (directory=? or substr(directory,1,?)=?)',
              (state['since'],str(root),len(str(root))+1,str(root)+os.sep)).fetchall()
         for k in state.get('seen',{}).keys()-{key(row[0]) for row in rows}:del state['seen'][k]
@@ -161,10 +169,10 @@ def zcode(path,r,state,emit,classify):
             # Join the same user message once for both direct CLI and promoted
             # inputs. An optional selection never replaces the promoted text.
             if direct and not parent and mode!='subagent':
-                rows_to_read=db.execute("""select u.turn_id,u.started_at,i.kind,i.status,
+                rows_to_read=db.execute(f"""select u.turn_id,u.started_at,i.kind,i.status,
                         case when i.kind='sendText' and i.status='promoted' then json_extract(i.payload,'$.text')
                              when i.session_id is null then json_extract(m.data,'$.metadata.conversationInputIntent.text') end,
-                        json_extract(m.data,'$.contextSnapshot.envInfo.cwd'),json_extract(m.data,'$.modelSelection.modelId')
+                        json_extract(m.data,'$.contextSnapshot.envInfo.cwd'),json_extract(m.data,'$.modelSelection.modelId'),{finish}
                     from turn_usage u
                     left join session_input i on i.session_id=u.session_id and i.promoted_message_id=u.user_message_id
                     left join message m on m.id=u.user_message_id and m.session_id=u.session_id and json_valid(m.data)
@@ -172,10 +180,16 @@ def zcode(path,r,state,emit,classify):
                       and json_extract(m.data,'$.anchor.turnId')=u.turn_id
                       and json_extract(m.data,'$.metadata.conversationInputIntent.kind')='sendText'
                     where u.session_id=? and u.started_at>=?""",(sid,turn_cut))
-                for turn,ts,kind,status,text,folder,selected in rows_to_read:
+                for turn,ts,kind,status,text,folder,selected,end,outcome in rows_to_read:
                     scoped=r.accepts_directory(folder)
                     if isinstance(text,str) and (scoped or (kind=='sendText' and status=='promoted')):
-                        batch.append((ts,'p'+str(turn),turn,'start',dict(prompt=text,event_ms=ts,selected=selected if scoped else None)))
+                        start=dict(prompt=text,event_ms=ts,selected=selected if scoped else None)
+                        batch.append((ts,'p'+str(turn),turn,'start',start))
+                        if terminal and task=='interactive' and folder==cwd and scoped:
+                            start['original']=dict(kind='zcode',cwd=Path(cwd).relative_to(root).as_posix(),
+                                                   identity=[info.st_dev,info.st_ino],since=state['since'])
+                            if outcome=='completed' and type(end) is int and end>=ts:
+                                batch.append((end,'e'+str(turn),turn,'stop',dict(event_ms=end,original=start['original'])))
             else:
                 for turn,ts,text in db.execute("""select u.turn_id,u.started_at,json_extract(i.payload,'$.text')
                         from turn_usage u join session_input i on i.session_id=u.session_id and i.promoted_message_id=u.user_message_id
@@ -190,7 +204,7 @@ def zcode(path,r,state,emit,classify):
                 if file and not target:continue
                 batch.append((ts,'t'+str(call),turn,'test' if command else 'activity',dict(command=command,code=code,file=target if name not in ('Bash','Shell') else '',event_ms=ts)))
             for ts,ident,turn,event,kw in sorted(batch,key=lambda x:x[0]):
-                cursor=turns if event=='start' else seen
+                cursor=turns if event in ('start','stop') else seen
                 digest=key(ident)
                 if digest in cursor.setdefault('recent',{}):continue
                 emit('zcode',sid,turn,event,mode,parent if mode=='subagent' else '',**kw)
@@ -312,7 +326,7 @@ class Reader:
                     previous=self.active.get(file)
                     if previous and now-previous[0]<12 and previous[1]!=hint:hint=None
                     self.active[file]=(now,hint)
-                if kind in ('start','test'):r.record(agent,data,metadata_only=True)
+                if kind in ('start','test','stop'):r.record(agent,data,metadata_only=True)
                 # A delayed read of an old message must not count as a fresh client action.
                 occurred=event_ms/1000 if type(event_ms) in (int,float) and 0<event_ms<32503680000000 else None
                 now=time.time()
@@ -332,7 +346,7 @@ class Reader:
                 else:raise ValueError('Unsupported reader')
                 if latest:
                     path=r.HOME/(label+'.seen')
-                    prior=r.read(path,{}).get('occurred')
+                    prior=r.cached(path,{}).get('occurred')
                     if not (type(prior) in (float,int) and (latest['occurred'] or 0)<prior<=latest['time']+1):
                         r.write(path,latest)
                 r.notice(label)

@@ -54,6 +54,10 @@ def surfaces(key):
 def names():
     return {key:spec.short or spec.title for key,spec in CLIENTS.items() if spec.title}
 
+def harness_profile(kind,value):
+    """Only a known bundle class, never the user's profile name, paths or plugin list."""
+    if kind=='deepseek' and value in ('desktop','headless'):return value
+
 def add_flags(parser):
     parser.add_argument('--sources',action='store_true',help='Read future project prompts and tool metadata from Kimi Code and ZCode')
     for key in hooks()+optional():
@@ -155,7 +159,8 @@ def hook(kind,data,env):
     elif kind=='claude':row=claude_hook(data,env)
     else:
         # Never accept parent evidence injected via the serialized tool arguments.
-        row={k:v for k,v in data.items() if not k.startswith('_') and k!='model'}
+        row={k:v for k,v in data.items() if not k.startswith('_') and k not in ('model','harness_profile')}
+        if profile:=harness_profile(kind,data.get('harness_profile')):row['_profile']=profile
         row.update(_upstream=spec.launcher,_launcher=env.get(spec.parent_env,''),_call=env.get(spec.call_env,''))
         if kind=='codex':
             signal(row,data,'last_assistant_message')
@@ -198,6 +203,7 @@ def pulled(root,sid,turn,kind,mode,parent,prompt='',command='',code=None,output=
     data=dict(cwd=str(root),session_id=str(sid),turn_id=str(turn),event_ms=event_ms,
               session_origin=mode,parent_session=parent)
     if kind=='start':data.update(hook_event_name='UserPromptSubmit',prompt=prompt)
+    elif kind=='stop':data.update(hook_event_name='Stop')
     elif kind=='test':
         data.update(tool_name='Bash',checks=command,tool_response={
             'exit_code':code if type(code) is int else None,'tool_error':tool_error,
@@ -312,6 +318,7 @@ def google_hook(kind,data,env):
         root=data.get('rootConversationId')
         # A root conversation can be several levels above the direct caller.
         if root and root!=sid:row['session_origin']='subagent'
+        elif root==sid and workspace is not None and cwd==workspace:row['_single_root']=True
     if name[event]=='UserPromptSubmit':
         if ag and data.get('invocationNum',0)!=0:raise ValueError('Repeated invocation')
         row['prompt']=data.get('lastUserInput' if ag else 'prompt','')

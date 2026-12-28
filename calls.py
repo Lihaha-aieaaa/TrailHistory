@@ -21,6 +21,10 @@ def connect(r,parent,child,cid):
             or cid!='spawn:'+item['session']):return False
     elif (item.get('edge')!='root' or owner.get('agent')==item.get('agent')
           or item.get('pending_call')!=cid):return False
+    else:
+        adapters=r.extension('adapters')
+        if any(k not in adapters.CLIENTS or not adapters.enabled(k,r.CFG)
+               for k in (owner.get('agent'),item.get('agent'))):return False
     # Do not join a cycle, even if an old environment survived several shells.
     node=owner
     for _ in range(65):
@@ -61,16 +65,18 @@ def observe(r,cid,side,task,launcher=None,*,attempt=None):
     previous=saved.get(cid)
     row=records[cid]=records[cid].copy() if cid in records else dict(time=time.time())
     _receive(r,records,cid,side,task,launcher)
+    child=None
     if attempt and side=='parent' and not row.get('blocked') and row.get('parent')==task:
-        r.extension('invocations').observe(r,task,cid,attempt)
+        if r.extension('invocations').observe(r,task,cid,attempt) and row.get('done'):
+            child=row.get('child')
         row['attempt']=True
     if len(records)>1024:
         records=dict(sorted(records.items(),key=lambda pair:pair[1]['time'])[-1024:])
         pruned=True
     changed=row!=previous
-    if not changed and not pruned:return
+    if not changed and not pruned:return child
     r.write(path,records)
-    if changed and row.get('done'):return  # connect() already notified the graph.
+    if changed and row.get('done'):return child  # connect() already notified the graph.
     # Check unrelated rows only when a receipt expired or was evicted. An
     # ordinary shell call must not refresh the tree or the offline HTML report.
     if ((changed and (pending_spawn(cid,previous) or pending_spawn(cid,row))) or
@@ -123,11 +129,18 @@ def _receive(r,records,cid,side,task,launcher):
                     value['done']=connect(r,owner,value['child'],key)
                     if value['done']:queue.append(value['child'])
 
+def direct_child(r,link):
+    """Shared consent and identity gate for Stop and an independently timed parent receipt."""
+    catalog=r.extension('adapters')
+    return (link.get('agent')=='codex' and link.get('edge')=='call'
+            and link.get('mode')=='terminal-child' and link.get('confidence')=='confirmed'
+            and link.get('parent_agent')=='deepseek' and isinstance(link.get('rollout'),str) and link['rollout']
+            and not any(link.get(k) for k in ('child_check','interrupted','end_only','retrospective'))
+            and catalog.enabled('codex',r.CFG) and catalog.enabled('deepseek',r.CFG) and r.scope.active(r))
+
 def child_scope(r,link,data):
     """Only the first stop of an identified, direct Harness child may recover a check."""
-    if (data.get('hook_event_name')!='Stop' or link.get('closed') or link.get('agent')!='codex'
-            or link.get('edge')!='call' or link.get('confidence')!='confirmed'
-            or link.get('mode')!='terminal-child' or link.get('parent_agent')!='deepseek'
+    if (data.get('hook_event_name')!='Stop' or link.get('closed') or data.get('_bridge_revoked') or not direct_child(r,link)
             or data.get('session_id')!=link['session'] or not r.accepts_directory(data.get('cwd'))
             or r.turn_key('codex',link['session'],data['turn_id'])!=link.get('round')):return
     return Path(data['cwd'])
@@ -140,12 +153,38 @@ def complete(r,link,data):
     turn=data.get('turn_id')
     if not turn:return
     try:
-        path=r.SESSIONS/rollout
         launcher=r.fingerprint(sid)
         waiting={k for k,v in recent(r).items()
                  if not k.startswith('spawn:') and v.get('child') and v.get('launcher')==launcher and not v.get('blocked') and not v.get('done') and not v.get('parent')}
         cwd=child_scope(r,link,data)
         if not waiting and not cwd:return
+        return read_completions(r,link,waiting,turn,cwd)
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError):return
+
+def reconcile_child(r,child,parent,cid):
+    """The direct launcher returned after Stop. Retry only its confirmed, closed child."""
+    def eligible(link):
+        return (direct_child(r,link) and link.get('parent_round')==parent
+                and link.get('call_id')==cid[:16] and link.get('closed') is True)
+    link=r.relationship(child)
+    if not eligible(link):return
+    # No capture lock during the bounded read. Revalidate the exact edge before writing.
+    check=read_completions(r,link,set(),None,None)
+    if not check:return
+    with r.lock('capture.lock'):
+        current=r.relationship(child)
+        if (not eligible(current) or
+                any(current.get(k)!=link.get(k) for k in ('session','rollout','parent'))):return
+        path=r.HOME/'links'/(child+'.json')
+        raw=r.read(path)
+        r.write(path,dict(raw,child_check=check))
+
+def read_completions(r,link,waiting,turn,cwd):
+    """A late launcher has no raw child turn ID. Match the stored turn key, never a time window."""
+    late=turn is None
+    sid=link['session']
+    try:
+        path=r.SESSIONS/link['rollout']
         with r.open_rollout(path,sid) as f:
             size=os.fstat(f.fileno()).st_size
             if size>4194304:
@@ -153,12 +192,15 @@ def complete(r,link,data):
                 cwd=None  # A partial turn cannot establish a single command.
                 f.seek(size-4194304)
                 f.readline(4194304)
-            if cwd:
+            if cwd or late:
                 header=json.loads(f.readline(min(size,2097152)),object_pairs_hook=r.extension('events').unique_fields)
                 meta=header['payload']
+                if late:
+                    if not r.accepts_directory(meta.get('cwd')):return
+                    cwd=Path(meta['cwd'])
                 if (header.get('type')!='session_meta' or meta.get('id')!=sid or meta.get('source')!='exec'
                         or meta.get('cwd')!=str(cwd)):return
-            check=None
+            check=execution=None
             for line in f.read(max(0,size-f.tell())).splitlines():
                 if b'item_completed' not in line or b'CommandExecution' not in line:continue
                 try:
@@ -166,12 +208,23 @@ def complete(r,link,data):
                     payload=row['payload']
                     item=payload['item']
                     if payload.get('type')!='item_completed' or payload.get('thread_id')!=sid:continue
-                    if payload.get('turn_id')!=turn or item.get('type')!='CommandExecution':continue
+                    if item.get('type')!='CommandExecution':continue
+                    if late and turn is None:
+                        # Only the child's own session and exact local turn can qualify.
+                        value=payload.get('turn_id')
+                        if (not isinstance(value,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}',value)
+                                or r.turn_key('codex',sid,value)!=link['round']):return
+                        turn=value
+                    if payload.get('turn_id')!=turn:continue
                     cid=identifier('codex',sid,item.get('id'))
                     if cwd and row.get('type')=='event_msg':
-                        # A second execution, even an unrelated one, makes the turn ambiguous.
-                        if not cid or check is not None:cwd=None
-                        else:
+                        # Duplicate delivery is safe only for the same typed command and result.
+                        # Never include output in the comparison or in the saved evidence.
+                        identity=(cid,item.get('command'),item.get('cwd'),item.get('status'),
+                                  type(item.get('exit_code')),item.get('exit_code'))
+                        if not cid or (execution and execution!=identity):cwd=None
+                        elif not execution:
+                            execution=identity
                             check=r.extension('events').child_check(r,item,cwd)
                             if not check:cwd=None
                     if cid in waiting:
@@ -180,4 +233,4 @@ def complete(r,link,data):
                     if not waiting and not cwd:return
                 except (ValueError,TypeError,AttributeError,KeyError):cwd=None
             if cwd and os.fstat(f.fileno()).st_size==size:return check
-    except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError):return
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,RecursionError):return

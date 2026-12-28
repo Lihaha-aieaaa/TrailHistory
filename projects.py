@@ -96,6 +96,7 @@ def overview(r,records):
     # All values come from installed state. Do not inspect source folders or invoke Git.
     rows=[]
     adapters=r.extension('adapters')
+    package_build=r.package_build()
     for name,cfg in {'default':r.CFG,**records}.items():
         home=r.HOME if name=='default' else directory(r,name)
         # A torn per-project display cache cannot suppress other projects or
@@ -103,20 +104,16 @@ def overview(r,records):
         damaged=False
         def display(path):
             nonlocal damaged
-            obj=r.cached(path)
+            obj=r.cached(path) if path.name=='files.json' else r.diagnostic(path)
             if obj is None:
-                if path.exists():damaged=True
-                return {}
-            if 'time' in obj and type(obj['time']) not in (int,float):
-                damaged=True
+                if os.path.lexists(path):damaged=True
                 return {}
             return obj
         beat=display(home/'heartbeat.json')
         count=len(display(home/'files.json'))
         changed=display(home/'last.json').get('time')
-        health='running' if 0<=time.time()-beat.get('time',0)<16 else 'offline'
-        if (any(home.glob('*.issue')) or (home/'reset.json').exists()
-                or (health=='running' and beat.get('version')!=r.VERSION)):health='attention'
+        health=r.worker_state(beat,package_build)
+        if any(home.glob('*.issue')) or (home/'reset.json').exists():health='attention'
         if (home/'paused').exists():health='paused'
         if cfg.get('archived'):health='archived'
         try:readers=r.extension('client_access').readers(r,home)
@@ -131,7 +128,7 @@ def overview(r,records):
             received=[]
             for label,_ in adapters.surfaces(key):
                 stamp=display(home/(label+'.seen')).get('time')
-                if type(stamp) in (int,float) and 0<stamp<32503680000:
+                if stamp is not None:
                     seen[label]=stamp
                     received.append(stamp)
             summary.append(dict(id=key,title=adapters.CLIENTS[key].title,received=max(received,default=None)))
@@ -269,7 +266,7 @@ def dispatch(r,args):
             if not name:return parent_edit(r,args[0],event)
             target=bind(r,name)
             if target.CFG.get('archived'):return
-            with target.extension('client_access').permission(target,args[0]) as allowed:
+            with target.extension('client_access').permission(target,args[0],event=event) as allowed:
                 if not allowed:return
                 if args[0] in ('gemini','antigravity'):
                     event=adapters.google_round(target,args[0],event)

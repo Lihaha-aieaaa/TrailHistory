@@ -147,8 +147,8 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
             button(tr('立即核对并同步'),lambda:job(tr('同步中'),sync,lambda _:status.set(tr('远端已核对')+'　'+r.head()[:12])))
     if traces_only:
         ttk.Label(box,text='CommonTraces  ·  '+r.ROOT.name,style='Section.TLabel',wraplength=510).pack(anchor='w')
-        label(tr('选择已结束的 Codex 会话，在本机清洗并逐行复核。\n经你确认后，只发送无图私有草稿。'))
-    else:label(tr('CommonTraces　仅支持有原始记录的 Codex 会话'))
+        label(tr('按客户端选择已结束的会话，在本机清洗并逐行复核。\n经你确认后，只发送这一份无图私有草稿。'))
+    else:label(tr('CommonTraces　按客户端分别复核原始会话'))
     def available():
         if share.executable():return True
         if review_only:raise ValueError(tr('请先安装 CommonTraces。'))
@@ -199,7 +199,8 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
         link,folder,summary,index,scope,archive=pair
         local_only=summary.get('local_only',False)
         page=tk.Toplevel(win)
-        page.title(tr('本地复核')+' · '+r.ROOT.name+' · '+link['round'])
+        client=panel.client(r,link)
+        page.title(tr('本地复核')+' · '+r.ROOT.name+' · '+client+' · '+link['round'])
         width=min(1010,max(560,page.winfo_screenwidth()-72))
         height=min(740,max(420,page.winfo_screenheight()-106))
         page.geometry(f'{width}x{height}')
@@ -218,7 +219,7 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
         footer=ttk.Frame(page,padding=(12,6))
         footer.pack(side='bottom',fill='x')
         ttk.Button(footer,text=tr('关闭'),style='Inline.TButton',command=close).pack(side='right')
-        ttk.Label(footer,text='SHA-256  '+shown[0][:16]+'…',style='Small.TLabel').pack(side='left')
+        ttk.Label(footer,text=client+'  ·  SHA-256  '+shown[0][:16]+'…',style='Small.TLabel').pack(side='left')
         skin=ttk.Style(page)
         skin.configure('Review.Manager.TNotebook.Tab',padding=(8,8))
         skin.map('Review.Manager.TNotebook.Tab',padding=[('selected',(8,8))])
@@ -254,7 +255,7 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
                 show_line(numbers[picker.current()])
             picker.bind('<<ComboboxSelected>>',jump)
             picker.set(tr('选择要核对的行'))
-        attempted=(folder/'draft.attempt').exists()
+        attempted=share.attempted(folder)
         if attempted:note('此副本已尝试发送，请在网站核对，勿重复发送。')
         can_edit=not (superseded or summary['blocked'] or local_only or attempted)
         if can_edit:
@@ -399,18 +400,20 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
         share.require_project(r)
         if not available():return
         def load(_):
-            items=share.closed_sessions(r)
-            if not items:raise ValueError(tr('没有已结束且可核对的 Codex 会话。历史补录仅作项目证据。'))
-            data=share.plan(r,search.history(r),items)
+            skipped={}
+            items=share.closed_sessions(r,skipped)
+            reasons=search.exclusions(r,skipped,tr)
+            if not items:raise ValueError('\n'.join([tr('没有可核对的已结束会话。历史补录仅作项目证据。'),*reasons]))
+            data=share.plan(r,search.history(r),items,skipped)
             if not data['permitted']:raise ValueError(tr('请先检查 CommonTraces 目录允许及排除列表'))
-            return items,{row['round']:row for row in data['sessions']}
+            return [dict(i,client=panel.client(r,i)) for i in items],{row['round']:row for row in data['sessions']},reasons
         def ready(data):
             def request(turn):
                 previous=next((i for i in jobs.status(r)['results'] if i['round']==turn and i.get('folder')),None)
                 if previous and not yes(tr('本机清洗记录…'),tr('此轮已有清洗副本，是否仍要重新清洗？选择否将打开现有副本。')):
                     return inspect(previous['folder'])
                 start(turn)
-            panel.choose(win,tr,*data,search.evidence,request)
+            panel.choose(win,tr,*data[:2],search.evidence,request,skipped=data[2])
         job(tr('正在核对会话和项目范围'),load,ready,read_only=True)
     def inspect(name,recheck=False):
         def load(_):

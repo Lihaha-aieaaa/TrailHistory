@@ -114,11 +114,11 @@ def open_review(r,name,*,recheck=False,allow_blocked=False):
 def search(r,a):
     common=dict(format='trailhistory.privacy/1',read_only=True,session_reviewed=False)
     if a.review is not None:
-        _,_,summary,index,scope,archive=open_review(r,a.review)
+        link,_,summary,index,scope,archive=open_review(r,a.review)
         index.correlate(archive)
         # File digests bind the private UI only. Keep them out of agent-facing output.
         public={k:v for k,v in summary.items() if k not in ('report_sha256','reviewed_sha256')}
-        common.update(basis='review',trace=public,coverage=scope,scope='whole_session',
+        common.update(basis='review',agent=link['agent'],trace=public,coverage=scope,scope='whole_session',
                       archive_incomplete=not scope or bool(archive.unavailable or archive.truncated))
     else:
         index=Index()
@@ -135,6 +135,15 @@ def search(r,a):
 
 def numbers(steps,limit=12):
     return ' '.join('#'+str(n) for n in steps[:limit])+(' …' if len(steps)>limit else '') if steps else '—'
+
+SKIPPED={'open':'会话尚未结束','index_only':'仅有项目索引','disabled':'客户端未授权',
+         'branch':'分支缺少独立原件','unbound':'缺少可信的原件定位','incomplete':'缺少开始或结束事件',
+         'ambiguous':'无法确定最新轮次'}
+
+def exclusions(r,skipped,tr=str):
+    names=r.extension('adapters').names()
+    return [names[agent]+'  ·  '+'   '.join(tr(SKIPPED[key])+' × '+str(n) for key,n in sorted(counts.items()))
+            for agent,counts in sorted(skipped.items())]
 
 def evidence(row,tr=str):
     """Use the same limits and evidence labels for the terminal and desktop."""
@@ -153,6 +162,11 @@ def evidence(row,tr=str):
     elif not row['checks']:lines.append(tr('未找到验证记录。'))
     if row['changed_after_check']:
         lines.append(tr('验证之后还有改动，未见复测。')+'  '+numbers(row['edits_after_check']))
+    if related:=row.get('related'):
+        for role,name in (('parent','上级轮次'),('child','子代理轮次')):
+            targets=[x['agent']+' '+x['round'] for x in related if x['relation']==role]
+            if targets:lines.append(tr(name)+'  '+' · '.join(targets[:3])+(' …' if len(targets)>3 else ''))
+        lines.append(tr('只发送选中会话。请在备注中说明协作分工，其他会话需单独复核。'))
     return lines
 
 def describe(r,info):
@@ -161,10 +175,14 @@ def describe(r,info):
         print('仅检查项目目录规则与留档索引，未读原始会话，未上传。')
         print('项目被排除，跳过会话。' if info['excluded'] else
               '项目在允许范围内，具体会话需另行核对。' if info['permitted'] else '项目未获允许，跳过会话。')
-        print('已结束且有关联步骤的 Codex 会话',len(info['sessions']))
+        print('按客户端列出待核对的完整会话',len(info['candidates']))
+        covered={row['round'] for row in info['sessions']}
+        for row in info['candidates']:
+            if row['round'] not in covered:print(row['agent'],row['round'],'· 未找到关联步骤')
         for row in info['sessions']:
-            print('轮次',row['round'],'· 改动',row['changes'],'· 验证',row['checks'])
+            print(row['agent'],'轮次',row['round'],'· 改动',row['changes'],'· 验证',row['checks'])
             print(*evidence(row),sep='\n')
+        for line in exclusions(r,info['skipped']):print('未列入',line)
         return
     if basis=='review':
         trace=info['trace']

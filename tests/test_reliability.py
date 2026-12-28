@@ -184,6 +184,20 @@ r.watch()"""
         self.assertEqual(target.read_bytes(),previous)
         self.assertFalse(list(r.HOME.glob('.last.json.*.new')))
 
+    def test_status_ignores_broken_and_linked_diagnostic_records(self):
+        import io,contextlib
+        target=r.HOME/'private-note'
+        r.write(target,dict(time=1,note='external-sentinel'))
+        (r.HOME/'heartbeat.json').write_bytes(b'{"broken')
+        (r.HOME/'codex.seen').symlink_to(target)
+        r.write(r.HOME/'deepseek.seen',dict(time=1,action='test'))
+        with contextlib.redirect_stdout(io.StringIO()) as out:r.command(['status'])
+        text=out.getvalue()
+        self.assertIn('heartbeat.json',text)
+        self.assertNotIn('external-sentinel',text)
+        self.assertIn('deepseek.seen',text)
+        self.assertEqual(r.read(target)['note'],'external-sentinel')
+
     def test_child_ambiguity_is_not_upgraded_to_confirmed_when_sibling_is_damaged(self):
         case=dict(cwd=str(r.ROOT),session_id='parent',hook_event_name='UserPromptSubmit',prompt='example')
         r.record('deepseek',dict(case,turn_id='a'))
@@ -194,6 +208,116 @@ r.watch()"""
         entry=r.relationship(r.fingerprint('branch|c'))
         self.assertEqual(entry.get('edge'),'unresolved')
         self.assertFalse(entry.get('parent_round'))
+
+    def interrupted_addition(self):
+        write=r.write
+        def crash(path,data):
+            if path.name=='files.json':raise OSError('simulated stop after ref update')
+            write(path,data)
+        self.c.f.write_text('temporary')
+        with patch.object(r,'write',side_effect=crash),self.assertRaises(OSError):
+            r.snapshot('filesystem','local','change')
+        self.assertIn('pair-lab/maker.gd',r.git('ls-tree','-r','--name-only','main'))
+        self.c.f.unlink()
+        # Only file names in the old inventory are left. No subsequent write event.
+        self.assertEqual(r.read(r.HOME/'files.json'),r.inventory())
+
+    def test_interrupted_addition_removed_before_next_capture_cannot_survive_in_git(self):
+        self.interrupted_addition()
+        with r.lock('capture.lock'):r.reconcile()
+        r.snapshot('filesystem','local','change')
+        self.assertEqual(r.git('rev-parse','main^{tree}'),r.git('rev-parse',self.c.base+'^{tree}'))
+        self.assertEqual(r.git('rev-list','--count','main'),'3')
+        with patch.object(r,'git',side_effect=AssertionError),patch.object(r,'scan',side_effect=AssertionError):
+            self.assertIsNone(r.snapshot('filesystem','local','change'))
+
+    def test_restart_repairs_interrupted_inventory_even_without_new_file_events(self):
+        import contextlib
+        m=r.extension('monitor')
+        for watching in (False,True):
+            self.interrupted_addition()
+            if watching:
+                # Another prompt must not make an unreconciled tree look current.
+                r.round_link('codex','123456789a',dict(session_id='fixture',turn_id='1',
+                             prompt='Explain the changes'),True)
+            t=[0]
+            def wait(delay):t[0]+=delay
+            clock=type('Clock',(),dict(monotonic=lambda:t[0],time=lambda:0))
+            with patch.object(m,'time',clock),patch.object(r,'REPO',''),patch.object(
+                    r.extension('watch_backend'),'open_watcher',return_value=contextlib.nullcontext((lambda items:watching,wait,{}))):
+                m.run(r,lambda:t[0]<15)
+            self.assertEqual(r.git('rev-parse','main^{tree}'),r.git('rev-parse',self.c.base+'^{tree}'))
+            self.assertEqual(r.COUNTS['snapshots'],1)
+            self.assertLessEqual(r.COUNTS['source_scans'],1)
+            self.assertFalse((r.HOME/'watch.issue').exists())
+
+    def test_damaged_capture_warning_blocks_test_until_source_checked(self):
+        marker=r.HOME/'capture.issue'
+        for payload in (b'{"partial',b'null',b'{}',b'{"rejected":1}'):
+            with self.subTest(payload=payload):
+                marker.write_bytes(payload)
+                with self.assertRaises(r.SourceBlocked):
+                    r.snapshot('codex','local','test','pytest exit=0',metadata_only=True)
+                self.assertEqual(marker.read_bytes(),payload)
+                self.assertEqual(r.head(),self.c.base)
+                self.c.f.write_text('password'+' = "temporary fixture"')
+                with self.assertRaises(r.SourceBlocked):r.snapshot('filesystem','local','change')
+                self.assertEqual(len(r.read(marker)['rejected']),64)
+                self.c.f.unlink()
+                marker.write_bytes(payload)
+                with patch.object(r,'scan',wraps=r.scan) as scan:
+                    self.assertIsNone(r.snapshot('filesystem','local','change'))
+                    scan.assert_called_once()
+                self.assertFalse(marker.exists())
+                self.assertEqual(r.head(),self.c.base)
+
+    def test_inventory_repair_preserves_leading_spaces_in_git_names(self):
+        name=' leading.py'
+        chosen=r.ROOT/name
+        chosen.write_text('value=1')
+        r.snapshot('filesystem','local','change')
+        self.assertEqual(r.git('ls-tree','-r','-z','--name-only','main').split('\0')[0],name)
+        chosen.unlink()
+        (r.HOME/'files.json').write_bytes(b'broken')
+        r.snapshot('filesystem','local','change')
+        self.assertEqual(r.git('rev-parse','main^{tree}'),r.git('rev-parse',self.c.base+'^{tree}'))
+
+    def test_rename_counts_both_paths_like_the_timeline(self):
+        (r.ROOT/'model.js').rename(r.ROOT/'moved.js')
+        seen=[]
+        r.snapshot('filesystem','local','change',trigger=seen.extend)
+        self.assertEqual(set(seen),{'model.js','moved.js'})
+        self.assertEqual(r.read(r.HOME/'last.json')['count'],2)
+
+    def test_history_and_export_keep_git_names_without_quoting_or_line_splits(self):
+        names={'pair-lab/中文 文件.py','pair-lab/part\u2028two.py'}
+        if os.name!='nt':names.add('pair-lab/a "quote".py')
+        for name in names:(r.ROOT/name).write_text('number=1\n')
+        r.snapshot('filesystem','local','change')
+        r.snapshot('codex','local','test','pytest exit=0',metadata_only=True)
+        for name in names:(r.ROOT/name).unlink()
+        r.snapshot('filesystem','local','change')
+        for timeline in (False,True):
+            with self.subTest(timeline=timeline),patch.object(r,'git',wraps=r.git) as git:
+                steps=report.history(r,timeline=timeline)[-3:]
+                self.assertEqual(git.call_count,1)
+                for row,action in zip(steps,['A',None,'D']):
+                    self.assertEqual(set(row['files']),{action+'\t'+p for p in names} if action else set())
+                    if timeline:self.assertEqual(set(row['blobs']),names if action else set())
+
+    def test_previous_build_rejection_is_reviewed_once_even_without_source_changes(self):
+        self.c.f.write_text('eligible source previously blocked by an older rule')
+        current=r.inventory()
+        with patch.object(r,'package_build',return_value=10):
+            old_key=r.rejection_key(current)
+        marker=r.HOME/'capture.issue'
+        r.write(marker,dict(time=int(time.time()),rejected=old_key))
+        with patch.object(r,'package_build',return_value=11),patch.object(r,'scan',wraps=r.scan) as scan:
+            self.assertTrue(r.snapshot('filesystem','local','change'))
+            self.assertFalse(marker.exists())
+            self.assertIsNone(r.snapshot('filesystem','local','change'))
+            scan.assert_called_once()
+        self.assertEqual(r.git('show','main:pair-lab/maker.gd'),self.c.f.read_text())
 
     def test_repair(self):
         orig=r.write

@@ -56,10 +56,11 @@ def stop():
     if active():launch('bootout',domain+'/'+label)
 
 def health(r,since):
+    expected=r.build_id()
     for _ in range(60):
-        beat=r.read(base/'heartbeat.json',{})
-        if (beat.get('time',0)>=since and beat.get('build')==r.build_id()
-            and beat.get('version')==r.VERSION and beat.get('pid')):
+        beat=r.cached(base/'heartbeat.json',{})
+        if (type(beat.get('time')) in (int,float) and beat['time']>=since and beat.get('build')==expected
+            and beat.get('version')==r.VERSION and type(beat.get('pid')) is int and beat['pid']>0):
             os.kill(beat['pid'],0)
             return
         time.sleep(.2)

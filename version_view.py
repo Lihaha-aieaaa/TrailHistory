@@ -51,6 +51,9 @@ def client(name,role,launcher,t,names):
             'note':('留档衔接','History boundary','留存銜接'),'external':('外部工具','External tool','外部工具')}
     if name in labels:return t(*labels[name])
     label=names.get(name) or t('本地','Local','本機')
+    if name=='deepseek':
+        if launcher=='headless':label+=' CLI'
+        elif launcher=='desktop':label+=t(' 桌面',' Desktop',' 桌面')
     if name=='kimi' and role=='kimi-cli':label+=' CLI'
     if name=='kimi' and role=='kimi-app':label+=t(' 桌面',' Desktop',' 桌面')
     if name=='codex' and role=='desktop/IDE':label+=t(' 桌面/IDE',' Desktop/IDE',' 桌面/IDE')
@@ -186,8 +189,8 @@ def step(n,e,tests,group,t,names,notes,prompt,*,in_tree=False,turn_role=None):
         code=e['child_exit']
         tone='bad' if code else 'ok'
         action='child_check'
-        info.append(t('本轮执行回执','Turn execution receipt','本輪執行回條')+' · node --check')
-        result=('' if in_tree else 'node --check ')+'exit='+str(code)
+        info.append(t('本轮执行回执','Turn execution receipt','本輪執行回條')+' · '+e['child_command'])
+        result=('' if in_tree else e['child_command']+' ')+'exit='+str(code)
     if test and test['evidence']!='observed':
         info.append(t('仅为命令结果','Command result only','僅為指令結果'))
     context=''
@@ -270,10 +273,10 @@ def evidence(r,t,links=None):
         event=events[row['steps'][0]-1]
         link=links.get(row['round'],{})
         check=link.get('child_check')
-        if (event['action']=='subagent' and not event['files'] and link.get('closed') is True
+        if (event['action'] in ('subagent','prompt') and not event['files'] and link.get('closed') is True
                 and link.get('parent_agent')=='deepseek' and isinstance(check,list) and len(check)==2
-                and check[0]=='node --check' and type(check[1]) is int and abs(check[1])<=9999):
-            event['child_exit']=check[1]
+                and check[0] in r.extension('events').CHILD_LABELS and type(check[1]) is int and abs(check[1])<=9999):
+            event['child_command'],event['child_exit']=check
     tasks=r.extension('tasks').analyze(events,analysis['collaboration'])['tasks']
     groups={n:f'T{i:02}' for i,task in enumerate(tasks,1) for n in task['steps']}
     return baseline,events,names,prompts,notes,note_error,analysis,groups

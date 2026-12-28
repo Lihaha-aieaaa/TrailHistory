@@ -1,5 +1,5 @@
 """Bound local growth without removing commits, exports or review files."""
-import argparse,os,re,stat,time
+import argparse,contextlib,os,re,stat,time
 from pathlib import Path
 
 def usage(home,only=None):
@@ -37,23 +37,40 @@ def guard(r,refresh=False,*,totals=None):
         raise RuntimeError('Storage threshold reached; run storage')
     r.notice('storage')
 
+def review_references(r):
+    """Protect even older review copies outside the bounded recent list. No trace reads."""
+    data=r.extension('redactions').read(r)
+    turns={item['round'] for item in data['pending'].values()}
+    if data['job']:turns.add(data['job']['round'])
+    root=r.HOME/'share'
+    if r.host.linked(root):raise ValueError('Linked review folder')
+    if root.is_dir():
+        names=r.extension('sent_reviews').NAME
+        turns.update(p.name[:10] for p in root.iterdir() if names.fullmatch(p.name))
+    return turns
+
 def stale(r):
     cutoff=time.time()-90*86400
     keep=set(re.findall(r'\[\w+ ([0-9a-f]{10})\]',r.git('log','--format=%s','main')))
     links={}
     if any(r.host.linked(r.HOME/d) for d in ('current','links')):raise ValueError('Linked cursor folder')
-    for p in (r.HOME/'current').glob('*'):
-        if not re.fullmatch('[a-f0-9]{10}',p.name) or p.is_symlink() or not p.is_file():continue
-        row=r.read(p)
-        if p.stat().st_mtime<cutoff and set(row)=={'round'}:yield p
-        else:keep.add(row.get('round'))
+    reviews=review_references(r)
+    keep.update(reviews)
+    sessions=set()
     for p in (r.HOME/'links').glob('*.json'):
-        if p.is_symlink() or not re.fullmatch('[a-f0-9]{10}',p.stem):continue
+        if r.host.linked(p) or not re.fullmatch('[a-f0-9]{10}',p.stem):continue
         row=r.read(p)
         if row.get('round')!=p.stem:continue
         links[p.stem]=p
+        if p.stem in reviews and row.get('agent') in r.extension('trace_sources').HARNESSES and row.get('session'):
+            sessions.add(r.fingerprint(row['agent']+'|'+row['session']))
         if p.stat().st_mtime>=cutoff:keep.add(p.stem)
         keep.update(row.get(k) for k in ('parent_round','trace','candidate_parent_round') if row.get(k)!=p.stem)
+    for p in (r.HOME/'current').glob('*'):
+        if not re.fullmatch('[a-f0-9]{10}',p.name) or r.host.linked(p) or not p.is_file():continue
+        row=r.read(p)
+        if p.name not in sessions and p.stat().st_mtime<cutoff and set(row)=={'round'}:yield p
+        else:keep.add(row.get('round'))
     for k in links.keys()-keep:yield links[k]
 
 def main(r,argv):
@@ -61,7 +78,8 @@ def main(r,argv):
     p.add_argument('--compact',action='store_true',help='lossless git gc')
     p.add_argument('--prune',action='store_true',help='remove only stale cursors and unreferenced links older than 90 days')
     a=p.parse_args(argv)
-    with r.lock('push.lock'),r.lock('capture.lock'):
+    idle=r.extension('redactions').worker_lock(r) if a.prune else contextlib.nullcontext()
+    with idle,r.lock('push.lock'),r.lock('capture.lock'):
         if a.compact:
             head=r.head()
             r.git('gc','--no-prune',timeout=300)

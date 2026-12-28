@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 VERSION='1.0.0-rc.5'
-RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','milestones.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
+RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','milestones.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -105,6 +105,24 @@ def cached(path,default=None):
     except (OSError,ValueError,RecursionError):pass
     return default
 
+def diagnostic(path):
+    """Missing is normal ({}). Damaged diagnostics (None) must not hide other records."""
+    row=cached(path)
+    if row is None:return None if os.path.lexists(path) else {}
+    stamp=row.get('time')
+    if type(stamp) not in (int,float) or not 0<stamp<32503680000:return None
+    if path.name=='heartbeat.json':
+        counts=row.get('counts',{})
+        if not isinstance(counts,dict) or any(type(v)!=int or v<0 for v in counts.values()):return None
+        if any(not isinstance(row.get(k,''),str) for k in ('version','build','mode')):return None
+    return row
+
+def worker_state(beat,package_build):
+    if beat is None:return 'attention'
+    if not 0<=time.time()-beat.get('time',0)<16:return 'offline'
+    if beat.get('version')!=VERSION or beat.get('package_build')!=package_build:return 'attention'
+    return 'running'
+
 def saved_inventory():
     items=cached(HOME/'files.json')
     if items is not None and all(isinstance(v,list) and len(v)==5 and
@@ -118,7 +136,7 @@ class SourceBlocked(RuntimeError):
 
 def rejection_key(items):
     # Never persist paths or source contents from a rejected batch.
-    values=[items,CFG.get('reviewed_lines'),VERSION]
+    values=[items,CFG.get('reviewed_lines'),VERSION,package_build()]
     return hashlib.sha256(json.dumps(values,sort_keys=True).encode()).hexdigest()
 
 def execute(argv,cwd=None,timeout=60,stdin=None,*,index=None):
@@ -133,7 +151,18 @@ def execute(argv,cwd=None,timeout=60,stdin=None,*,index=None):
         err=p.stderr.decode(errors='replace').lower()
         info=[k for k in ('authentication','permission denied','not found','not permitted','could not resolve','failed to connect','rejected','denied','non-fast-forward','unable to access','shallow','timed out','403','401','404','certificate','lock','index','not a git') if k in err]
         raise RuntimeError(f'{Path(argv[0]).name} exit {p.returncode} '+','.join(info))
-    return p.stdout.decode().strip()
+    text=p.stdout.decode()
+    # NUL-delimited Git names can start with whitespace.
+    return text if '-z' in argv else text.strip()
+
+def account_rule():
+    name=Path.home().name
+    if not name:return None
+    # Short login names such as "li" occur inside everyday identifiers.
+    # Keep detecting whole tokens, filename segments and absolute home paths.
+    if name.isascii() and name.isalnum() and len(name)<=4:
+        return re.compile(r'(?<![a-z0-9])'+re.escape(name)+r'(?![a-z0-9])',re.I)
+    return re.compile(re.escape(name),re.I)
 
 def source_matches(rel,text):
     # Local secondary projects may pin reviewed detector literals and test fixtures.
@@ -164,11 +193,12 @@ def read_selected(rel,st):
     return b
 
 def copy_checked(out,items,names=None):
+    account=account_rule()
     for rel in (items if names is None else names):
         st=items[rel]
         b=read_selected(rel,st)
         s=b.decode('utf-8')
-        if blocked_source(rel,s) or BLOCK.search(rel) or Path.home().name.lower() in (s+'\n'+rel).lower():
+        if blocked_source(rel,s) or BLOCK.search(rel) or (account and (account.search(s) or account.search(rel))):
             raise SourceBlocked('sensitive pattern in selected source')
         dest=out/rel;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         dest.write_bytes(b);dest.chmod(0o700 if st[3]&0o111 else 0o600)
@@ -211,6 +241,8 @@ def reconcile():
         stamp,title=git('log','-1','--format=%at%x09%s',target).split('\t',1)
         m=re.match(r'^\[(\w+) [^]]+\] (\w+)',title)
         tool,step=m.groups() if m else ('unknown','recovered')
+        # The ref can advance before *either* derived file is written. A cursor
+        # repair is not evidence that files.json describes that tree.
         last=dict(head=target,time=int(stamp),tool=tool,step=step,count=None,recovered=True)
         write(HOME/'last.json',last)
     return last
@@ -231,8 +263,9 @@ PRIVATE_PROMPT=re.compile(r'(?i)密码|口令|密钥|隐私|学号|身份证|心
 def prompt_text(text):
     if not isinstance(text,str) or not text.strip():return ''
     text=text.replace('\r\n','\n').strip()
+    account=account_rule()
     if (len(text)>8000 or PRIVATE_PROMPT.search(text) or BLOCK.search(text)
-        or Path.home().name.lower() in text.lower()):return ''
+        or (account and account.search(text))):return ''
     try:
         with tempfile.TemporaryDirectory(dir=HOME,prefix='prompt-') as tmp:
             (Path(tmp)/'request.txt').write_text(text,encoding='utf-8')
@@ -315,7 +348,7 @@ def round_link(kind,task,data,start):
         if existing.get('accepted_prompt')==repeat:return None
     text=prompt_text(raw) if start and not child else ''
     role,group=tags(text)
-    launcher=''
+    launcher=adapters.harness_profile(kind,data.get('_profile'))
     if (start and not child and not existing and kind=='codex' and mode=='cli'
             and CFG.get('antigravity') and adapters.enabled('codex',CFG)):
         launcher=extension('process_origin').launcher()
@@ -332,6 +365,10 @@ def round_link(kind,task,data,start):
         if existing and (not start or existing.get('parent_round') or existing.get('edge')=='unresolved'):return existing
         if repeat and existing.get('accepted_prompt')==repeat:return None
         upstream=data.get('_upstream',spec.launcher)
+        # An inherited environment may outlive a bridge opt-out. Do not
+        # consult its current turn or save a pending cross-client identifier.
+        if upstream and (upstream not in adapters.CLIENTS or not adapters.enabled(upstream,CFG)):
+            upstream=''
         relation=extension('lineage').resolve(HOME,kind,sid,task,mode,parent,manual,data.get('_launcher'),
                                              matched,group,not (raw and not text),upstream,data.get('_native_round'))
         link=dict(agent=kind,session=sid,role=role,round=task,time=int(time.time()),**relation)
@@ -360,12 +397,15 @@ def round_link(kind,task,data,start):
             if edge=='call':child=True;text=''
         if not link.get('end_only'):write(active/fingerprint(kind+'|'+sid),{'round':task})
         if text or (child and not existing):
-            base=head()
+            previous=reconcile()
+            base=previous['head']
             action='prompt' if text else ('delegation-pending' if edge=='unresolved' else 'subagent')
             message=f'[{kind} {task}] {action} {link_label(link)}\n\n{text}\n'
             commit=git('commit-tree',base+'^{tree}','-p',base,stdin=message.encode())
             git('update-ref','refs/heads/main',commit,base)
-            write(HOME/'last.json',dict(head=commit,tool=kind,step=action,count=0,time=int(time.time())))
+            last=dict(head=commit,tool=kind,step=action,count=0,time=int(time.time()))
+            if previous.get('recovered'):last['recovered']=True
+            write(HOME/'last.json',last)
             if repeat and text:
                 link['accepted_prompt']=repeat
                 write(path,link)
@@ -427,7 +467,7 @@ def changed_tree(base,now,delta,removed):
         if delta:
             stage_git('--literal-pathspecs','add','-f','--pathspec-from-file=-','--pathspec-file-nul',stdin=paths_input(delta))
         tree=stage_git('write-tree')
-    paths=list(now) if not base else [p for p in git('diff','--name-only','-z',base,tree).split('\x00') if p]
+    paths=list(now) if not base else [p for p in git('diff','--no-renames','--name-only','-z',base,tree).split('\x00') if p]
     if not all(allowed(p) for p in paths):raise RuntimeError('unexpected staged path')
     return tree,paths
 
@@ -439,13 +479,23 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
             execute([GIT,'init','--bare','-b','main',str(path)])
         inventory_path=HOME/'files.json'
         if host.linked(inventory_path):raise ValueError('Linked inventory')
+        warning=HOME/'capture.issue'
+        rejected=os.path.lexists(warning)
+        key=None
+        if rejected:
+            host.regular_file(warning)
+            key=cached(warning,{}).get('rejected')
+            if metadata_only:raise SourceBlocked('source review pending')
         if metadata_only:
             if not inventory_path.is_file():raise RuntimeError('missing inventory')
             prev={}
         else:prev=saved_inventory()
-        repair=prev is None and kind!='baseline'
-        base=reconcile()['head'] if prev is not None or repair else None
+        last=reconcile() if prev is not None or kind!='baseline' else {}
+        base=last.get('head')
+        damaged=rejected and not (isinstance(key,str) and re.fullmatch('[0-9a-f]{64}',key))
+        repair=bool(base and (prev is None or last.get('recovered') or damaged))
         if repair:
+            if metadata_only:raise RuntimeError('inventory recovery pending')
             if inventory_path.exists():host.regular_file(inventory_path)
             # A damaged cache must not become an empty baseline. Recover names from the
             # archive, then re-read only selected files with every privacy check intact.
@@ -455,8 +505,7 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
         if initial is not None and (base or kind!='baseline'):raise ValueError('Unexpected initial inventory')
         if prev is None:prev={}
         now=prev if metadata_only else (initial if initial is not None else inventory())
-        rejected=read(HOME/'capture.issue',{})
-        if rejected.get('rejected') and (metadata_only or rejected['rejected']==rejection_key(now)):
+        if rejected and not damaged and key==rejection_key(now):
             # All workers and hooks share this check while holding capture.lock.
             # A passing test must not be attached to a stale, pre-rejection tree.
             err=SourceBlocked('sensitive pattern in selected source')
@@ -479,7 +528,9 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
                 raise
             if rejected:notice('capture')
             if base and not paths and action!='test':
-                write(inventory_path,now);return
+                write(inventory_path,now)
+                if last.pop('recovered',None):write(HOME/'last.json',last)
+                return
             if trigger:
                 event_info=trigger(paths)
                 if event_info:kind,task,action,details,label=event_info
@@ -493,7 +544,15 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
         if len(paths)>2:title+=f' (+{len(paths)-2})'
         if label:title+=' | '+label
         text=title+'\n\n'+details+'\n'
-        if BLOCK.search(text) or Path.home().name.lower() in text.lower():raise RuntimeError('unsafe metadata')
+        account=account_rule()
+        # Generated client/action names can coincide with a login such as
+        # "local" or "test". Only fixed test labels and numeric results are
+        # exempt here. File paths, task labels and free text are still checked.
+        if BLOCK.search(text) or (account and account.search(examples+'\n'+label)):
+            raise RuntimeError('unsafe metadata')
+        if account and account.search(details) and (action!='test' or
+                extension('events').safe_result(details,lambda name:False)!=details):
+            raise RuntimeError('unsafe metadata')
         commit=git('commit-tree',tree,*(['-p',base] if base else []),stdin=text.encode())
         git('update-ref','refs/heads/main',commit,base or '0'*40)
         if refresh:write(inventory_path,now)
@@ -580,6 +639,10 @@ def record(kind,data,metadata_only=False):
         child_check=None
         if link and extension('adapters').CLIENTS[kind].rollout and data.get('hook_event_name') in ('PostToolUse','Stop'):
             calls=extension('calls')
+            if (data.get('hook_event_name')=='Stop' and link.get('rollout')
+                    and (link.get('parent_agent')=='deepseek' or link.get('pending_call'))
+                    and 'transcript_path' in data and (not isinstance(link['rollout'],str)
+                    or data['transcript_path']!=str(SESSIONS/link['rollout']))):return
             if data.get('_spawned'):
                 with lock('capture.lock'):calls.observe(context(),'spawn:'+data['_spawned'],'parent',e[1])
             else:child_check=calls.complete(context(),link,data)
@@ -589,7 +652,9 @@ def record(kind,data,metadata_only=False):
             cid=calls.identifier(kind,sid,data.get('tool_use_id'))
             if cid and (data.get('hook_event_name')=='PreToolUse' or e[2] in ('test','shell')):
                 attempt=extension('invocations').receipt(extension('adapters'),kind,data,sid,calls.identifier) if data.get('invocation') else None
-                with lock('capture.lock'):calls.observe(context(),cid,'parent',e[1],attempt=attempt)
+                with lock('capture.lock'):
+                    finished=calls.observe(context(),cid,'parent',e[1],attempt=attempt)
+                if finished:calls.reconcile_child(context(),finished,e[1],cid)
         if data.get('hook_event_name')=='PreToolUse':
             if link:extension('launches').note_launch(context(),e[1],(data.get('tool_input') or {}).get('command'))
             return
@@ -613,7 +678,9 @@ def record(kind,data,metadata_only=False):
         # Readers record their own source timestamp and Kimi surface once in Reader.emit.
         if not metadata_only:
             now=time.time()
-            write(HOME/(kind+'.seen'),dict(time=now,occurred=now,action=e[2],mode=(link or {}).get('mode')))
+            seen=dict(time=now,occurred=now,action=e[2],mode=(link or {}).get('mode'))
+            if profile:=extension('adapters').harness_profile(kind,data.get('_profile')):seen['profile']=profile
+            write(HOME/(kind+'.seen'),seen)
         if metadata_only:
             if e[2]=='test':snapshot(*e,label=link_label(link),metadata_only=True)
             # The polling adapter tracks its own heartbeat, even for batched edits.
@@ -627,6 +694,9 @@ def record(kind,data,metadata_only=False):
         notice('hook')
     except SourceBlocked:pass  # The shared rejection is cleared only by a verified capture.
     except Exception as exc:notice('hook',exc)
+
+def package_build():
+    return cached(BASE/'manifest.json',{}).get('build')
 
 def build_id():
     h=hashlib.sha256()
@@ -701,7 +771,7 @@ def command(argv):
         print(args.action+'d')
     elif args.action=='status':
         last=cached(HOME/'last.json',{})
-        print('TrailHistory',VERSION,'build',build_id())
+        print('TrailHistory',VERSION,'build',package_build() or '-','runtime',build_id())
         print('Paused' if (HOME/'paused').exists() or (HOME/'storage.issue').exists() else 'Enabled',URL)
         print('HEAD',head()[:12],'verified remote',(synced() or '-')[:12],'files',len(saved_inventory() or {}))
         print('Last step',last.get('tool'),last.get('step'),last.get('count'),'changed files')
@@ -712,8 +782,9 @@ def command(argv):
         issues=[k+'.issue' for key in catalog.readers() for k,_ in catalog.surfaces(key)]
         for f in ('heartbeat.json',*receipts,'watch.issue','projects.issue','launches.issue','storage.issue',
                   'report.issue','sources.issue',*issues,'prompt.json','capture.issue','hook.issue','push.issue'):
-            val=read(HOME/f)
-            if val: print(f, time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(val['time'])),{k:v for k,v in val.items() if k!='time'})
+            val=diagnostic(HOME/f)
+            if val is None:print(f,'invalid diagnostic')
+            elif val:print(f,time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(val['time'])),{k:v for k,v in val.items() if k!='time'})
     elif args.action=='log':print(git('-c','core.quotepath=false','log','-20','--format=%h %as %s','--stat','main'))
     elif args.action=='traces':list_traces(args.sha,args.commontraces)
     elif args.action=='report':extension('report').build(sys.modules[__name__],args.sha,Path(args.out) if args.out else HOME/'reports',standalone=args.standalone,task_id=args.task)

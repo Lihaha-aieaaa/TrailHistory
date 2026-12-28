@@ -25,10 +25,10 @@ def list_traces(r,group=None,external=False):
         sid=link['session']
         entry=sessions.setdefault((link['agent'],sid),dict(mode=link.get('mode','harness' if link['agent']=='deepseek' else 'unknown'),parent=link.get('parent',''),n=numbers.get(sid,'-') if link['agent']=='codex' else '-',agent=link['agent'],links=[]))
         if link.get('parent'):
-            entry.update(mode=link['mode'],parent=link['parent'])
+            entry.update(mode=link['mode'],parent=link['parent'],parent_agent=link.get('parent_agent') or link['agent'])
         entry['links'].append((file.stem,link))
-    children=Counter((v['agent'],v['parent']) for v in sessions.values() if v['parent'])
-    print('CommonTraces | runtime | entry | session key | child count | round / declared role / task')
+    children=Counter((v['parent_agent'],v['parent']) for v in sessions.values() if v['parent'])
+    print('CommonTraces (Codex #) | runtime | entry | session key | child count | round / declared role / task')
     for (agent,sid),v in sessions.items():
         if v['mode']=='subagent' and not v['links']:continue
         links=[f"{key}/{entry.get('role') or '-'}/{entry.get('group') or '-'}" for key,entry in v['links']

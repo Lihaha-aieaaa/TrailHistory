@@ -1,5 +1,5 @@
 """Tools are data. Classify tests and decode result envelopes without executing them."""
-import re,json,os
+import re,json,os,shlex
 from pathlib import Path
 
 TITLE=re.compile(r'^\[([a-z][a-z0-9_-]{0,31}) ([a-f0-9]{10}|local)\] (\S+)')
@@ -114,22 +114,38 @@ def check_labels(detail):
     """Allowlisted tool names only. Do not surface paths, arguments or output."""
     return [s for s in LABELS if re.search(r'(?:^|\s)'+re.escape(s)+r'(?=\s|$)',detail)]
 
+CHILD_LABELS=('node --check','node --test','pytest','unittest')
+
 def child_check(r,item,cwd):
-    """Recognize a single direct syntax check. No output, shell evaluation or stored path."""
+    """A single direct check on a selected file. Never evaluate a shell or store its arguments."""
     if item.get('cwd') not in (str(cwd),cwd.as_uri()):return
     code=item.get('exit_code')
     if type(code) is not int or abs(code)>9999 or item.get('status')!=('failed' if code else 'completed'):return
     argv=item.get('command')
-    if not isinstance(argv,list) or not all(isinstance(v,str) for v in argv):return
+    if not isinstance(argv,list) or not 2<=len(argv)<=5 or not all(isinstance(v,str) and len(v)<=512 for v in argv):return
     if len(argv)==3 and Path(argv[0]).name in ('zsh','bash','sh') and argv[1] in ('-c','-lc'):
-        if not re.fullmatch(r'node[ \t]+--check[ \t]+[a-zA-Z0-9_./-]{1,240}',argv[2]):return
-        argv=argv[2].split()
-    if len(argv)!=3 or argv[0] not in ('node','node.exe') or argv[1]!='--check':return
-    if not re.fullmatch(r'(?:\./)?(?:[\w-]+/)*[\w-][\w.-]*\.(?:js|mjs|cjs)',argv[2]):return
-    target=cwd/argv[2]
+        if not re.fullmatch(r"""[\w./'"\t -]+""",argv[2]):return
+        try:argv=shlex.split(argv[2])
+        except ValueError:return
+    if len(argv)<2:return
+    tool=argv[0].removesuffix('.exe')
+    label=command_name(argv)
+    if label not in CHILD_LABELS:return
+    if tool=='node':
+        if len(argv)!=3 or argv[1] not in ('--test','--check'):return
+        extensions=('.js','.mjs','.cjs')
+    else:
+        if (not (tool in ('pytest','py.test') and len(argv)==2) and
+                not (re.fullmatch(r'python(?:3(?:\.\d+)?)?|py',tool) and
+                     argv[1:-1] in (['-m',label],['-IB','-m',label]) and label in ('pytest','unittest'))):return
+        extensions=('.py',)
+    name=argv[-1]
+    if (not name.endswith(extensions) or len(name)>240 or
+            not re.fullmatch(r'(?:\./)?(?:\w[\w-]*/)*\w[\w.-]*',name)):return
+    target=cwd/name
     if (not r.allowed(target.relative_to(r.ROOT).as_posix()) or not r.accepts_directory(target.parent)
             or target.is_symlink() or not target.is_file()):return
-    return ['node --check',code]
+    return [label,code]
 
 def safe_result(detail,allowed):
     """Reconstruct a bounded summary, including for older commits with free text."""
@@ -147,7 +163,7 @@ def describe(kind,data,valid,open_rollout):
     result=data.get('tool_response')
     action='tool'
     if name in ('apply_patch','edit','write','str_replace_editor','write_file'):action='edit'
-    elif name in ('shell','exec_command','exec','bash','terminal','functions.exec','write_stdin'):action='shell'
+    elif name in ('shell','exec_command','exec','bash','pwsh','terminal','functions.exec','write_stdin'):action='shell'
     if data.get('hook_event_name') in ('Stop','Interrupt'):action='stop'
     if data.get('hook_event_name')=='UserPromptSubmit':action='start'
     checks=[] if action in ('edit','start','stop') else classify(cmd,valid)

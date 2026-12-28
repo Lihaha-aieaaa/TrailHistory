@@ -130,7 +130,23 @@ trust_level="trusted"
     assert reported.get('codex')=='gpt-5',reported
     assert reported.get('claude','').startswith('claude-sonnet-'),reported
     assert 'gemini' not in reported
-    print('Three clients matched session and project, response presence only. Model IDs:',reported)
+    cmd(sys.executable,'-IB','-c',"""
+import sys
+sys.path.insert(0,sys.argv[1])
+import recorder as r
+adapter=r.extension('trace_sources')
+clients=set()
+for link in r.extension('share').closed_sessions(r):
+    kind=link['agent']
+    if kind=='codex':continue
+    path=adapter.resolve(r,link,r.accepts_directory)
+    _,_,body=adapter.read(r,link,path,r.accepts_directory)
+    assert ('Verify '+kind.title()+' fixture').encode() in body and b'placeholder' not in body
+    if kind=='gemini':assert b'<session_context>' not in body
+    clients.add(kind)
+assert clients=={'claude','gemini'},clients
+""",store)
+    print('Three clients matched session and project, Claude and Gemini manual conversion OK. Model IDs:',reported)
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp,http.server.ThreadingHTTPServer(('127.0.0.1',0),Local) as server:

@@ -258,6 +258,13 @@ class Projects(unittest.TestCase):
         r.write(self.store/'heartbeat.json',dict(version='0.7.0-beta.3',time=time.time()))
         row=json.loads(self.cmd('projects','list','--json'))[0]
         self.assertEqual(row['state'],'attention')
+        r.write(self.store/'manifest.json',dict(version=r.VERSION,build=11))
+        for build,expected in ((10,'attention'),(11,'running'),(None,'attention')):
+            beat=dict(version=r.VERSION,time=time.time(),build='abc')
+            if build is not None:beat['package_build']=build
+            r.write(self.store/'heartbeat.json',beat)
+            row=json.loads(self.cmd('projects','list','--json'))[0]
+            self.assertEqual(row['state'],expected)
         (self.store/'heartbeat.json').unlink()
         r.write(self.store/'reset.json',dict(phase='invalid'))
         self.assertEqual(json.loads(self.cmd('projects','list','--json'))[0]['state'],'attention')

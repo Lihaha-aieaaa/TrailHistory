@@ -1,6 +1,6 @@
 {
   "version": "1.0.0-rc.5",
-  "build": 10,
+  "build": 11,
   "runtime": [
     "recorder.py",
     "adapters.py",
@@ -20,6 +20,12 @@
     "report.py",
     "replay.py",
     "share.py",
+    "trace_sources.py",
+    "trace_input.py",
+    "session_store.py",
+    "zcode_trace.py",
+    "harness_trace.py",
+    "kimi_trace.py",
     "sent_reviews.py",
     "redactions.py",
     "redaction_panel.py",

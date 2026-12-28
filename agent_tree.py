@@ -279,6 +279,8 @@ def build(r,t,*,key=None,latest=False,query=None):
             title=view.candidate_label(node['hint'],t,names)
         else:
             title=names.get(source,source)
+            if source=='deepseek' and edge!='spawned':
+                title=view.client(source,None,link.get('local_launcher'),t,names)
             if edge!='spawned':title+=' · '+view.model_label(model,t)
         label=t(*EDGES[display])
         if child and edge not in ('native',):label=role+' · '+label

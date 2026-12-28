@@ -39,6 +39,15 @@ class LocalJobs(unittest.TestCase):
         r.write(r.HOME/'current'/r.fingerprint('codex|'+sid),dict(round=key))
         self.api.closed(r,link)
         return link
+    def test_manual_exact_rollout_never_discovers_siblings(self):
+        link=self.link()
+        with patch.object(self.share,'rows',side_effect=AssertionError):
+            self.assertEqual(self.share.locate(r,link),r.SESSIONS/link['rollout'])
+            self.case.allowed=False
+            with self.assertRaises(ValueError):self.share.locate(r,link)
+            self.case.allowed=True
+            r.write(r.SESSIONS/link['rollout'],dict(type='session_meta',payload=dict(id='other',cwd=str(r.ROOT))))
+            with self.assertRaises(ValueError):self.share.locate(r,link)
     def manual(self):
         self.api.start(r,self.turn)
         self.assertEqual(len(self.started),1)
@@ -74,6 +83,7 @@ class LocalJobs(unittest.TestCase):
         with patch.object(self.share,'cli',fixture):
             self.api.run(r,token)
         result,=self.api.status(r)['results']
+        self.assertEqual(result['agent'],'codex')
         self.assertEqual(result['state'],'blocked')
         folder=r.HOME/'share'/result['folder']
         self.assertFalse((folder/'checks.json').exists())
@@ -253,6 +263,41 @@ class LocalJobs(unittest.TestCase):
         self.api.tick(r)
         with patch.object(self.share,'prepare',side_effect=AssertionError):self.api.run(r,self.started[-1])
         self.assertEqual(self.api.status(r)['results'][0]['state'],'skipped')
+
+    def test_late_rollout_flush_waits_without_dropping_the_rest_of_the_batch(self):
+        self.api.configure(r,'count',2)
+        self.clock+=1
+        first=self.link(1)
+        second=self.link(2)
+        # Stop was delivered before the client flushed its final records.
+        source=r.SESSIONS/first['rollout']
+        written=self.clock+120.5
+        os.utime(source,(written,written))
+        self.clock+=601
+        self.api.tick(r)
+        with patch.object(self.share,'prepare',side_effect=AssertionError) as prep:
+            self.api.run(r,self.started[-1])
+            prep.assert_not_called()
+        state=self.api.read(r)
+        self.assertIsNone(state['job'])
+        self.assertEqual(len(state['pending']),2)
+        self.assertFalse(state['results'])
+        self.api.tick(r)
+        self.assertEqual(self.api.read(r)['job']['round'],second['round'])
+        self.api.run(r,self.started[-1])
+        self.clock+=119
+        self.api.tick(r)
+        self.assertEqual(len(self.started),2)
+        self.clock+=1
+        self.api.tick(r)
+        self.assertEqual(self.api.read(r)['job']['round'],first['round'])
+        self.api.run(r,self.started[-1])
+        self.api.tick(r)
+        state=self.api.read(r)
+        self.assertFalse(state['pending'])
+        self.assertEqual([(x['round'],x['state']) for x in state['results']],
+                         [(first['round'],'ready'),(second['round'],'ready')])
+        self.assertEqual(len(self.started),3)
 
     def test_automatic_jobs_wait_between_projects_without_skipping_a_turn(self):
         self.api.configure(r,'count',1)
@@ -476,9 +521,42 @@ class LocalJobs(unittest.TestCase):
         self.clock+=1
         self.link()
         state=self.api.read(r)
-        for field,wrong in [('mode','x'),('threshold',False),('enabled',None),('local_only',1),('root_id',None),('generation','0')]:
+        for field,wrong in [('mode','x'),('threshold',False),('enabled',None),('enabled',-1),('enabled',0),
+                            ('last',-1),('local_only',1),('root_id',None),('generation','0')]:
             r.write(r.HOME/self.api.STATE,dict(state,**{field:wrong}))
             with self.subTest(field=field),self.assertRaises(ValueError):self.api.status(r)
+        self.assertFalse(self.started)
+
+    def test_storage_prune_retains_old_review_links_pending_and_current_turns(self):
+        self.api.configure(r,'count',2)
+        self.clock+=1
+        waiting=self.link(11)
+        old=self.link(12)
+        # Existing on-disk reviews may have rolled off the recent-results list.
+        review=r.HOME/'share'/(old['round']+'-fixture')
+        review.mkdir()
+        (review/'local.json').write_text('{}')
+        with self.api.edit(r) as data:data['pending'].pop(r.fingerprint(old['session']))
+        newer=self.link(13,sid=old['session'],interrupted=True)
+        orphan=self.link(14,interrupted=True)
+        for root in ('current','links'):
+            for p in (r.HOME/root).iterdir():os.utime(p,(1,1))
+        with patch.object(r,'git',return_value=''),patch.object(r,'open_rollout',side_effect=AssertionError):
+            targets=set(r.extension('storage').stale(r))
+        for link in (waiting,old,newer):
+            self.assertNotIn(r.HOME/'links'/(link['round']+'.json'),targets)
+            self.assertNotIn(r.HOME/'current'/r.fingerprint('codex|'+link['session']),targets)
+        self.assertIn(r.HOME/'links'/(orphan['round']+'.json'),targets)
+
+    def test_pending_older_than_enablement_does_not_clean_after_permission_damage(self):
+        self.api.configure(r,'count',1)
+        self.clock+=1
+        self.link(1,born=self.clock-2000)
+        state=self.api.read(r)
+        state['enabled']=-1
+        r.write(r.HOME/self.api.STATE,state)
+        self.clock+=601
+        with self.assertRaises(ValueError):self.api.tick(r)
         self.assertFalse(self.started)
 
     def test_resumed_file_after_interruption_does_not_automatically_replay(self):
@@ -516,6 +594,31 @@ class LocalJobs(unittest.TestCase):
         self.assertIn(other['round'],[row['round'] for row in rows])
         self.assertNotIn(broken['session'],[row['session'] for row in rows])
         with self.assertRaises(ValueError):self.share.require_closed(r,broken)
+
+    def test_duplicate_stop_keeps_original_quiet_period(self):
+        self.api.configure(r,'count',1)
+        self.clock+=1
+        first=self.link(1)
+        self.clock+=501
+        self.api.closed(r,first)
+        self.clock+=100
+        self.api.tick(r)
+        self.assertEqual(len(self.started),1)
+        self.api.run(r,self.started[0])
+        self.assertEqual(self.api.read(r)['results'][0]['state'],'ready')
+
+    def test_late_stop_from_old_turn_cannot_replace_pending_current_turn(self):
+        self.api.configure(r,'count',1)
+        self.clock+=1
+        first=self.link(1)
+        self.clock+=1
+        second=self.link(2,sid=first['session'])
+        self.api.closed(r,first)
+        self.clock+=601
+        self.api.tick(r)
+        self.assertEqual(self.api.read(r)['job']['round'],second['round'])
+        self.api.run(r,self.started[-1])
+        self.assertEqual(self.api.read(r)['results'][0]['state'],'ready')
 
     def test_interrupt_on_first_item_keeps_batch_and_cleans_second_first(self):
         self.api.configure(r,'count',2)

@@ -142,7 +142,9 @@ def trial(src,prior,version,mode):
                 mode='legacy feed skipped + bundle'
                 upgrade_ui(src,version)
         else:upgrade_ui(src,version)
-        wait(lambda:all(read(where/'heartbeat.json').get('version')==target for where in (store,extra)))
+        expected_build=read(src/'manifest.json')['build']
+        wait(lambda:all((beat:=read(where/'heartbeat.json')).get('version')==target and
+                        beat.get('package_build')==expected_build for where in (store,extra)))
         assert read(store/'manifest.json')==read(src/'manifest.json')
         assert read(store/'settings.json')==dict(cfg,version=target,scope_types={'app.js':'file','src':'directory'})
         registry['second']['scope_types']={'other.js':'file'}
@@ -179,7 +181,9 @@ def main(src,jobs):
                            ('1.0.0-rc.5','aabc712ed401f201216a496ac4fb92a477a81b7f'),
                            ('1.0.0-rc.5','93ea9de541f3907adefd99d47a9a57f6e5547144'),
                            ('1.0.0-rc.5','3f7efb635fb81b9f7a585d1bf340c1e49b6e5bf2'),
-                           ('1.0.0-rc.5','1df102da22eda48247ebd5e574060049afba8a7b')]
+                           ('1.0.0-rc.5','1df102da22eda48247ebd5e574060049afba8a7b'),
+                           ('1.0.0-rc.5','0ce9097e6824fdf706f7171924f101322d9e6358'),
+                           ('1.0.0-rc.5','e83e60546ca1efbef9f02523522786bb66ffc9d1')]
     def check(entry):
         version,commit=entry
         with tempfile.TemporaryDirectory() as tmp:

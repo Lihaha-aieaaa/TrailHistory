@@ -28,6 +28,42 @@ try {
     messages:[{role:"user",source:{kind:"user"},content:[{type:"text",text:"fixture"}]}]},next);
   assert.equal(await call(session,1),"continued");
   assert.equal(rows()[0].prompt,"fixture");
+  assert.ok(!("harness_profile" in rows()[0]));
+  // The market entry and a manual YAML registration can coexist by mistake.
+  // Only one recorder should own a host, even while the first one is mounting.
+  const scoped=await import(pathToFileURL(join(dir,"bridge.mjs"))+"?second");
+  function profile(bundles){
+    const services=new Map([["profileContext",{startedBundles:bundles,name:"private-name",dir:"private-dir"}]]);
+    const live=[];
+    const mount=mod=>mod.apply({
+      get:k=>services.get(k),
+      provide:(k,v)=>{assert.ok(!services.has(k));services.set(k,v);},
+      workingDirectory:{get:s=>s.header.cwd},
+      on:(name,fn)=>{if(name==="agent/pre-step")live.push(fn);}
+    });
+    mount(plugin);
+    mount(scoped);
+    assert.equal(live.length,1);
+    return live[0];
+  }
+  const desktop="@deepseek-ai/dsh-desktop-host",cli="@deepseek-ai/dsh-headless";
+  const verifyProfiles=async()=>{
+    for(const [bundles,expected] of [[[desktop],"desktop"],[[cli],"headless"],[[desktop,cli],undefined],
+      [["@private/other"],undefined],[null,undefined]]){
+      const emit=profile(bundles);
+      const before=rows().length;
+      await emit({agent:{session},turn:22,messages:[
+        {role:"assistant",content:[{type:"text",text:"private-reply"},{type:"thinking",text:"private-thought"}]},
+        {role:"user",source:{kind:"system"},content:[{type:"text",text:"private-injection"}]},
+        {role:"user",source:{kind:"user"},content:[{type:"text",text:"profile check"},
+          {type:"reasoning",text:"private-reasoning"},{type:"image",text:"private-image"}]}]},next);
+      assert.equal(rows().length,before+1);
+      const last=rows().at(-1);
+      assert.equal(last.harness_profile,expected);
+      assert.equal(last.prompt,"profile check");
+      assert.doesNotMatch(JSON.stringify(last),/private-|@private|@deepseek-ai/);
+    }
+  };
   const sub={id:"b",header:{origin:"subagent",parentSession:"session-a",cwd:root}};
   await call(sub,2);await call(sub,2);
   assert.equal(rows().length,2);
@@ -104,8 +140,23 @@ try {
   assert.equal(rows().at(-1).tool_response.denied,false);
   assert.equal(rows().at(-1).tool_response.exit_code,0);
   const background=await launch(command,{session},{background:true});
+  assert.doesNotMatch(JSON.stringify(rows().at(-1)),/private-marker/);
   await hooks["tools/post-execute"](background,{value:{kind:"promoted"}},next);
   assert.ok(!rows().at(-1).invocation);
+  assert.doesNotMatch(JSON.stringify(rows().at(-1)),/private-marker/);
+  // A reload/eviction can leave only PostToolUse. Never fall back to
+  // forwarding a Codex prompt or fabricate a new attempt in that case.
+  await fail({agent:{session},name:"bash",token:{},arguments:{command}});
+  assert.ok(!rows().at(-1).invocation);
+  assert.doesNotMatch(JSON.stringify(rows().at(-1)),/private-marker|private-output/);
+  await hooks["tools/post-execute"]({agent:{session},name:"bash",arguments:{command:"node --test"}},
+    {value:{exitCode:1},content:[
+      {type:"text",text:"private-output\n# tests 3\n# pass 2\n# fail 1\n# skipped 0\nprivate-marker"},
+      {type:"reasoning",text:"private-reasoning"}]},next);
+  const safe=rows().at(-1);
+  assert.equal(safe.tool_response.exit_code,1);
+  assert.doesNotMatch(JSON.stringify(safe),/private-/);
+  assert.match(safe.tool_response.output,/# tests 3[\s\S]*# fail 1/);
   const conflicting={agent:{session},name:"shell",arguments:{command:"pytest"}};
   await hooks["tools/post-execute"](conflicting,{value:{exitCode:0,exit_code:1}},next);
   assert.equal(rows().at(-1).tool_response.exit_code,null);
@@ -160,6 +211,21 @@ try {
   const done=exec=>hooks["tools/post-execute"](exec,{value:{}},next);
   const latest=()=>rows().at(-1);
   const first=rows().length;
+  // Context access in Harness is not permission to record replies or reasoning.
+  assert.equal(hooks["agent/assistant-stream"],undefined);
+  const guarded={session:{id:"context",header:{cwd:src}}};
+  const hidden={type:"reasoning",get text(){throw new Error("unexpected reasoning access");}};
+  let inspected=false;
+  await hooks["agent/pre-step"]({agent:guarded,turn:1,messages:[
+    {role:"assistant",get content(){inspected=true;return [{type:"text",text:"private-reply"}];}},
+    {role:"user",source:{kind:"tool"},content:[{type:"text",text:"private-tool"}]},
+    {role:"user",source:{kind:"user"},content:[hidden,{type:"text",text:"visible prompt"}]},
+  ]},next);
+  assert.equal(inspected,false);
+  assert.equal(rows().length,first+1);
+  assert.equal(latest().prompt,"visible prompt");
+  assert.doesNotMatch(JSON.stringify(latest()),/private-reply|private-tool|reasoning/);
+  const beforeSelection=rows().length;
   await step(mainAgent,11,"deepseek-v4-flash",true);
   assert.equal(latest().model,"deepseek-v4-flash");
   await step(childAgent,11,"claude-sonnet-4-6");
@@ -167,7 +233,7 @@ try {
   assert.equal(latest().prompt,"");
   const slow=tool(mainAgent);
   await hooks["tools/pre-execute"](slow,next);
-  assert.equal(rows().length,first+2);
+  assert.equal(rows().length,beforeSelection+2);
   await step(mainAgent,11,"deepseek-v4-pro");
   await done(tool(mainAgent));
   assert.equal(latest().model,"deepseek-v4-pro");
@@ -184,16 +250,29 @@ try {
   assert.ok(!("model" in latest()));
   await done(tool(mainAgent));
   assert.equal(latest().model,"gpt-5.4");
-  const started={...tool(mainAgent),name:"shell",arguments:{command:"codex exec fixture"}};
+  const started={...tool(mainAgent),token:Symbol("dsh.tool.execution"),name:"shell",arguments:{command:"codex exec fixture"}};
   await hooks["tools/pre-execute"](started,next);
   assert.equal(latest().model,"gpt-5.4");
   await hooks["agent/pre-step"]({agent:mainAgent,turn:12},next);
-  await done(started);
+  await done({...started});
   assert.equal(latest().model,"gpt-5.4");
+  const delayed=await launch(command,mainAgent);
+  const delayedID=shell.resolve(delayed).DSH_TRAIL_CALL;
+  await step(mainAgent,13,"deepseek-chat",true);
+  await done({...delayed});
+  assert.equal(latest().turn_id,"12");
+  assert.equal(latest().tool_use_id,delayedID);
+  assert.equal(shell.resolve(delayed).DSH_TRAIL_CALL,undefined);
+  await hooks["agent/pre-step"]({agent:mainAgent,turn:13},next);
   await done(tool(mainAgent));
   assert.ok(!("model" in latest()));
   await step(mainAgent,13,"deepseek-chat",true);
   assert.equal(latest().model,"deepseek-chat");
+  const foreign=await launch(command,mainAgent);
+  const size=rows().length;
+  await done({...foreign,agent:childAgent});
+  assert.equal(rows().length,size);
+  assert.deepEqual(shell.resolve(foreign),{});
   await step(mainAgent,14,"deepseek-flash",true);
   assert.equal(latest().model,"deepseek-flash");
   await step(mainAgent,24,"gpt-6.3-astra",true);
@@ -257,5 +336,16 @@ try {
   const closedCount=rows().length;
   await fresh.close();
   assert.equal(rows().length,closedCount);
+  await verifyProfiles();
+  const pwsh={name:"pwsh",token:Symbol(),agent:mainAgent,
+    arguments:{command:"& 'C:\\Program Files\\Codex\\codex.exe' exec --sandbox read-only 'private-pwsh'"}};
+  await hooks["tools/pre-execute"](pwsh,next);
+  assert.equal(latest().invocation?.target,"codex");
+  await fail(pwsh);
+  assert.equal(latest().tool_response.denied,true);
+  assert.doesNotMatch(JSON.stringify(latest()),/private-pwsh|private-output/);
+  const multi=await launch("codex exec 'one' & echo other");
+  await fail(multi);
+  assert.ok(!latest().invocation);
   console.log("Routing, subagents, invocation IDs, model isolation and reload continuity OK");
 } finally {rmSync(dir,{recursive:true,force:true});}

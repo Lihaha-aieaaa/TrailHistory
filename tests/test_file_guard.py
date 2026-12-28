@@ -35,6 +35,14 @@ class Protection(unittest.TestCase):
         return self.item()
     def item(self):
         return next(i for i in self.module.load()['items'] if i['id']==self.id)
+    def test_corrupt_watch_status_does_not_make_backups_inaccessible(self):
+        item=self.add()
+        for raw in (b'{"broken',b'{"time":"yesterday"}',b'[]'):
+            (r.HOME/'heartbeat.json').write_bytes(raw)
+            view=self.module.load()
+            self.assertFalse(view['active'])
+            self.assertEqual(view['items'][0]['id'],item['id'])
+            self.assertEqual(self.file.read_bytes(),self.content)
     def op(self,action,item=None):
         item=item or self.item()
         return getattr(self.module,action)(self.id,item['revision'],self.window)

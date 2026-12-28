@@ -57,9 +57,9 @@ function externalEdit(cwd,kind,exec,session){
 }
 // Recognize a single, foreground invocation. Never interpret the command or
 // forward its arguments. Other shells still use normal two-sided receipts.
-function directCodex(cmd) {
+function directCodex(cmd,pwsh) {
   if(typeof cmd!=="string" || cmd.length>16384 || /[\r\n\0]/.test(cmd))return false;
-  const line=cmd.trim().replace(/\s*<\s*(?:\/dev\/null|NUL)\s*$/i,"");
+  const line=pwsh ? cmd.trim().replace(/^&[ \t]+/,"") : cmd.trim().replace(/\s*<\s*(?:\/dev\/null|NUL)\s*$/i,"");
   const match=/^(?:"(?:[^"\x60]*[\\/])?codex(?:\.exe|\.cmd)?"|'(?:[^']*[\\/])?codex(?:\.exe|\.cmd)?'|(?:[^\s"';&|<>()\x60]*[\\/])?codex(?:\.exe|\.cmd)?)\s+(?:exec|e)\s+(.+)$/i.exec(line);
   if(!match || /\$\(|\$\{|[\x60]/.test(line.split(/\s+(?:exec|e)\s+/i,1)[0]))return false;
   // Allow shell punctuation inside a quoted prompt, but not pipelines,
@@ -67,6 +67,18 @@ function directCodex(cmd) {
   const args=match[1].replace(/'(?:[^']*)'|"(?:\\.|[^"\\$\x60])*"/g,"Q");
   return !/['"$\x60;&|<>()#\\]/.test(args) &&
     !/(?:^|\s)(?:--help|--version|-h|-V)(?:\s|$)|^help(?:\s|$)/.test(args);
+}
+// The recorder only uses the last four test counters. Keep the rest of
+// terminal output (and all non-text blocks) inside the Harness process.
+function testCounters(content) {
+  if(!Array.isArray(content))return "";
+  let tail="";
+  for(let i=content.length-1;i>=0 && tail.length<6000;i--){
+    const block=content[i];
+    if(block?.type==="text" && typeof block.text==="string")
+      tail=(block.text.slice(-6000)+"\n"+tail).slice(-6000);
+  }
+  return (tail.match(/(?:ℹ|#) (?:tests|pass|fail|skipped) \d{1,6}\b/g)??[]).slice(-4).join("\n");
 }
 function status(result) {
   const v=result.value??{};
@@ -79,7 +91,22 @@ function status(result) {
   };
 }
 export function apply(ctx){
+  // Cordis removes provisions at disposal. A loader and a manual patch can
+  // import different revisions of this module in the very same host.
+  if(ctx.get?.("trailHistoryBridge",false))return;
+  ctx.provide?.("trailHistoryBridge",true);
+  const bundles=ctx.get?.("profileContext")?.startedBundles;
+  const desktop=Array.isArray(bundles) && bundles.includes("@deepseek-ai/dsh-desktop-host");
+  const headless=Array.isArray(bundles) && bundles.includes("@deepseek-ai/dsh-headless");
+  const profile=desktop===headless ? undefined : desktop ? "desktop" : "headless";
   const turns=new WeakMap(),steps=new WeakMap(),inFlight=new WeakMap(),tickets=new Map();
+  // Harness keeps the opaque token when a middleware copies the envelope.
+  // Only weak keys are safe here. Older hosts may supply just the execution.
+  function executionKey(exec){
+    const token=exec.token;
+    return (token && typeof token==="object") ||
+      (typeof token==="symbol" && Symbol.keyFor(token)===undefined) ? token : exec;
+  }
   // Scope these to one registration. Never keep prompts or tool outputs for replay.
   const open=new Map(),writes=new Set();
   // Session-scoped equality only. Keys die on reload. Keep neither the
@@ -87,8 +114,8 @@ export function apply(ctx){
   const comparisonKey=randomUUID(),failed=new Map();
   function ticket(exec,session,cwd,cmd) {
     const item={id:randomUUID()};
-    if(!/^(?:bash|shell|exec|exec_command|terminal)$/i.test(exec.name) ||
-       exec.arguments?.background || exec.arguments?.run_in_background || !directCodex(cmd))return item;
+    if(!/^(?:bash|pwsh|shell|exec|exec_command|terminal)$/i.test(exec.name) ||
+       exec.arguments?.background || exec.arguments?.run_in_background || !directCodex(cmd,/^pwsh$/i.test(exec.name)))return item;
     const key=createHmac("sha256",comparisonKey).update(JSON.stringify(
       [stamp,session.id,cwd,exec.arguments?.workdir??"",cmd.trim()])).digest("hex");
     item.invocation={target:"codex"};
@@ -163,13 +190,17 @@ export function apply(ctx){
         if(failed.size>=128)failed.delete(failed.keys().next().value);
         failed.set(item.key,{time:Date.now(),id:item.id});
       }
+      // Background launches and completions after a reload may have no
+      // invocation. They still carry private arguments, never test scripts.
+      const hideCommand=item?.invocation || directCodex(cmd,/^pwsh$/i.test(exec.name));
       const msg={cwd,tool_use_id:item?.id,invocation:item?.invocation,prompt:origin==="subagent"?"":prompt,session_origin:origin,
+        harness_profile:profile,
         parent_session:origin==="subagent"?session.header?.parentSession:undefined,session_id:String(session.id),
         turn_id:String(step.turn??0),model:step.session===session?step.model:undefined,
-        hook_event_name:kind,tool_name:exec.name,tool_input:{command:!item?.invocation && typeof cmd==="string"?cmd.slice(0,4096):"",
+        hook_event_name:kind,tool_name:exec.name,tool_input:{command:!hideCommand && typeof cmd==="string"?cmd.slice(0,4096):"",
           path:arg.path,file_path:arg.file_path,workdir:arg.workdir},
-        tool_response:item?.invocation?outcome:{exit_code:outcome.exit_code,tool_error:outcome.tool_error,
-          output:(result.content??[]).filter(c=>c.type==="text").map(c=>c.text).join("\n").slice(-6000)}};
+        tool_response:hideCommand?outcome:{exit_code:outcome.exit_code,tool_error:outcome.tool_error,
+          output:cmd?testCounters(result.content):""}};
       if(kind==="Stop"){
         if(open.get(msg.session_id)?.turn_id===msg.turn_id)open.delete(msg.session_id);
       }else if(Number.isSafeInteger(step.turn) && step.turn>=0 && turns.get(session)===step.turn){
@@ -209,7 +240,7 @@ export function apply(ctx){
   });
   ctx.on("tools/pre-execute",async(exec,next)=>{
     // A late completion still belongs to the step that dispatched it.
-    if(exec.agent?.session)inFlight.set(exec,current(exec.agent));
+    if(exec.agent?.session)inFlight.set(executionKey(exec),current(exec.agent));
     const cmd=exec.arguments?.command??exec.arguments?.cmd??exec.arguments?.script;
     if(typeof cmd==="string" && /(?:^|[\s/\\;&|'"])(?:codex|dsh|kimi|zcode|claude|gemini|antigravity|agy)(?:\.exe|\.cmd)?(?:[\s'"]|$)/i.test(cmd)){
       await notify(exec.agent,"PreToolUse",{exec});
@@ -217,8 +248,12 @@ export function apply(ctx){
     return next();
   });
   ctx.on("tools/post-execute",async(exec,result,next)=>{
-    const step=inFlight.get(exec);
-    inFlight.delete(exec);
+    const key=executionKey(exec),step=inFlight.get(key);
+    inFlight.delete(key);
+    if(step?.session && step.session!==exec.agent?.session){
+      tickets.delete(exec.token??exec);
+      return next();
+    }
     if(!readOnly.has(String(exec.name).toLowerCase()))await notify(exec.agent,"PostToolUse",{exec,result,step});
     tickets.delete(exec.token??exec);
     return next();

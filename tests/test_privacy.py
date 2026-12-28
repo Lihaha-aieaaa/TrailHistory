@@ -40,6 +40,32 @@ class Diagnose(unittest.TestCase):
         with patch.object(r.host,'open_source',wraps=r.host.open_source) as reader:
             self.assertEqual(self.query(True)['state'],'changed')
             self.assertNotIn(self.p.f,[call.args[0] for call in reader.call_args_list])
+    def test_short_login_not_matched_inside_normal_words(self):
+        for user in ('a','li','dev','test'):
+            home=r.HOME.parent/user
+            with self.subTest(user=user),patch.object(Path,'home',return_value=home):
+                text='Check latest development list for '+str(len(user))
+                self.p.f.write_text(text)
+                r.snapshot('filesystem','local','change')
+                self.assertEqual(r.git('show','main:pair-lab/maker.gd'),text)
+                self.assertEqual(r.prompt_text(text),text)
+                self.assertEqual(r.prompt_text('By: '+user.upper()),'')
+                self.p.f.write_text('latest development list\nowner="'+user.upper()+'"')
+                self.block()
+                self.assertEqual(self.query(True)['findings'],[dict(file='pair-lab/maker.gd',line=2,kind='account')])
+                self.p.f.write_text('selected')
+                r.snapshot('filesystem','local','change')
+        with patch.object(Path,'home',return_value=r.HOME.parent/'sampleaccount'):
+            self.assertFalse(r.prompt_text('prefixsampleaccountsuffix'))
+
+    def test_fixed_archive_labels_are_not_private_login_names(self):
+        for user in ('test','local','codex','file'):
+            with self.subTest(user=user),patch.object(Path,'home',return_value=r.HOME.parent/user):
+                self.assertTrue(r.snapshot('codex','local','test','node --test exit=0'))
+                self.assertFalse(r.prompt_text('owner='+user))
+                with self.assertRaisesRegex(RuntimeError,'unsafe metadata'):
+                    r.snapshot('codex','local','test','node --test exit=0 '+user)
+
     def test_windows_path_and_handle_metadata_must_each_be_stable(self):
         from types import SimpleNamespace
         path=self.p.f

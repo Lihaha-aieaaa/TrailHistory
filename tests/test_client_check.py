@@ -83,12 +83,57 @@ class Checks(unittest.TestCase):
         (r.HOME/'paused').touch()
         self.assertEqual(self.check()['state'],'paused')
 
+    def test_harness_surface_requires_allowlisted_per_event_evidence(self):
+        self.case.change('--enable','deepseek')
+        for profile,label in (('headless','CLI'),('desktop','桌面'),('private-profile',''),(None,'')):
+            data=dict(cwd=str(r.ROOT),session_id='probe',turn_id='1',hook_event_name='PostToolUse',
+                      harness_profile=profile,tool_name='bash',tool_input=dict(command='pwd'))
+            with patch.object(r,'snapshot'):
+                r.record('deepseek',r.extension('adapters').hook('deepseek',data,{}))
+            row=self.check()['clients']['deepseek']
+            self.assertEqual(row['surface'],label)
+            self.assertIsNotNone(row['received'])
+            self.assertNotIn('private-profile',str(r.read(r.HOME/'deepseek.seen')))
+        r.write(r.HOME/'deepseek.seen',dict(time=time.time(),action='start',mode='cli'))
+        self.assertFalse(self.check()['clients']['deepseek']['mode'])
+    def test_damaged_heartbeat_or_receipt_does_not_hide_other_clients(self):
+        self.case.change('--enable','deepseek')
+        now=time.time()-1
+        r.write(r.HOME/'deepseek.seen',dict(time=now,action='test'))
+        for raw in (b'{"broken',b'[]',b'{"time":NaN}',b'{"time":1e90}',b'{"time":true}'):
+            with self.subTest(raw=raw):
+                for name in ('heartbeat.json','codex.seen'):(r.HOME/name).write_bytes(raw)
+                result=self.check()
+                self.assertEqual(result['state'],'attention')
+                self.assertIsNone(result['clients']['codex']['received'])
+                self.assertTrue(result['clients']['codex']['issue'])
+                self.assertEqual(result['clients']['deepseek']['received'],now)
+                row=self.case.overview()
+                self.assertEqual(row['state'],'attention')
+                json.dumps(row,allow_nan=False)
+                text=self.case.change()
+                self.assertIn('deepseek 最后收到',text)
+                self.assertIn('codex 读取异常',text)
+                self.assertEqual((r.HOME/'codex.seen').read_bytes(),raw)
+
+    def test_check_uses_same_release_number_as_project_list_without_hashing_runtime(self):
+        r.write(r.BASE/'manifest.json',dict(version=r.VERSION,build=11))
+        for extra in (dict(counts='bad'),dict(counts=dict(source_reads=float('nan'))),dict(mode=[])):
+            r.write(r.HOME/'heartbeat.json',dict(time=time.time(),version=r.VERSION,package_build=11,**extra))
+            self.assertEqual(self.check()['state'],'attention')
+            self.assertIsNone(self.case.overview()['counts'])
+        for number,expected in ((10,'attention'),(11,'running')):
+            r.write(r.HOME/'heartbeat.json',dict(time=time.time(),version=r.VERSION,package_build=number))
+            self.assertEqual(self.check()['state'],expected)
+            self.assertEqual(self.case.overview()['state'],expected)
+
     def test_delayed_client_log_is_not_a_live_event(self):
         self.case.change('--enable','kimi')
         first=self.check()
         reader=self.case.sources.Reader(r,self.home)
         def emit(path,rec,state,send,mode,*_):
             if mode=='kimi-cli':send('kimi','session','t','test',mode,'',event_ms=(first['at']-65)*1000)
+        (r.HOME/'kimi-cli.seen').write_bytes(b'{"broken')
         with patch.object(self.case.sources,'kimi',emit),patch.object(r,'record'):
             reader.poll()
         data=self.check()['clients']['kimi-cli']

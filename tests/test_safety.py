@@ -37,9 +37,11 @@ class Share(unittest.TestCase):
         t=tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         base=Path(t.name).resolve()
-        cfg=patch.multiple(r,ROOT=base/'game',HOME=base/'store',SESSIONS=base/'sessions')
+        cfg=patch.multiple(r,ROOT=base/'game',HOME=base/'store',BASE=base/'store',SESSIONS=base/'sessions',
+                           CFG=dict(r.CFG,root=str(base/'game')))
         cfg.start();self.addCleanup(cfg.stop)
         for d in (r.ROOT,r.HOME,r.SESSIONS):d.mkdir()
+        r.write(r.BASE/'settings.json',r.CFG)
         self.source=r.SESSIONS/'rollout-abc.jsonl'
         self.source.write_text('sample')
         self.link=dict(agent='codex',session='abc',round='1234567890',time=12345,closed=True)
@@ -70,7 +72,7 @@ class Share(unittest.TestCase):
             return dict(source=str(self.source),path=str(clean),harness='codex',images=0,image_dir=None,**data)
         self.assertEqual(cmd,'upload')
         self.sent.append(args)
-        return dict(uploaded=True,images=0,anonymous=False,review_url='https://commontraces.org/draft/example')
+        return dict(uploaded=True,images=0,anonymous=False,id='example',review_url='https://commontraces.org/draft/example')
 
     def attempt(self,confirm):
         with patch.object(sys.stdin,'isatty',return_value=True),patch('builtins.input',side_effect=confirm):
@@ -85,11 +87,32 @@ class Share(unittest.TestCase):
         moved=parent/'sample'
         r.HOME.rename(moved)
         with patch.multiple(r,HOME=moved,BASE=parent.parent):
-            r.write(r.BASE/'projects.json',{'sample':dict(root=str(r.ROOT))})
+            r.write(r.BASE/'projects.json',{'sample':r.CFG})
             self.folder=share.prepare(r,r.HOME/'share',self.source,self.link['round'])
             with self.assertRaisesRegex(ValueError,'已归档'):
                 self.attempt(archive)
             self.assertFalse(self.sent)
+    def test_default_project_permission_must_still_match_the_open_view(self):
+        for change in (dict(scope=[]),dict(excluded_files=['pair-lab/private.py']),
+                       dict(root=str(r.ROOT.parent)),dict(archived=True),dict(demo=True)):
+            with self.subTest(change=change):
+                r.write(r.BASE/'settings.json',r.CFG)
+                prompt,send=share.prepare_draft(r,self.link,self.folder,self.meta)
+                r.write(r.BASE/'settings.json',dict(r.CFG,**change))
+                with self.assertRaises(ValueError):send('DRAFT '+prompt.split()[-2])
+                self.assertFalse(self.sent)
+                self.assertFalse((self.folder/'draft.attempt').exists())
+
+    def test_invalid_cleaner_response_cannot_issue_a_review_receipt(self):
+        for changed in (dict(images=False),dict(model={'ran':1}),dict(gitleaks={'ran':'yes'}),
+                        dict(gitleaks={'ran':True,'left':[2]})):
+            def altered(command,*args):
+                data=self.fake(command,*args)
+                return dict(data,**changed) if command=='prep' else data
+            with self.subTest(changed=changed),patch.object(share,'cli',altered),self.assertRaises(ValueError):
+                share.prepare(r,r.HOME/'share',self.source,self.link['round'])
+        self.assertEqual(list((r.HOME/'share').glob('*/checks.json')),[self.folder/'checks.json'])
+
     def test_query_failure_is_not_an_upload_warning(self):
         command=self.adapter.temp_original
         with patch.object(share,'executable',return_value=['local']),patch.object(share.subprocess,'run') as run:
@@ -128,11 +151,33 @@ class Share(unittest.TestCase):
             command=['system','-IB',str(script)]
             with patch.object(share,'LOCAL',script),patch.object(share,'MODEL_CACHE',root):
                 self.assertEqual(share.model_command(command),command)
-                with patch.object(share,'MODULE_SHA',share.digest(script)):
+                with patch.object(share,'MODEL_MODULES',{share.digest(script)}):
                     self.assertEqual(share.model_command(command),[str(python),'-IB','-X','utf8',str(script)])
                     self.assertEqual(share.model_command(['another']),['another'])
                     python.unlink()
                     self.assertEqual(share.model_command(command),command)
+
+    def test_approved_external_cli_uses_local_model_without_cleartext_handoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            windows=os.name=='nt'
+            cli=root/'cli'
+            entry=cli/('Scripts/commontraces.exe' if windows else 'bin/commontraces')
+            module=cli/('Lib/site-packages/commontraces.py' if windows else
+                        'lib/python3.13/site-packages/commontraces.py')
+            python=root/'model-env'/('Scripts/python.exe' if windows else 'bin/python')
+            for f in (entry,python,module):
+                f.parent.mkdir(parents=True,exist_ok=True)
+                f.write_bytes(b'fixture')
+                f.chmod(0o700)
+            (cli/'pyvenv.cfg').touch()
+            cmd=[str(entry)]
+            with patch.object(share,'MODEL_CACHE',root):
+                self.assertEqual(share.model_command(cmd),cmd)
+                for digest in ('b280f499785027ae35293a5f690c0420a00fbdcaff5e4f52af0cbf2ebcc4d49f',
+                               '56877dfd982be31190bfe3ce1719e1db39079628312aa4138615508b439e8195'):
+                    with self.subTest(digest=digest),patch.object(share,'digest',return_value=digest):
+                        self.assertEqual(share.model_command(cmd),[str(python),'-IB','-X','utf8',str(module)])
 
     def test_other_cli_and_launchers_remain_unchanged(self):
         for command in (['/nonexistent/commontraces'],['unrelated','--site','test']):
@@ -211,6 +256,52 @@ print('{"ok":true}')
         with self.assertRaises(ValueError):dispatch(answer)
         self.assertEqual(len(self.sent),1)
         self.assertNotIn(self.meta['title'],self.sent[0])
+
+    def test_draft_cannot_run_if_review_permission_or_receipt_changes_during_confirmation(self):
+        for change in ('local.json','blocked.json','checks.json','generation'):
+            with self.subTest(change=change):
+                folder=share.prepare(r,r.HOME/'share',self.source,self.link['round'])
+                prompt,send=share.prepare_draft(r,self.link,folder,self.meta)
+                if change=='generation':
+                    r.write(folder/'checks.json',dict(share.receipt(r,folder),generation=1))
+                else:(folder/change).write_text('{}')
+                with self.assertRaises(ValueError):send('DRAFT '+prompt.split()[-2])
+                self.assertFalse((folder/'draft.attempt').exists())
+                self.assertFalse(self.sent)
+
+    def test_malformed_folder_rules_never_become_wildcard_consent(self):
+        for rules in (dict(include=str(r.ROOT.parent/'other')),
+                      dict(include=[str(r.ROOT)],exclude=''),
+                      dict(include=[str(r.ROOT)],exclude=[None]),
+                      dict(include=[str(r.ROOT),1]),[],None):
+            with self.subTest(rules=rules):
+                self.assertFalse(share.permitted(r.ROOT,rules))
+        self.assertTrue(share.permitted(r.ROOT,dict(include=[str(r.ROOT)])))
+
+    def test_existing_delivery_alone_blocks_another_attempt_and_edits(self):
+        self.attempt(lambda prompt:'DRAFT '+prompt.split()[-2])
+        (self.folder/'draft.attempt').unlink()
+        receipt=(self.folder/'draft.sent').read_bytes()
+        with self.assertRaises(ValueError):share.prepare_draft(r,self.link,self.folder,self.meta)
+        with self.assertRaises(ValueError):share.redact_local(r,self.link,self.folder,['example'])
+        self.assertEqual((self.folder/'draft.sent').read_bytes(),receipt)
+        self.assertFalse((self.folder/'draft.attempt').exists())
+        self.assertEqual(len(self.sent),1)
+
+    def test_uncertain_response_cannot_enable_cleanup_or_retry(self):
+        for change in (dict(images=False),dict(images=None),dict(review_url=share.SITE+'/'),
+                       dict(review_url=None),dict(published=True),dict(anonymous=True),dict(id='wrong')):
+            with self.subTest(change=change):
+                folder=share.prepare(r,r.HOME/'share',self.source,self.link['round'])
+                prompt,send=share.prepare_draft(r,self.link,folder,self.meta)
+                def reply(cmd,*args):
+                    result=self.fake(cmd,*args)
+                    return dict(result,**change) if cmd=='upload' else result
+                with patch.object(share,'cli',side_effect=reply),self.assertRaisesRegex(ValueError,'状态不明'):
+                    send('DRAFT '+prompt.split()[-2])
+                self.assertTrue((folder/'draft.attempt').is_file())
+                self.assertFalse((folder/'draft.sent').exists())
+                with self.assertRaises(ValueError):share.prepare_draft(r,self.link,folder,self.meta)
 
     def test_revoked(self):
         def revoke(prompt):

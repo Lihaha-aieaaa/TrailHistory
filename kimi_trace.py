@@ -1,0 +1,67 @@
+"""Read the main Kimi Code wire log once. No debug requests, profile text or other agents."""
+import json
+
+def require(ok):
+    if not ok:raise ValueError('Kimi Code 会话不完整或工作区无法核对。')
+
+def project(r,link,rows,workspace,cwd):
+    meta=next(rows)
+    require(meta.get('type')=='metadata' and meta.get('protocol_version')=='1.5')
+    yield dict(type='session',harness='kimi-code',cwd=str(cwd))
+    bound=False
+    turn=None
+    step=None
+    complete=0
+    for row in rows:
+        kind=row['type']
+        require(kind!='metadata' and row.get('agentId','main')=='main')
+        if kind=='changeNotifier.snapshot':
+            require(row.get('workspacePrimaryByWorkspace')=={workspace:str(cwd)} and row.get('workspaceAdditionalDirs')==[])
+            bound=True
+        elif kind=='environment.set_binding':
+            require(row.get('environmentId')=='local')
+        elif kind=='turn.prompt':
+            require(bound and turn is None and row.get('agentId')=='main' and row['origin']['kind']=='user')
+            require(type(row['turnId']) in (int,str) and type(row['time']) is int
+                    and row['time']>=link['original']['since'])
+            turn=str(row['turnId'])
+            parts=row['input']
+            text=parts if isinstance(parts,str) else '\n'.join(p['text'] for p in parts if p['type']=='text')
+            require(text.strip())
+            yield dict(type='message',message=dict(role='user',content=text))
+        elif kind=='turn.ended':
+            require(turn is not None and str(row['turnId'])==turn and step is None)
+            last=turn
+            turn=None
+            complete+=1
+        elif kind=='context.append_loop_event':
+            event=row['event']
+            what=event['type']
+            require(turn is not None and str(event.get('turnId',turn))==turn and row.get('agentId')=='main')
+            if what=='step.begin':
+                require(step is None)
+                step=event['step']
+                text_parts=[]
+                calls=[]
+                outputs=[]
+                continue
+            require(step is not None and event.get('step',step)==step)
+            if what=='content.part':
+                part=event['part']
+                if part['type']=='text':text_parts.append(part['text'])
+            elif what=='tool.call':
+                args=event.get('argsRaw')
+                if not isinstance(args,str):args=json.dumps(event['args'],ensure_ascii=False,allow_nan=False)
+                calls.append(dict(id=event['toolCallId'],function=dict(name=event['name'],arguments=args)))
+            elif what=='tool.result':
+                output=event['result']['output']
+                require(isinstance(output,str))
+                outputs.append(dict(role='tool',toolCallId=event['toolCallId'],content=output))
+            elif what=='step.end':
+                msg=dict(role='assistant',content=''.join(text_parts))
+                if calls:msg['toolCalls']=calls
+                if calls or msg['content'].strip():yield dict(type='message',message=msg)
+                for result in outputs:yield dict(type='message',message=result)
+                step=None
+    require(bound and complete and turn is None and step is None
+            and r.turn_key('kimi',link['session'],last)==link['round'])

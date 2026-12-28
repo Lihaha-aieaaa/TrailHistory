@@ -188,8 +188,12 @@ def background(r,action):
         try:
             until=time.monotonic()+120
             while time.monotonic()<until and proc.poll() is None:
-                beat=r.read(r.HOME/'heartbeat.json',{})
-                if beat.get('pid')==proc.pid and beat.get('time',0)>=since:
+                path=r.HOME/'heartbeat.json'
+                if linked(path):raise ValueError('Unexpected heartbeat link')
+                try:beat=r.read(path,{})
+                except (ValueError,RecursionError):beat={}
+                if (isinstance(beat,dict) and beat.get('pid')==proc.pid
+                        and type(beat.get('time')) in (int,float) and since<=beat['time']<32503680000):
                     if beat.get('build')!=r.build_id():break
                     print('Watcher running',proc.pid)
                     return

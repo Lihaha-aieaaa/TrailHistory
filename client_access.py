@@ -38,13 +38,25 @@ def project_settings(r):
     return path,settings,cfg
 
 @contextmanager
-def permission(r,kind):
+def permission(r,kind,*,event=None):
     """Finish in-flight reads before an opt-out returns, including a hook waiting on stdin."""
     catalog=r.extension('adapters')
     # Hold the reader barrier for a whole event, never while waiting on stdin.
     # Cleanup uses the same lock so it cannot split a tool call across archives.
     with r.lock('readers.lock'):
-        if kind not in catalog.optional():yield catalog.enabled(kind,r.CFG)
+        if kind not in catalog.optional():
+            allowed=catalog.enabled(kind,r.CFG)
+            # A shell can inherit a now-revoked bridge. Consult the project
+            # setting under the same barrier as a direct bridge event, only
+            # for a possible cross-client start or child completion.
+            upstream=(event or {}).get('_upstream')
+            if (allowed and upstream in catalog.CLIENTS and catalog.CLIENTS[upstream].bridge
+                    and (event.get('_launcher') or event.get('hook_event_name')=='Stop')
+                    and not (catalog.enabled(upstream,r.CFG) and catalog.enabled(upstream,project_settings(r)[2]))):
+                # Drop only the relationship. The child retains its own
+                # permission and no other event sees a mutated configuration.
+                event.update(_upstream='',_launcher='',_call='',_bridge_revoked=True)
+            yield allowed
         elif catalog.CLIENTS[kind].bridge:
             yield catalog.enabled(kind,r.CFG) and catalog.enabled(kind,project_settings(r)[2])
         else:yield kind in readers(r)
@@ -84,10 +96,12 @@ def clients(r,argv):
 def status(r):
     """Only use project diagnostics. No client subprocesses or transcript reads."""
     import time
-    beat=r.read(r.HOME/'heartbeat.json',{})
+    beat=r.diagnostic(r.HOME/'heartbeat.json')
+    state=r.worker_state(beat,r.package_build())
     if (r.HOME/'paused').exists():health='已暂停'
-    elif not 0<=time.time()-beat.get('time',0)<16:health='无近期心跳'
-    elif beat.get('build')!=r.build_id():health='后台版本与本机文件不一致'
+    elif beat is None:health='心跳记录损坏，请查看 status'
+    elif state=='offline':health='无近期心跳'
+    elif state=='attention' or beat.get('build')!=r.build_id():health='后台版本与本机文件不一致'
     else:health='运行中'
     print('项目监听',health)
     catalog=r.extension('adapters')
@@ -96,9 +110,9 @@ def status(r):
         for label,_ in catalog.surfaces(key):
             if key not in hooks and key not in extra:
                 state='未启用'
-            elif (r.HOME/(label+'.issue')).exists():
+            elif (r.HOME/(label+'.issue')).exists() or (event:=r.diagnostic(r.HOME/(label+'.seen'))) is None:
                 state='读取异常，请查看 status'
-            elif event:=r.read(r.HOME/(label+'.seen'),{}):
+            elif event:
                 state='最后收到 '+time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(event['time']))
             else:state='尚无事件'
             print(label,state)

@@ -82,6 +82,63 @@ class Invocations(unittest.TestCase):
             row=next(n for n in self.tree() if n['id']==child)
             self.assertEqual([s['result'] for s in row['steps']],['','exit=0'])
             self.assertNotIn('执行回执',str(row))
+    def test_parent_result_can_be_the_first_matching_receipt_after_child_stop(self):
+        with patch.object(r,'SESSIONS',r.HOME):
+            parent=self.emit(1)
+            data=self.child_log(commands=[dict(status='failed',exit_code=2)])
+            child=self.emit(1,**data)
+            self.emit(1,'Stop',**data)
+            self.assertNotIn('child_check',r.relationship(child))
+            head=r.head()
+            with patch.object(r,'open_rollout',wraps=r.open_rollout) as opened:
+                self.invoke(1,self.one,post=True,code=0)
+                self.invoke(1,self.one,post=True,code=0)
+                self.assertEqual(opened.call_count,1)
+            self.assertEqual(r.head(),head)
+            self.assertEqual(r.relationship(child)['parent_round'],parent)
+            self.assertEqual(r.relationship(child)['child_check'],['node --check',2])
+            rows={n['id']:n for n in self.tree()}
+            self.assertEqual(rows[child]['steps'][0]['result'],'exit=2')
+            self.assertEqual(rows[child]['check_tone'],'bad')
+            self.assertIn('exit=0',rows[parent]['detail'])
+            self.assertIn('node --check exit=2',str(self.v.archive(r,self.t)['rows']))
+            self.assertNotIn('private-output-must-not-leak',str(rows))
+    def test_final_parent_receipt_retries_only_missing_check_once(self):
+        with patch.object(r,'SESSIONS',r.HOME):
+            self.emit(1)
+            self.invoke(1,self.one)
+            data=self.child_log(commands=[])
+            child=self.emit(1,**data)
+            self.emit(1,'Stop',**data)
+            self.assertNotIn('child_check',r.relationship(child))
+            self.child_log()
+            with patch.object(r,'open_rollout',wraps=r.open_rollout) as opened:
+                self.invoke(1,self.one,post=True,code=0)
+                self.invoke(1,self.one,post=True,code=0)
+                self.emit(1,'Stop',**data)
+                self.assertEqual(opened.call_count,1)
+            self.assertEqual(r.relationship(child)['child_check'],['node --check',0])
+            self.child(self.one,'other-codex-session')
+            self.assertNotIn('child_check',r.relationship(child))
+            self.assertNotIn('执行回执',str(self.tree()))
+    def test_never_retry_for_interrupted_or_mismatched_turn(self):
+        with patch.object(r,'SESSIONS',r.HOME):
+            self.emit(1)
+            self.invoke(1,self.one)
+            data=self.child_log()
+            child=self.emit(1,**data)
+            self.emit(1,'Interrupt',**data)
+            with patch.object(r,'open_rollout',side_effect=AssertionError):
+                self.invoke(1,self.one,post=True,code=0)
+            self.assertNotIn('child_check',r.relationship(child))
+            self.emit(2)
+            self.invoke(2,self.two)
+            data=self.child_log(commands=[dict(turn_id='another-turn')])
+            data['env']['DSH_TRAIL_CALL']=self.two
+            child=self.emit(2,**data)
+            self.emit(2,'Stop',**data)
+            self.invoke(2,self.two,post=True,code=0)
+            self.assertNotIn('child_check',r.relationship(child))
     def test_child_check_rejects_ambiguous_wrong_scope_and_untyped_evidence(self):
         with patch.object(r,'SESSIONS',r.HOME):
             self.emit(1)
@@ -108,6 +165,144 @@ class Invocations(unittest.TestCase):
                 self.assertIsNone(check(r,dict(link,confidence='unknown'),stop))
                 self.assertIsNone(check(r,link,dict(stop,hook_event_name='PostToolUse')))
                 self.assertIsNone(check(r,dict(link,closed=True),stop))
+    def test_scoped_test_commands_have_independent_labels_and_codes(self):
+        with patch.object(r,'SESSIONS',r.HOME):
+            self.emit(1)
+            self.invoke(1,self.one)
+            target=r.ROOT/'pair-lab/test_sample.py'
+            target.write_text('pass')
+            node=r.ROOT/'pair-lab/chk.mjs'
+            node.write_text('export {}')
+            data=self.child_log()
+            child=self.emit(1,**data)
+            stop=dict(hook_event_name='Stop',turn_id='1',session_id=data['sid'],cwd=str(r.ROOT))
+            check=r.extension('calls').complete
+            link=r.relationship(child)
+            for argv,label in [
+                (['node','--test','pair-lab/chk.mjs'],'node --test'),
+                (['/bin/zsh','-lc',"node --check 'pair-lab/chk.mjs'"],'node --check'),
+                (['sh','-c','python3 -IB -m pytest pair-lab/test_sample.py'],'pytest'),
+                (['python','-m','unittest','pair-lab/test_sample.py'],'unittest'),
+            ]:
+                self.child_log(commands=[dict(command=argv)])
+                self.assertEqual(check(r,link,stop),[label,0])
+            for command in ('node --test ../outside.js','node --test --watch','node --test',
+                            'node --test model.js && echo done','pytest ../private.py',
+                            'pytest .env','python -m unittest note.md','python -m pytest pair-lab/missing.py',
+                            'node --test model.js model.js', 'node --check "model.js; printf bogus"'):
+                self.child_log(commands=[dict(command=['bash','-c',command])])
+                self.assertIsNone(check(r,link,stop),command)
+            self.child_log(commands=[dict(command=['node','--test','pair-lab/chk.mjs'],status='failed',exit_code=7)])
+            self.emit(1,'Stop',**data)
+            row=next(n for n in self.tree() if n['id']==child)
+            self.assertIn('node --test',row['steps'][0]['info'])
+            self.assertNotIn('node --check',str(row))
+            self.assertIn('node --test exit=7',str(self.v.archive(r,self.t)['rows']))
+            self.assertNotIn('chk.mjs',str(row))
+    def test_child_results_never_override_paused_or_disabled_scope(self):
+        with patch.object(r,'SESSIONS',r.HOME):
+            self.emit(1)
+            self.invoke(1,self.one)
+            data=self.child_log()
+            child=self.emit(1,**data)
+            with patch.dict(r.CFG,deepseek=False),patch.object(r,'open_rollout',side_effect=AssertionError):
+                self.emit(1,'Stop',**data)
+            self.assertNotIn('child_check',r.relationship(child))
+    def test_revoked_bridge_does_not_link_a_new_codex_child_from_stale_environment(self):
+        self.emit(1)
+        self.invoke(1,self.one)
+        with patch.dict(r.CFG,deepseek=False):
+            key=self.child(self.one)
+        link=r.relationship(key)
+        self.assertEqual(link['edge'],'root')
+        self.assertNotIn('pending_call',link)
+        self.assertNotIn('candidate_parent_session',link)
+        self.assertNotIn('call_id',link)
+        self.assertEqual(link['confidence'],'independent')
+    def test_repeat_of_same_completed_item_is_not_a_second_execution(self):
+        with patch.object(r,'SESSIONS',r.HOME):
+            self.emit(1)
+            self.invoke(1,self.one)
+            item=dict(id='exec-repeated-0001')
+            data=self.child_log(commands=[item,item])
+            child=self.emit(1,**data)
+            link=r.relationship(child)
+            check=r.extension('calls').complete
+            stop=dict(hook_event_name='Stop',turn_id='1',session_id=data['sid'],cwd=str(r.ROOT))
+            self.assertEqual(check(r,link,stop),['node --check',0])
+            for change in (dict(status='failed',exit_code=1),dict(command=['node','--check','other.js']),
+                           dict(exit_code=False),dict(cwd=r.ROOT.parent.as_uri()),dict(id='exec-different-0002')):
+                self.child_log(commands=[item,dict(item,**change)])
+                self.assertIsNone(check(r,link,stop))
+    def test_ordinary_codex_stop_does_not_depend_on_dsh_transcript_guard(self):
+        with patch.object(r,'SESSIONS',r.HOME):
+            data=self.child_log()
+            data['env']={}
+            key=self.emit(1,**data)
+            data['transcript_path']=str(r.HOME/'rollout-replaced.jsonl')
+            self.emit(1,'Stop',**data)
+            self.assertTrue(r.relationship(key).get('closed'))
+            self.assertNotIn('child_check',r.relationship(key))
+    def test_harness_profile_is_local_and_does_not_replace_subagent_role(self):
+        main=self.emit(1,harness_profile='desktop',model='deepseek-flash')
+        sub=self.emit(1,sid='native-worker',session_origin='subagent',parent_session=self.sid,
+                      harness_profile='desktop',model='deepseek-v4-pro')
+        headless=self.emit(2,harness_profile='headless')
+        other=self.emit(3,harness_profile='private-profile')
+        self.assertEqual(r.relationship(sub)['parent_round'],main)
+        self.assertEqual(r.relationship(sub)['mode'],'subagent')
+        self.assertEqual(r.relationship(main)['mode'],'harness')
+        self.assertNotIn('private-profile',str(r.relationship(other)))
+        rows={n['id']:n for n in self.tree()}
+        self.assertIn('桌面',rows[main]['title'])
+        self.assertIn('桌面',rows[sub]['title'])
+        self.assertIn('CLI',rows[headless]['title'])
+        self.assertNotIn('CLI',rows[other]['title'])
+        self.assertNotIn('桌面',rows[other]['title'])
+        archive=str(self.v.archive(r,self.t)['rows'])
+        self.assertIn('DeepSeek 桌面',archive)
+        self.assertIn('DeepSeek CLI',archive)
+        self.assertNotIn('local_launcher',str(report.history(r)))
+        self.assertNotIn('headless',r.git('log','--format=%B','main'))
+        self.assertNotIn('harness_profile',r.git('log','--format=%B','main'))
+    def test_pwsh_receipt_has_the_same_harness_boundary_as_bash(self):
+        key=self.emit(1)
+        self.emit(1,'PostToolUse',tool_use_id=self.one,tool_name='pwsh',invocation=dict(target='codex'),
+                  tool_input=dict(command=''),tool_response=dict(exit_code=1,denied=True))
+        self.assertEqual(r.relationship(key)['attempts'][0]['state'],'denied')
+        self.assertEqual(self.emit(1,'PostToolUse',tool_name='pwsh',tool_input=dict(command='node --check model.js'),
+                                   tool_response=dict(exit_code=0)),key)
+        self.assertIn('node --check exit=0',r.git('log','-1','--format=%s','main'))
+    def test_both_clients_must_still_be_enabled_for_late_admission(self):
+        parent=self.emit(1)
+        child=self.child(self.one)
+        self.assertIn('pending_call',r.relationship(child))
+        with patch.dict(r.CFG,codex=False):
+            self.invoke(1,self.one,post=True,code=0)
+        self.assertFalse(r.relationship(child).get('parent_round'))
+        self.assertNotIn('call_id',r.relationship(child))
+        self.assertEqual(r.relationship(parent)['attempts'][0]['state'],'ok')
+    def test_revoke_before_parent_result_does_not_reopen_closed_child(self):
+        with patch.object(r,'SESSIONS',r.HOME):
+            self.emit(1)
+            self.invoke(1,self.one)
+            data=self.child_log(commands=[])
+            child=self.emit(1,**data)
+            self.emit(1,'Stop',**data)
+            self.child_log()
+            with patch.dict(r.CFG,codex=False),patch.object(r,'open_rollout',side_effect=AssertionError):
+                self.invoke(1,self.one,post=True,code=0)
+            self.assertNotIn('child_check',r.relationship(child))
+    def test_child_wrong_transcript_on_stop_is_not_an_authorization(self):
+        with patch.object(r,'SESSIONS',r.HOME):
+            self.emit(1)
+            self.invoke(1,self.one)
+            data=self.child_log()
+            child=self.emit(1,**data)
+            data['transcript_path']=str(r.HOME/'rollout-unrelated.jsonl')
+            with patch.object(r,'open_rollout',side_effect=AssertionError):
+                self.emit(1,'Stop',**data)
+            self.assertNotIn('child_check',r.relationship(child))
     def test_failure_retry_pair_late_receipt_and_privacy(self):
         first=self.emit(1)
         self.emit(1,'PostToolUse',tool_name='bash',tool_input=dict(command='node --check model.js'),tool_response=dict(exit_code=0))

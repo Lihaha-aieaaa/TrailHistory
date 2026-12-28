@@ -14,6 +14,7 @@ def render(r,report,build):
 def run(r,tick=None):
     import concurrent.futures
     build=r.build_id()
+    package_build=r.package_build()
     r.COUNTS.update(dict.fromkeys(r.COUNTS,0))
     pending=None;retry=0;delay=0;pushes=0;unsynced_at=None
     sources=source_stamp=None
@@ -112,7 +113,13 @@ def run(r,tick=None):
                     audit=now+5
                     if due is not None:due=now+5
                     last=None
-                if last:
+                # A file created and removed across a crash can leave the
+                # old inventory identical to disk, even with no new events.
+                # Reconcile before rendering or syncing the interrupted head.
+                if last and last.get('recovered'):
+                    if due is None and blocked is None:
+                        dirty_at=now;due=now+(2 if watching else 3.1)
+                elif last:
                     age=max(0,time.time()-last['time'])
                     current=r.cached(r.HOME/'graph.json',{}).get('revision')
                     if not page and now>=retry_page and (last['head']!=rendered or current!=revision) and age>=5:
@@ -134,7 +141,8 @@ def run(r,tick=None):
                             if not (r.HOME/'redactions.issue').exists():r.notice('redactions',ValueError())
                 with contextlib.suppress(OSError):
                     r.write(r.HOME/'heartbeat.json',dict(time=time.time(),monitored=len(files),
-                        mode='kqueue' if watching else 'poll',counts=r.COUNTS.copy(),pushes=pushes,version=r.VERSION,pid=os.getpid(),build=build))
+                        mode='kqueue' if watching else 'poll',counts=r.COUNTS.copy(),pushes=pushes,version=r.VERSION,
+                        pid=os.getpid(),build=build,package_build=package_build))
                 beat=now+10
             now=time.monotonic()
             timeout=3 if watching else 1

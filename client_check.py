@@ -49,15 +49,18 @@ def moment(value,at):
     return value if type(value) in (int,float) and 0<value<=at else None
 
 def receipt(r,label,setup):
-    stamp=r.read(r.HOME/(label+'.seen'),{})
+    event=r.diagnostic(r.HOME/(label+'.seen'))
+    stamp=event or {}
     now=time.time()
     received=moment(stamp.get('time'),now)
     occurred=moment(stamp.get('occurred'),now) if received else None
     mode=stamp.get('mode')
     action=stamp.get('action')
-    return dict(setup=setup,issue=(r.HOME/(label+'.issue')).exists(),
+    profile=r.extension('adapters').harness_profile(label,stamp.get('profile')) if received else None
+    return dict(setup=setup,issue=event is None or (r.HOME/(label+'.issue')).exists(),
                 action=action if action in ('start','stop','test','edit','activity','shell','tool') else '',
-                mode=mode if mode in ('cli','desktop/IDE','subagent','kimi-cli','kimi-app') else '',
+                mode=mode if setup!='bridge' and mode in ('cli','desktop/IDE','subagent','kimi-cli','kimi-app') else '',
+                surface={'desktop':'桌面','headless':'CLI'}.get(profile,''),
                 received=received,occurred=occurred)
 
 def check(r):
@@ -65,11 +68,9 @@ def check(r):
     hooks=r.extension('hooks')
     adapters=r.extension('adapters')
     rows={}
-    beat=r.read(r.HOME/'heartbeat.json',{})
+    state=r.worker_state(r.diagnostic(r.HOME/'heartbeat.json'),r.package_build())
     if (r.HOME/'paused').exists():state='paused'
-    elif not 0<=time.time()-beat.get('time',0)<16:state='offline'
     elif any((r.HOME/(name+'.issue')).exists() for name in ('hook','capture','sources','watch')):state='attention'
-    else:state='running'
     st=r.ROOT.stat()
     if r.ROOT.resolve()!=r.ROOT or r.CFG.get('identity',[st.st_dev,st.st_ino])!=[st.st_dev,st.st_ino]:
         raise ValueError('Project directory changed')
@@ -83,5 +84,6 @@ def check(r):
                 if client.input=='project_hook':setup=hook_state(r,hooks,key)
                 elif client.input=='reader':setup=index_state(r,indexes.get(label))
                 else:setup='bridge'
-                rows[label]=dict(receipt(r,label,setup),title=client.title,surface=surface)
+                rows[label]=dict(receipt(r,label,setup),title=client.title)
+                if surface:rows[label]['surface']=surface
     return dict(at=time.time(),clients=rows,state=state)

@@ -14,7 +14,7 @@ def receipt(adapter,kind,data,sid,identifier):
     """Accept only the adapter's structured, foreground launch envelope."""
     info=data.get('invocation')
     if (not adapter.CLIENTS[kind].bridge or not isinstance(info,dict) or info.get('target')!='codex'
-            or str(data.get('tool_name','')).lower() not in ('bash','shell','terminal','exec','exec_command')):
+            or str(data.get('tool_name','')).lower() not in ('bash','pwsh','shell','terminal','exec','exec_command')):
         return
     now=int(time.time())
     item=dict(target='codex',started=now,state='pending',exit_code=None)
@@ -60,6 +60,9 @@ def observe(r,owner,cid,item):
         old.update(state='unknown',exit_code=None,conflict=True)
     else:return
     r.write(path,link)
+    # Only a first, non-conflicting terminal receipt may trigger reconciliation.
+    return (item['state'] in ('ok','failed') and not link.get('attempts_truncated')
+            and not (old and old.get('conflict')))
 
 def valid(row):
     if not isinstance(row,dict) or row.get('target')!='codex':return False

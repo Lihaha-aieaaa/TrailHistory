@@ -78,7 +78,8 @@ def check_optional_clients(app,window):
             def receipt(stamp):
                 return dict(setup='index',received=start-5+turn*10,occurred=stamp,issue=False,mode='',action='test')
             return json.dumps(dict(state='running',at=start+turn*10,
-                                   clients={'kimi-cli':receipt(start-5),'other-entry':dict(receipt(start+1),title='Example',surface='Lab')}))
+                                   clients={'kimi-cli':receipt(start-5),'other-entry':dict(receipt(start+1),title='Example',surface='Lab'),
+                                      'deepseek':dict(receipt(start-5+turn*10),setup='bridge',surface='CLI',title='DeepSeek Harness')}))
         invoked=[0]
         view=app.dashboard.verify_clients(window,row,simulate,cli,tr)
         def count_events():
@@ -86,8 +87,11 @@ def check_optional_clients(app,window):
             return [w.cget('text') for w in widgets(view,ttk.Label) if w.cget('text').startswith('●')]
         assert not count_events() and invoked==[1]
         assert 'Example · Lab' in [w.cget('text') for w in widgets(view,ttk.Label)]
+        assert 'DeepSeek Harness · CLI' in [w.cget('text') for w in widgets(view,ttk.Label)]
+        assert tr('曾收到桥接事件') in [w.cget('text') for w in widgets(view,ttk.Label)]
         button(view,tr('重新核对')).invoke()
-        assert count_events()==['●  '+tr('测试事件')] and invoked==[2]
+        assert count_events()==['●  '+tr('测试事件')]*2 and invoked==[2]
+        assert tr('本次已收到') in [w.cget('text') for w in widgets(view,ttk.Label)]
         view.destroy()
         old={k:v for k,v in row.items() if k!='optionalClients'}
         legacy=app.dashboard.clients_panel(window,old,None,cli,tr,lambda:None,app.catalog)
@@ -374,7 +378,7 @@ def test(src,root):
         assert not app.config().get('deepseek') and not (other_home/'sources.enabled').exists()
         press('Verify clients…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
-        assert any(w.cget('text')=='Bridge required' for w in walk(panel) if isinstance(w,ttk.Label))
+        assert any(w.cget('text')=='Awaiting bridge event' for w in walk(panel) if isinstance(w,ttk.Label))
         press('Check again')
         panel.destroy()
         press('Client permissions…')
@@ -507,9 +511,10 @@ def test(src,root):
             runtime.write(folder/'checks.json',dict(hashes=['0'*64,share.digest(cleaned),share.digest(reviewed)],
                                                      generation=share.generation(runtime)))
         receipt_for_view()
-        fake_link=dict(time=12345,mode='cli',session='fixture',round='0123456789')
+        fake_link=dict(time=12345,agent='claude',mode='cli',session='fixture',round='0123456789')
         coverage=dict(permitted=True,sessions=[dict(round=fake_link['round'],selected_round_steps=[2],
                       other_round_steps=[1,3],checks=1,changes=1,changed_after_check=True,edits_after_check=[3],
+                      related=[dict(agent='codex',round='a'*10,relation='child')],
                       check_steps=[dict(step=2,exit_code=0,result='passed',evidence='observed')])])
         summary=dict(user=1,assistant=1,pairs=1,unmatched=0,masked=1,aliases=1,unsure_count=1,unsure=[2],gap_lines=[3],
                      reply_after_tools=False,reply_after_request=True,blocked=[],
@@ -541,6 +546,7 @@ def test(src,root):
             press('选择会话，清洗与复核…')
             tick()
             listing=next(w for w in walk(window) if isinstance(w,tk.Listbox) and isinstance(w.master,tk.Toplevel))
+            assert 'Claude Code' in listing.get(0)
             submit=next(w for w in walk(listing.master) if isinstance(w,ttk.Button) and w.cget('text')=='仅在本机清洗，不上传')
             assert submit.instate(['disabled']) and not listing.curselection()
             assert not int(listing.cget('exportselection'))
@@ -570,7 +576,7 @@ def test(src,root):
         fake_events=[dict(files=[]),dict(files=[]),dict(files=['M\tsrc/demo.py'])]
         with patch.multiple(search,history=lambda _:fake_events,open_review=preview), \
              patch.multiple(jobs,start=start,status=lambda _:local), \
-             patch.multiple(share,closed_sessions=lambda r:[fake_link],plan=lambda *a:coverage,
+             patch.multiple(share,closed_sessions=lambda r,skipped:[fake_link],plan=lambda *a:coverage,
                             redact_local=mask,draft=lambda *a:failure('unexpected send')):
             expected=dict(summary)
             begin()
@@ -588,6 +594,8 @@ def test(src,root):
                         w.cget('text')=='选择会话，清洗与复核…').instate(['disabled'])
             assert any(isinstance(w,ttk.Label) and '334.0 MiB' in w.cget('text') for w in walk(window))
             page=open_review()
+            assert 'Claude Code' in page.title()
+            assert any(isinstance(w,ttk.Label) and '子代理轮次' in w.cget('text') for w in walk(page))
             tabs=next(w for w in walk(page) if isinstance(w,ttk.Notebook))
             assert tabs.index('current')==0 and tabs.index('end')==6
             assert [tabs.tab(i,'text') for i in range(6)]==['会话详情','检查结果','清洗原文','复核报告','额外遮盖','私有草稿']

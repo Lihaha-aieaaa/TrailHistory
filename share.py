@@ -28,10 +28,13 @@ def executable():
         if d.is_absolute() and (d/name).is_file() and os.access(d/name,os.X_OK):return [str(d/name)]
     return []
 
-# CommonTraces 0.4.9, extracted from the same verified wheel as install().
-# A separate model interpreter otherwise receives a plaintext spans-*/in.txt
-# file. Running that exact CLI in its own model environment keeps input in memory.
-MODULE_SHA='b280f499785027ae35293a5f690c0420a00fbdcaff5e4f52af0cbf2ebcc4d49f'
+# SHA-256 of commontraces.py in the verified PyPI wheels. Run only these
+# modules in the model environment, avoiding the plaintext spans-*/in.txt
+# handoff if the machine loses power while the model is reading.
+MODEL_MODULES={
+    'b280f499785027ae35293a5f690c0420a00fbdcaff5e4f52af0cbf2ebcc4d49f',  # 0.4.9
+    '56877dfd982be31190bfe3ce1719e1db39079628312aa4138615508b439e8195',  # 0.4.13
+}
 MODEL_CACHE=Path((os.getenv('LOCALAPPDATA') or Path.home()) if os.name=='nt' else
                  (os.getenv('XDG_CACHE_HOME') or Path.home()/'.cache'))/'commontraces'
 
@@ -52,15 +55,15 @@ def model_command(cmd):
             if len(files)!=1:return cmd
             source=files[0]
         else:return cmd
-        if source.stat().st_size<=1024**2 and digest(source)==MODULE_SHA:
+        if source.stat().st_size<=1024**2 and digest(source) in MODEL_MODULES:
             return [str(python),'-IB','-X','utf8',str(source)]
     except (OSError,ValueError):pass
     return cmd
 
-def model_process(command,env,progress):
+def model_process(command,env,progress,input_data=None):
     """Consume only CommonTraces' numeric model signals. Never log stderr or the command."""
     import threading
-    with subprocess.Popen(command,stdin=subprocess.DEVNULL,cwd=Path.home(),stdout=subprocess.PIPE,
+    with subprocess.Popen(command,stdin=subprocess.PIPE if input_data is not None else subprocess.DEVNULL,cwd=Path.home(),stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE,env=dict(env,COMMONTRACES_PROGRESS='lines')) as proc:
         def report():
             last=-1
@@ -77,11 +80,13 @@ def model_process(command,env,progress):
                 except Exception:pass
         reader=threading.Thread(target=report)
         reader.start()
+        if input_data is not None:
+            with proc.stdin:proc.stdin.write(input_data)
         out=proc.stdout.read()
         reader.join()
         return subprocess.CompletedProcess([],proc.wait(),out)
 
-def cli(action,*args,progress=None):
+def cli(action,*args,progress=None,input_data=None):
     cmd=executable()
     require(cmd,'请先在管理界面安装 CommonTraces')
     env=dict(os.environ,COMMONTRACES_NO_UPDATE='1',PYTHONUTF8='1',PYTHONIOENCODING='utf-8')
@@ -90,6 +95,14 @@ def cli(action,*args,progress=None):
         cmd=model_command(cmd)
         env.setdefault('HF_HUB_DISABLE_TELEMETRY','1')
         env.setdefault('TOKENIZERS_PARALLELISM','false')
+    if input_data is not None:
+        require(action=='prep' and len(cmd)==5 and cmd[1:4]==['-IB','-X','utf8'] and
+                Path(cmd[-1]).name=='commontraces.py' and cmd[0]==str(MODEL_CACHE/'model-env'/(
+                    'Scripts/python.exe' if os.name=='nt' else 'bin/python')),
+                '跨客户端清洗需要已核验的 CommonTraces 和本机模型。')
+        sha=digest(Path(cmd[-1]))
+        require(sha in MODEL_MODULES,'请检查 CommonTraces 版本。')
+        cmd=[*cmd[:-1],str(Path(__file__).with_name('trace_input.py')),cmd[-1],sha]
     if progress:env.setdefault('COMMONTRACES_THREADS','4')
     scanner=TOOLS/('scanner/gitleaks.exe' if os.name=='nt' else 'scanner/gitleaks')
     if scanner.is_file():env['COMMONTRACES_GITLEAKS']=str(scanner)
@@ -100,9 +113,9 @@ def cli(action,*args,progress=None):
     command=[*cmd,'--site',SITE,action,*args,*([] if raw else ['--json'])]
     try:
         if action=='prep' and progress:
-            proc=model_process(command,env,progress)
+            proc=model_process(command,env,progress,input_data)
         else:
-            proc=subprocess.run(command,stdin=subprocess.DEVNULL,cwd=Path.home(),
+            proc=subprocess.run(command,stdin=subprocess.DEVNULL if input_data is None else None,input=input_data,cwd=Path.home(),
                                 capture_output=True,timeout=timeout,env=env)
     except (subprocess.TimeoutExpired,OSError):
         raise ValueError('上传结果不明，请先核对网站，勿重复上传' if action=='upload' else
@@ -110,6 +123,8 @@ def cli(action,*args,progress=None):
     if action=='whoami' and proc.returncode==1 and proc.stdout:
         state=json.loads(proc.stdout)
         if state.get('logged_in') is False:return state
+    if input_data is not None and proc.returncode==3:
+        raise ValueError('原始会话格式不支持、记录未结束或跨越了已确认的范围。')
     failure='上传结果不明，请先核对网站，勿重复上传' if action=='upload' else '失败，未发送会话，请检查连接与本地工具'
     require(proc.returncode==0,'CommonTraces '+action+' '+failure)
     if not raw:return json.loads(proc.stdout)
@@ -122,7 +137,13 @@ def matches(folder,rule):
     return bool(rule) and (fnmatch.fnmatchcase(value,pat) or fnmatch.fnmatchcase(value,pat+'/*'))
 
 def permitted(folder,cfg):
-    return any(matches(folder,x) for x in cfg.get('include',[])) and not any(matches(folder,x) for x in cfg.get('exclude',[]))
+    if not isinstance(cfg,dict):return False
+    include,exclude=cfg.get('include'),cfg.get('exclude',[])
+    # Iterating a string as a list of rules would allow every absolute
+    # path when the first "rule" is the root separator.
+    for rules in (include,exclude):
+        if not isinstance(rules,list) or not all(isinstance(x,str) and x.strip() for x in rules):return False
+    return any(matches(folder,x) for x in include) and not any(matches(folder,x) for x in exclude)
 
 def rows(r):
     root,sessions=r.ROOT,r.SESSIONS
@@ -135,8 +156,8 @@ def rows(r):
         if (r.accepts_directory(folder) and permitted(folder,cfg) and path.is_file()
                 and path.resolve()==path and path.is_relative_to(sessions)):yield row
 
-def current_round(r,sid):
-    marker=r.HOME/'current'/r.fingerprint('codex|'+sid)
+def current_round(r,sid,agent='codex'):
+    marker=r.HOME/'current'/r.fingerprint(agent+'|'+sid)
     if not os.path.lexists(marker):return None
     with r.host.open_source(marker) as f:
         value=json.loads(f.read(4097))
@@ -147,60 +168,95 @@ def current_round(r,sid):
 def require_project(r):
     """Check the current registration, even if a review window outlived it."""
     message='项目已归档或目录已改变，请重新核对项目。'
-    cfg=r.CFG
-    if r.HOME.parent==r.BASE/'projects':
-        cfg=r.read(r.BASE/'projects.json',{}).get(r.HOME.name)
-        require(cfg and cfg.get('root')==str(r.ROOT) and cfg.get('identity')==r.CFG.get('identity'),message)
-    require(not cfg.get('archived') and not (r.BASE/'uninstalled').exists() and
+    try:_,_,cfg=r.extension('client_access').project_settings(r)
+    except (OSError,ValueError,RecursionError):raise ValueError(message) from None
+    fields=('scope','scope_types','excluded_files','include_top','extra','demo','codex')
+    require(all(cfg.get(k)==r.CFG.get(k) for k in fields) and cfg.get('root')==str(r.ROOT)
+            and not r.CFG.get('archived') and not (r.BASE/'uninstalled').exists() and
             r.ROOT.resolve()==r.ROOT and r.ROOT.is_dir() and not r.host.linked(r.ROOT),message)
     if cfg.get('identity'):
         st=r.ROOT.stat()
         require([st.st_dev,st.st_ino]==cfg['identity'],message)
+    return cfg
 
 def require_closed(r,link):
-    require_project(r)
     require(not r.CFG.get('demo'),'演示项目不支持清洗或发送会话')
+    cfg=require_project(r)
+    sources=r.extension('trace_sources')
     sid=link.get('session')
-    require(link.get('agent')=='codex' and not link.get('retrospective') and isinstance(sid,str) and sid,
-            '请选择已结束的 Codex 会话')
-    current=current_round(r,sid)
+    agent=link.get('agent')
+    require(sources.available(r,link,cfg) and r.extension('adapters').enabled(agent,r.CFG) and isinstance(sid,str) and sid,
+            '请选择有原始记录且已授权的会话。')
+    current=current_round(r,sid,agent)
     if current:
         latest=r.relationship(current)
     else: # Older archives have no current cursor.
-        latest=next((row for row in closed_sessions(r) if row['session']==sid),{})
-    require(latest.get('round')==link.get('round') and latest.get('agent')=='codex'
+        latest=next((row for row in closed_sessions(r) if row['session']==sid and row['agent']==agent),{})
+    require(latest.get('round')==link.get('round') and latest.get('agent')==agent
+            and latest.get('original')==link.get('original') and latest.get('rollout')==link.get('rollout')
             and latest.get('session')==sid and latest.get('closed') is True and not latest.get('retrospective'),
             '请选择已结束会话的最新轮次，可用 privacy --plan 查看')
 
-def closed_sessions(r):
+def closed_sessions(r,skipped=None):
     if r.CFG.get('demo'):return []
+    sources=r.extension('trace_sources')
+    clients=r.extension('adapters').names()
+    readers=None
+    cache={}
     latest={}
     invalid=set()
     for path in (r.HOME/'links').glob('*.json'):
-        row=r.relationship(path.stem)
-        if row.get('agent')!='codex' or row.get('retrospective'):continue
+        row=r.relationship(path.stem,cache=cache)
+        agent=row.get('agent')
+        if agent not in clients or row.get('retrospective'):continue
         sid=row.get('session')
         stamp=row.get('time')
         if not isinstance(sid,str) or not sid or type(stamp)!=int or not 0<stamp<32503680000:continue
-        previous=latest.get(sid,{})
+        key=agent,sid
+        previous=latest.get(key,{})
         if previous.get('time')==stamp:
             # Timestamp resolution is one second. Prefer the actual cursor to directory order.
-            try:current=current_round(r,sid)
+            try:current=current_round(r,sid,agent)
             except (OSError,ValueError,RecursionError):
-                invalid.add(sid)
+                invalid.add(key)
                 continue
             if current:
-                if current==row['round']:latest[sid]=row
+                if current==row['round']:latest[key]=row
                 continue
+            invalid.add(key)
         if (stamp,not row.get('closed'))>(previous.get('time',0),not previous.get('closed')):
-            latest[sid]=row
-    return sorted((row for sid,row in latest.items() if sid not in invalid and row.get('closed') is True),key=lambda x:-x['time'])
+            latest[key]=row
+    result=[]
+    for key,row in latest.items():
+        agent=key[0]
+        if agent in ('kimi','zcode') and readers is None:
+            try:readers=r.extension('client_access').readers(r)
+            except (OSError,ValueError,RecursionError):readers={}
+        reason=sources.reason(r,row,readers=readers)
+        if key in invalid:reason='ambiguous'
+        elif not row.get('closed') and reason!='index_only':reason='open'
+        if not reason:result.append(row)
+        elif skipped is not None:
+            counts=skipped.setdefault(agent,{})
+            counts[reason]=counts.get(reason,0)+1
+    return sorted(result,key=lambda x:(-x['time'],x['round']))
 
 def locate(r,link):
     require(not link.get('retrospective'),'补录仅作项目证据，不支持清洗整个原会话')
-    require(link.get('agent')=='codex','此客户端只有本地证据，不能用补丁或索引合成原始会话')
+    if link.get('agent')!='codex':
+        require_closed(r,link)
+        rules=cli('folders')
+        require(permitted(r.ROOT,rules),'项目目录不允许分享')
+        return r.extension('trace_sources').resolve(r,link,lambda p:r.accepts_directory(p) and permitted(p,rules))
+    if link.get('rollout'):
+        rules=cli('folders')
+        require(permitted(r.ROOT,rules),'项目目录不允许分享')
+        hit=r.extension('originals').verify(r,link,True,scope=lambda p:permitted(p,rules))
+        require(hit.get('status')=='matched' and hit.get('path'),'原始会话或工作目录无法核对')
+        return Path(hit['path'])
+    # Compatibility only for old Codex links without an exact original.
     hits=[Path(row['path']) for row in rows(r) if row['path'].endswith('-'+link['session']+'.jsonl')]
-    require(len(hits)==1 and (not link.get('rollout') or r.SESSIONS/link['rollout']==hits[0]),'原始会话缺失或不唯一')
+    require(len(hits)==1,'原始会话缺失或不唯一')
     return hits[0]
 
 def digest(path):
@@ -210,15 +266,37 @@ def digest(path):
         for chunk in iter(lambda:f.read(1048576),b''):h.update(chunk)
     return h.hexdigest()
 
+def original_digest(r,link,source):
+    if not link or link['agent']=='codex':return digest(source)
+    sources=r.extension('trace_sources')
+    rules=cli('folders')
+    require(permitted(r.ROOT,rules),'项目目录不允许分享')
+    with r.extension('client_access').permission(r,link['agent']) as grant:
+        require(grant,'请重新核对来源。')
+        info=sources.checked_info(r,link,source,lambda p:r.accepts_directory(p) and permitted(p,rules))
+        if sources.shared(link['agent'],source):
+            return r.extension('session_store').snapshot(r,link,source,info,sources.LIMIT,digest_only=True)[0]
+        with r.host.open_source(source,expected=info) as f:
+            h=hashlib.sha256()
+            for chunk in iter(lambda:f.read(1048576),b''):
+                require(f.tell()<=info.st_size,'原始会话有更新，请待会话结束后重新清洗')
+                h.update(chunk)
+            require(f.tell()==info.st_size and os.fstat(f.fileno()).st_mtime_ns==info.st_mtime_ns,
+                    '原始会话有更新，请待会话结束后重新清洗')
+            return h.hexdigest()
+
 def check(path,r,*,local_only=False):
     result=cli('check',str(path))
     require(result['path']==str(path) and result.get('folder') and r.accepts_directory(result['folder']) and
             (Path(result['folder'])==r.ROOT if local_only else result.get('allowed') is True),
             '原会话目录无法核对')
+    check_tools()
+    return Path(result['folder'])
+
+def check_tools():
     for tool in ('model','gitleaks'):
         status=cli(tool)
         require(status.get('installed') and not status.get('off') and not status.get('error'),tool+' 不可用')
-    return Path(result['folder'])
 
 def review_files(folder,source):
     require(not os.path.lexists(folder/'trace.images'),'检测到图片目录')
@@ -249,10 +327,19 @@ def review_text(audit,original,unsure,initial,terms,offset,structure=None):
     if structure:result['structure']=structure.hexdigest()
     return result,revised,changed
 
+def attempted(folder):
+    return any(os.path.lexists(folder/name) for name in ('draft.attempt','draft.sent'))
+
+def screened(data):
+    """Require affirmative evidence in both CLI output and the review sidecar."""
+    return (isinstance(data,dict) and data.get('secret_lines')==[] and
+            all(isinstance(data.get(k),dict) and data[k].get('ran') is True for k in ('model','gitleaks'))
+            and not data['gitleaks'].get('left'))
+
 def preview_mask(r,folder,body,terms,*,shown):
     # User-selected values only. No log access, model, CLI, disk rewrite or scratch copy.
     require(terms and shown and folder.parent==r.HOME/'share' and folder.resolve()==folder and
-            not os.path.lexists(folder/'draft.attempt'),'该副本无法修改，请重新打开。')
+            not attempted(folder),'该副本无法修改，请重新打开。')
     state=receipt(r,folder,shown)
     require(state.get('generation')==generation(r),'请重新核对原件')
     raw=body.encode()
@@ -263,7 +350,7 @@ def preview_mask(r,folder,body,terms,*,shown):
     result,revised,changed=review_text(audit,raw,[],False,terms,offset)
     return dict(body=revised.decode(),digest=hashlib.sha256(revised).hexdigest(),lines=changed,count=result['masked'])
 
-def validate(r,folder,source,*,mask=False,summary=None,index=None,terms=(),expected=None,offset=0,external=None,
+def validate(r,folder,source,*,link=None,mask=False,summary=None,index=None,terms=(),expected=None,offset=0,external=None,
              preview_hash=None,before_commit=None,view_structure=None):
     """Ordinary inspection uses the receipt. Explicit external edits rehash the selected source."""
     _,clean,review=review_files(folder,source)
@@ -276,12 +363,11 @@ def validate(r,folder,source,*,mask=False,summary=None,index=None,terms=(),expec
     with r.host.open_source(review) as f:raw=f.read(16*1024**2+1)
     require(len(raw)<=16*1024**2,'复核文件过大')
     data=json.loads(raw,object_pairs_hook=checker.unique)
-    require(data['session']==str(source) and data['cleaned']==str(clean) and not data['pictures']
-        and data['secret_lines']==[] and data['model']['ran'] is True and data['gitleaks']['ran'] is True
-        and not data['gitleaks'].get('left') and isinstance(data['unsure'],list),'未通过清洗检查')
+    require(screened(data) and data.get('session')==str(source) and data.get('cleaned')==str(clean)
+        and 'pictures' in data and not data['pictures'] and isinstance(data.get('unsure'),list),'未通过清洗检查')
     # Bound memory to one no-image copy. No staging directory or second disk write
     # when cleaning did not actually change it.
-    hashes=[expected[0] if expected is not None else digest(source),None,hashlib.sha256(raw).hexdigest()]
+    hashes=[expected[0] if expected is not None else original_digest(r,link,source),None,hashlib.sha256(raw).hexdigest()]
     structure=hashlib.sha256() if mask or external or view_structure is not None else None
     if external:
         require(hashes[::2]==external['hashes'][::2],'原始会话或复核报告已变化，请重新清洗')
@@ -328,36 +414,43 @@ def check_link(r,link,stamp):
     require_closed(r,link)
 
 def prepare(r,base,source,task,*,summary=None,index=None,progress=None,local_only=False):
-    require(re.fullmatch('[0-9a-f]{10}',task) and base==r.HOME/'share' and source.is_relative_to(r.SESSIONS)
+    require(re.fullmatch('[0-9a-f]{10}',task) and base==r.HOME/'share'
             and source.resolve()==source and not source.name.endswith('.cleaned.jsonl'),'无效的清洗来源或目标')
     stamp=generation(r)
     link=r.relationship(task)
     require_closed(r,link)
-    require(source.name.endswith('-'+link['session']+'.jsonl') and
-            (not link.get('rollout') or r.SESSIONS/link['rollout']==source),'原始会话与轮次不匹配')
+    sources=r.extension('trace_sources')
+    agent=link['agent']
+    relative=sources.reference(r,link,source)
+    options={'progress':lambda percent:progress('cleaning',percent=percent)} if progress else {}
     if local_only:
-        require(progress and link.get('rollout') and link.get('edge')=='root' and
-                link.get('confidence')=='independent','本机清洗范围未确认')
-        scoped=check(source,r,local_only=True)
+        require(agent=='codex' and progress and link.get('rollout') and link.get('edge')=='root'
+                and link.get('confidence')=='independent','本机清洗范围未确认')
     else:
         rules=cli('folders')
         require(permitted(r.ROOT,rules),'项目目录不允许分享')
-        scoped=check(source,r)
-        require(permitted(scoped,rules),'会话目录不允许分享')
-    before=digest(source)
+    if agent=='codex':
+        scoped=check(source,r,local_only=local_only)
+        if not local_only:require(permitted(scoped,rules),'会话目录不允许分享')
+        before=digest(source)
+    else:
+        check_tools()
+        scoped,before,options['input_data']=sources.read(r,link,source,lambda p:r.accepts_directory(p) and permitted(p,rules))
     base.mkdir(mode=0o700,exist_ok=True)
     require(base.resolve()==base,'无效输出路径')
     folder=Path(tempfile.mkdtemp(dir=base,prefix=task+'-'))
     clean=folder/'trace.cleaned.jsonl'
     if progress:progress('cleaning',folder=folder.name)
-    options={'progress':lambda percent:progress('cleaning',percent=percent)} if progress else {}
     result=cli('prep',str(source),'--model','--no-images','-o',str(clean),**options)
+    options.clear()
     if progress:progress('validating')
-    require(result['source']==str(source) and result['path']==str(clean) and result['harness']=='codex'
-        and result['images']==0 and not result['image_dir'] and not result.get('not_a_session')
-        and result['secret_lines']==[] and result['model']['ran'] and result['gitleaks']['ran'],'清洗未通过')
+    require(screened(result) and result.get('source')==str(source) and result.get('path')==str(clean)
+        and result.get('harness')==sources.HARNESSES[agent] and type(result.get('images')) is int and result['images']==0
+        and (agent=='codex' or result.get('folder')==str(scoped))
+        and 'image_dir' in result and not result['image_dir'] and not result.get('not_a_session'),'清洗未通过')
     if summary is None:summary={}
-    hashes,unsure=validate(r,folder,source,mask=True,summary=summary,index=index)
+    check_link(r,link,stamp)
+    hashes,unsure=validate(r,folder,source,link=link,mask=True,summary=summary,index=index)
     require(before==hashes[0],'原始会话有更新，请待会话结束后重新清洗')
     check_link(r,link,stamp)
     # Keep old check lists usable only on never-trimmed archives.
@@ -367,11 +460,11 @@ def prepare(r,base,source,task,*,summary=None,index=None,progress=None,local_onl
         summary.pop('structure',None)
         if local_only:summary['local_only']=True
         r.write(folder/('local.json' if local_only else 'blocked.json'),
-                dict(hashes=hashes[1:],generation=stamp,summary=summary,scope=scoped.relative_to(r.ROOT).as_posix()))
+                dict(agent=agent,hashes=hashes[1:],generation=stamp,summary=summary,scope=scoped.relative_to(r.ROOT).as_posix()))
         if sys.stdout is not None and not progress:print('仍有敏感内容，无法发送。请检查行号',summary['blocked'][:20],folder)
         return folder
-    r.write(folder/'checks.json',dict(hashes=hashes,structure=summary.pop('structure'),generation=stamp,
-                              source=source.relative_to(r.SESSIONS).as_posix(),
+    r.write(folder/'checks.json',dict(agent=agent,hashes=hashes,structure=summary.pop('structure'),generation=stamp,
+                              source=relative,
                               scope=scoped.relative_to(r.ROOT).as_posix()))
     if sys.stdout is not None and not progress:print('仅本机，整个会话。需逐行复核 trace.cleaned.jsonl 和 trace.review.json，疑点',unsure,folder)
     return folder
@@ -379,12 +472,22 @@ def prepare(r,base,source,task,*,summary=None,index=None,progress=None,local_onl
 def coverage(r,events,items):
     """Only project evidence. Suppress command text, filenames and original session IDs."""
     by_session={}
+    known=r.extension('adapters').names()
+    edges={}
     for n,e in enumerate(events,1):
-        if e['source']=='codex' and e.get('session') and not e.get('retrospective'):
-            by_session.setdefault(e['session'],[]).append((n,e))
+        if e.get('retrospective') or e.get('source') not in known:continue
+        if e.get('session'):by_session.setdefault((e['source'],e['session']),[]).append((n,e))
+        parent=e.get('parent_round')
+        if (e.get('edge') in ('call','native') and e.get('parent_agent') in known
+                and all(isinstance(v,str) and re.fullmatch('[0-9a-f]{10}',v) for v in (parent,e.get('round')))):
+            owner=(e['parent_agent'],parent)
+            child=(e['source'],e['round'])
+            edges.setdefault(child,set()).add((*owner,'parent'))
+            edges.setdefault(owner,set()).add((*child,'child'))
     records=[]
     for link in items:
-        steps=by_session.get(r.fingerprint(link['session']),[])
+        agent=link.get('agent','codex')
+        steps=by_session.get((agent,r.fingerprint(link['session'])),[])
         if not steps:continue
         selected=[n for n,e in steps if e['round']==link['round']]
         changes=[n for n,e in steps if e['files']]
@@ -398,27 +501,32 @@ def coverage(r,events,items):
             checks.append({k:test[k] for k in ('step','exit_code','result','evidence')})
         last=checks[-1] if checks else None
         later=[n for n in changes if last and n>last['step']]
-        records.append(dict(round=link['round'],selected_round_steps=selected,
+        related={edge for _,e in steps for edge in edges.get((agent,e['round']),())}
+        records.append(dict(round=link['round'],agent=agent,selected_round_steps=selected,
+                            related=[dict(agent=k,round=t,relation=role) for k,t,role in sorted(related)],
                             other_round_steps=[n for n,e in steps if e['round']!=link['round']],
                             prompt_steps=[n for n,e in steps if e['action']=='prompt'],context_steps=sorted(contexts.values()),
                             changes=len(changes),edit_steps=changes,checks=len(checks),check_steps=checks,
                             changed_after_check=bool(later),edits_after_check=later))
     return records
 
-def plan(r,events,items=None):
-    """Compare selected rounds with whole Codex sessions, never inspect a raw trace."""
+def plan(r,events,items=None,skipped=None):
+    """Compare selected rounds with whole sessions, never inspect a raw trace."""
     rules=cli('folders')
+    if skipped is None:skipped={}
+    if items is None:items=closed_sessions(r,skipped)
     return dict(format='trailhistory.share-plan/1',permitted=permitted(r.ROOT,rules),
                 excluded=any(matches(r.ROOT,x) for x in rules.get('exclude',[])),
                 basis='archive_only',scope='whole_session',session_reviewed=False,
-                sessions=coverage(r,events,closed_sessions(r) if items is None else items))
+                candidates=[dict(agent=x['agent'],round=x['round']) for x in items],skipped=skipped,
+                sessions=coverage(r,events,items))
 
 def local_review(r,name):
     require(isinstance(name,str) and re.fullmatch('[a-f0-9]{10}-[A-Za-z0-9_-]{6,40}',name),
             '请选择本项目的复核目录')
     link=r.relationship(name[:10])
     folder=r.HOME/'share'/name
-    require(link and link.get('agent')=='codex' and link.get('closed') and not link.get('retrospective')
+    require(link and r.extension('trace_sources').available(r,link) and link.get('closed')
             and folder.is_dir() and folder.resolve()==folder,'无法核对项目与轮次')
     return link,folder
 
@@ -473,21 +581,23 @@ def viewer_receipt(r,folder,local_only):
 def inspect_copy(r,link,folder,*,index=None,terms=(),shown=None,recheck=False,allow_blocked=False,preview_hash=None):
     """Default to read-only, with no raw access. Only an explicit recheck may rebind edited text."""
     actual,expected=local_review(r,folder.name)
-    require(expected==folder and actual['session']==link['session'] and actual['round']==link['round'],'轮次已改变')
+    require(expected==folder and actual['session']==link['session'] and actual['round']==link['round']
+            and actual['agent']==link['agent'],'轮次已改变')
     local_only=os.path.lexists(folder/'local.json')
     viewer=local_only or os.path.lexists(folder/'blocked.json')
     if viewer:
         require(allow_blocked and not (recheck or terms or shown),'只允许在本机查看这份副本。')
     state=viewer_receipt(r,folder,local_only) if viewer else receipt(r,folder,shown)
+    require(state.get('agent','codex')==actual['agent'],'无法核对客户端')
     # A new turn invalidates sharing but not a local, read-only look at the
     # reviewed bytes. Re-check the project, generation and directory regardless.
     previous=False
     if allow_blocked and not (terms or shown or recheck):
-        current=current_round(r,actual['session'])
+        current=current_round(r,actual['session'],actual['agent'])
         if current and current!=actual['round']:
-            require_project(r)
+            cfg=require_project(r)
             latest=r.relationship(current)
-            require(not r.CFG.get('demo') and latest.get('agent')=='codex' and
+            require(not r.CFG.get('demo') and r.extension('trace_sources').available(r,actual,cfg) and latest.get('agent')==actual['agent'] and
                     latest.get('session')==actual['session'] and state.get('generation')==generation(r),
                     '无法核对原会话与项目')
             previous=True
@@ -505,19 +615,17 @@ def inspect_copy(r,link,folder,*,index=None,terms=(),shown=None,recheck=False,al
         return dict(state['summary'],superseded=previous,reviewed_sha256=state['hashes'][0],
                     report_sha256=state['hashes'][1])
     # Use a path *reference* recorded at prep time, never the path in trace.review.json.
-    relative=state.get('source')
-    require(isinstance(relative,str) and r.extension('originals').relative_path(relative)
-            and r.extension('originals').valid('codex',Path(relative),actual['session'])
-            and (not actual.get('rollout') or actual.get('rollout')==relative),'请重新清洗')
+    source=r.extension('trace_sources').location(r,actual,state.get('source'))
     summary={}
     if terms or recheck:
-        require(not os.path.lexists(folder/'draft.attempt'),'该副本已尝试发送，请先核对网站状态')
+        require(not attempted(folder),'该副本已尝试发送，请先核对网站状态')
     if recheck:
         require(not terms and state.get('structure'),'旧副本缺少结构校验，请重新清洗后再做外部遮盖')
+        if actual['agent']!='codex':require(locate(r,actual)==source,'原始会话已变化')
     def guard_edit():
-        require(not os.path.lexists(folder/'draft.attempt') and receipt(r,folder)==state,'复核记录已改变，请重试')
+        require(not attempted(folder) and receipt(r,folder)==state,'复核记录已改变，请重试')
         check_link(r,actual,state['generation'])
-    hashes,_=validate(r,folder,r.SESSIONS/relative,summary=summary,expected=None if recheck else state['hashes'],
+    hashes,_=validate(r,folder,source,link=actual,summary=summary,expected=None if recheck else state['hashes'],
                       terms=terms,index=index,offset=state.get('local_masks',0),external=state if recheck else None,
                       preview_hash=preview_hash,before_commit=guard_edit,
                       view_structure=state.get('structure') if allow_blocked and not (terms or shown or recheck) else None)
@@ -562,19 +670,29 @@ def prepare_draft(r,link,folder,meta,*,shown=None):
     require(folder.parent==r.HOME/'share' and folder.resolve()==folder and folder.name.startswith(link['round']+'-'),'请指定同一轮清洗目录名称')
     require((folder/'checks.json').is_file(),'缺少有效复核记录，请重新检查隐私。')
     reviewed=receipt(r,folder,shown)
-    attempt=folder/'draft.attempt'
     def unsent():
-        require(not os.path.lexists(attempt),'这份副本已尝试发送。请先在网站核对草稿，避免重复上传。')
+        require(not attempted(folder),'这份副本已尝试发送。请先在网站核对草稿，避免重复上传。')
     unsent()
     meta=dict(meta)
     require(4<=len(meta['title'].strip()) and len(meta['title'])<=120,'标题请填写 4 到 120 个字符')
     require(meta.get('outcome') in ('worked','partly','failed','unsure'),'请检查结果')
     stamp=reviewed.get('generation')
     check_link(r,link,stamp)
-    source=locate(r,link)
-    check(source,r)
+    agent=link['agent']
+    require(reviewed.get('agent','codex')==agent,'请重新核对来源。')
+    def selected():
+        path=locate(r,link)
+        if agent!='codex':
+            scope=reviewed.get('scope')
+            require(r.extension('trace_sources').location(r,link,reviewed.get('source'))==path and
+                    isinstance(scope,str) and scope and not Path(scope).is_absolute() and
+                    r.accepts_directory(r.ROOT/scope) and permitted(r.ROOT/scope,cli('folders')),'请重新核对来源。')
+        return path
+    source=selected()
+    if agent=='codex':check(source,r)
+    else:check_tools()
     quality={}
-    hashes,unsure=validate(r,folder,source,summary=quality)
+    hashes,unsure=validate(r,folder,source,link=link,summary=quality)
     require(hashes[::2]==reviewed['hashes'][::2],'原始会话或复核报告已变化，请重新清洗')
     require(hashes==reviewed['hashes'],'副本已改变。若仅补充了遮盖，请先使用「复核外部脱敏」或 --recheck。')
     rules=r.extension('trace_review')
@@ -590,6 +708,7 @@ def prepare_draft(r,link,folder,meta,*,shown=None):
             '草稿会离开本机。公开后 CC0 仅适用于你的权利，第三方内容仍受原许可约束。\n')
     if quality['gap_lines']:
         warning+='有未配对的工具记录或缺少后续回复，请在备注说明缺口。\n'
+    notice+='来源  '+r.extension('adapters').CLIENTS[agent].title+' · '+link['round']+'\n'
     notice+='清洗副本 SHA-256  '+hashes[1][:16]+'…\n'
     notice+='按本次任务填写结果。失败也有价值，请写明交付、验证证据和未测范围。\n'
     notice+='待核对项 '+str(unsure)+'\n'
@@ -603,15 +722,23 @@ def prepare_draft(r,link,folder,meta,*,shown=None):
         with r.lock('push.lock'):
             unsent()
             require(account()==owner,'CommonTraces 账号已变化，发送已停止')
-            require(locate(r,link)==source and [digest(p) for p in review_files(folder,source)]==hashes,'复核后内容或权限已变化')
+            _,clean,review=review_files(folder,source)
+            require(selected()==source and [original_digest(r,link,source),digest(clean),digest(review)]==hashes,
+                    '复核后内容或权限已变化')
             check_link(r,link,stamp)
+            # A review can be withdrawn or become local-only without changing
+            # either document while the confirmation dialog is open.
+            require(receipt(r,folder,shown)==reviewed,'复核记录已改变，请重新核对。')
             # Claim exactly this reviewed copy before dispatch. A timeout can still
             # mean the server accepted it. Keep no account, URL or trace data here.
-            with attempt.open('xb'):pass
+            with (folder/'draft.attempt').open('xb'):pass
             result=cli('upload',str(folder/'trace.cleaned.jsonl'),'--no-images','--yes',
                        '--title',meta['title'],'--notes',meta['notes'],'--outcome',meta['outcome'])
-            require(result.get('uploaded') is True and result['images']==0 and result.get('anonymous') is False
-                and not result.get('published') and not result.get('url') and result.get('review_url','').startswith(SITE+'/'),
+            item=result.get('id') if isinstance(result,dict) else None
+            require(type(item) in (str,int) and re.fullmatch('[a-zA-Z0-9]{1,40}',str(item))
+                and result.get('uploaded') is True and type(result.get('images')) is int and result['images']==0
+                and result.get('anonymous') is False and result.get('published',False) is False and not result.get('url')
+                and result.get('review_url') in (SITE+'/item/'+str(item),SITE+'/draft/'+str(item)),
                 '草稿状态不明，请在网站核对，不要重复上传')
             try:r.extension('sent_reviews').delivered(r,folder,hashes)
             except (ValueError,OSError):

@@ -11,6 +11,127 @@ def module(name,path):
     spec.loader.exec_module(mod)
     return mod
 
+def local_draft(r,share,link,folder,reviewed):
+    """Run the CLI transport against a loopback-only stand-in, never the live service."""
+    import threading
+    from http.server import BaseHTTPRequestHandler,HTTPServer
+    requests=[]
+    class Receiver(BaseHTTPRequestHandler):
+        def log_message(self,*args):pass
+        def reply(self,result):
+            raw=json.dumps(result).encode()
+            self.send_response(200)
+            self.send_header('Content-Length',str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        def do_GET(self):
+            if self.path!='/api/me':return self.send_error(400)
+            self.reply(dict(name='local-fixture',drafts=[],traces=0))
+        def do_POST(self):
+            body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            requests.append((self.path,body))
+            if self.path=='/api/upload':
+                self.reply(dict(url=site+'/object',headers={},key='fixture'))
+            elif self.path=='/api/draft':
+                self.reply(dict(id='fixture',review_url='/item/fixture'))
+            else:self.send_error(400)
+        def do_PUT(self):
+            requests.append((self.path,self.rfile.read(int(self.headers['Content-Length']))))
+            self.reply({})
+    with HTTPServer(('127.0.0.1',0),Receiver) as server:
+        site='http://127.0.0.1:'+str(server.server_port)
+        worker=threading.Thread(target=server.serve_forever,daemon=True)
+        worker.start()
+        meta=dict(title='Check local copy',notes='Local example',outcome='unsure')
+        try:
+            with patch.object(share,'SITE',site),patch.dict(os.environ,COMMONTRACES_TOKEN='fixture',
+                                                            NO_PROXY='127.0.0.1',no_proxy='127.0.0.1'):
+                url=share.draft(r,link,folder,meta,lambda prompt:'DRAFT '+prompt.split()[-2])
+                assert url==site+'/item/fixture'
+                try:share.prepare_draft(r,link,folder,meta)
+                except ValueError:pass
+                else:raise AssertionError('duplicate draft accepted')
+        finally:
+            server.shutdown()
+            worker.join()
+    assert [name for name,_ in requests]==['/api/upload','/object','/api/draft']
+    assert requests[0][1]['bytes']==len(reviewed.encode('utf-8'))
+    assert requests[1][1]==reviewed.encode('utf-8')
+    assert requests[2][1]==dict(meta,kind='trace',key='fixture')
+    assert r.extension('sent_reviews').snapshot(r,folder.name,verify=True)
+    print('Loopback CLI delivery, exact reviewed content, receipt and duplicate refusal OK')
+
+def client_drafts(r,share,*,with_model=True):
+    """Use the actual local converters on synthetic data in an isolated installation."""
+    samples=module('test_trace_samples',SRC/'tests')
+    org=r.extension('originals')
+    home=Path.home()
+    project=r.ROOT
+    assert r.HOME.is_relative_to(home) and (home/'test-only').is_file()
+    r.write(r.HOME/'sources.enabled',dict(kimi=1,zcode=1))
+    ct=module('commontraces',share.LOCAL.parent)
+    adapter=r.extension('trace_sources')
+    sid='02400000-1234-4000-b000-111111111111'
+    paths=org.roots(r)
+    files=dict(claude=paths['claude']/'project'/(sid+'.jsonl'),
+               gemini=paths['gemini']/'project/chats'/('session-date-'+sid[:8]+'.jsonl'),
+               deepseek=paths['deepseek'].parent.parent/org.deepseek_project_key(str(project))/sid/'session.v4.jsonl',
+               kimi=paths['kimi-cli']/'sessions/wd_1'/sid/'agents/main/wire.jsonl',
+               zcode=paths['zcode'],antigravity=paths['antigravity']/'antigravity-cli/conversations'/(sid+'.db'))
+    for n,(agent,path) in enumerate(files.items(),1):
+        path.parent.mkdir(parents=True,exist_ok=True)
+        data=dict(cwd=str(project),session_id=sid,transcript_path=str(path))
+        mode='cli'
+        key=str(n)*10
+        assert not path.exists()
+        if agent=='antigravity':
+            samples.agy_db(path,project)
+            mode='app-cli'
+            data['_single_root']=True
+        elif agent=='zcode':
+            samples.zcode_db(path,sid,project)
+            key=r.turn_key(agent,sid,'q')
+            mode='app-cli'
+            st=path.stat()
+            data['_original']=dict(kind=agent,cwd='.',since=1,identity=[st.st_dev,st.st_ino])
+        elif agent=='kimi':
+            key=r.turn_key(agent,sid,'0')
+            path.write_bytes(samples.encoded(samples.kimi_wire(project)))
+            st=path.stat()
+            mode='kimi-cli'
+            data['_original']=dict(kind=mode,since=1,identity=[st.st_dev,st.st_ino],cwd='.',
+                                   relative=path.relative_to(paths[mode]).as_posix())
+        else:
+            body=samples.encoded(samples.sample(agent,sid,str(project)))
+            if agent=='deepseek' and shutil.which('zstd'):
+                line,rest=body.split(b'\n',1)
+                body=b''.join(subprocess.check_output(['zstd','-q','-c'],input=b) for b in (line+b'\n',rest))
+                path=path.with_suffix('.jsonl.zstd')
+            path.write_bytes(body)
+        raw=path.read_bytes()
+        link=dict(agent=agent,session=sid,round=key,time=100+n,closed=True,mode=mode,edge='root',
+                  **org.reference(r,agent,data))
+        r.write(r.HOME/'links'/(link['round']+'.json'),link)
+        assert share.locate(r,link)==path
+        _,_,payload=adapter.read(r,link,path,r.accepts_directory)
+        if agent=='antigravity':payload=r.extension('trace_input').antigravity(ct,str(path),payload)
+        harness,_,messages=ct.detect_and_convert(payload.decode(),images=False)
+        assert harness==adapter.HARNESSES[agent] and {'user','assistant'}<={m['role'] for m in messages}
+        assert not any(x in json.dumps(messages) for x in ('omitme','fixture-not-for-export','reasoningContent','attachment'))
+        assert path.read_bytes()==raw
+        if not with_model:continue
+        folder=share.prepare(r,r.HOME/'share',path,link['round'],progress=lambda *a,**kw:None)
+        review=share.inspect_copy(r,link,folder)
+        assert review['user']==1 and review['assistant'] and not review['blocked']
+        if agent in ('deepseek','kimi','antigravity','zcode'):assert review['pairs']==1 and not review['unmatched']
+        text=(folder/'trace.cleaned.jsonl').read_text(encoding='utf-8')
+        assert 'parser' in text and not any(x in text for x in
+            ('omitme','fixture-not-for-export','reasoningContent','projectHash',str(project),'sessionId',sid,'attachment'))
+        assert path.read_bytes()==raw
+        print(agent,'original, local model, Gitleaks, no images, visible messages OK',flush=True)
+        local_draft(r,share,link,folder,text)
+        assert path.read_bytes()==raw
+
 def run(base):
     home=base/'test account'
     project=base/'sample 目录'
@@ -28,7 +149,7 @@ def run(base):
     for k in list(os.environ):
         if k.startswith(('COMMONTRACES_','GITHUB_','GH_','CODEX_')):del os.environ[k]
     setup=[sys.executable,'-IB',SRC/'setup.py']
-    subprocess.run([*setup,'install',project,'--scope','demo.py','--no-start','--antigravity','--gemini'],check=True)
+    subprocess.run([*setup,'install',project,'--scope','demo.py','--no-start','--codex','--antigravity','--gemini','--claude','--deepseek'],check=True)
     r=module('recorder',store)
     remote=r.extension('remote')
     # A real Windows path with spaces crosses Git's shell boundary.
@@ -124,7 +245,7 @@ def run(base):
     assert share.cli('check',str(file))['allowed']
     print('CommonTraces 0.4.9 include, list and check OK')
     if os.environ.get('TEST_MODEL_ENV'):
-        cache=home/'.cache/commontraces'
+        cache=share.MODEL_CACHE
         cache.mkdir(parents=True,exist_ok=True)
         (cache/'model-env').symlink_to(os.environ['TEST_MODEL_ENV'])
         os.environ['COMMONTRACES_GITLEAKS']=str(r.SCANNER)
@@ -163,6 +284,11 @@ def run(base):
             else:raise AssertionError('CLI did not accept the reviewed copy')
         assert file.read_bytes()==raw and cleaned.read_text(encoding='utf-8')==public
         print('Local masks preserved exactly up to the CLI draft transport boundary OK')
+        local_draft(r,share,link,folder,public)
+        assert file.read_bytes()==raw
+    (home/'test-only').touch()
+    client_drafts(r,share,with_model=bool(os.environ.get('TEST_MODEL_ENV')))
+    print('Selected originals converted in memory without attachments OK')
     # Exercise the same manual draft gate with no server or real session.
     folder=store/'share/0123456789-sample'
     folder.mkdir(parents=True)
@@ -179,7 +305,7 @@ def run(base):
         if cmd=='upload':
             assert '--no-images' in args and not set(args)&{'--anonymous','--publish','--force'}
             sent.append(1)
-            return dict(uploaded=True,images=0,anonymous=False,review_url='https://commontraces.org/draft/fixture')
+            return dict(uploaded=True,images=0,anonymous=False,id='fixture',review_url='https://commontraces.org/draft/fixture')
         if cmd=='folders':return rules
         if cmd=='list':return [dict(harness='codex',path=str(file),folder=str(project))]
         if cmd=='check':return dict(allowed=True,path=str(file),folder=str(project))

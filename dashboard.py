@@ -110,7 +110,7 @@ def verify_clients(parent,row,run,cli,tr):
     table=ttk.Frame(box,style='Paper.TFrame',padding=(10,8))
     table.pack(fill='x',pady=(6,5))
     states=dict(configured='钩子已写入',missing='缺少钩子文件',changed='钩子不匹配',index='发现本地索引',
-                invalid='无法安全核对',**{'no-index':'未找到默认索引'},bridge='需加载桥接')
+                invalid='无法安全核对',**{'no-index':'未找到默认索引'},bridge='等待桥接事件')
     actions=dict(start='轮次开始',stop='轮次结束',test='测试事件',edit='编辑事件',shell='命令事件',activity='工具事件',tool='工具事件')
     def refresh(result):
         for child in table.winfo_children():child.destroy()
@@ -129,12 +129,15 @@ def verify_clients(parent,row,run,cli,tr):
             elif data['mode'] in ('cli','desktop/IDE'):
                 name+=' · '+('CLI' if data['mode']=='cli' else tr('桌面')+'/IDE')
             cell(i,0,name)
-            cell(i,1,tr('读取异常' if data['issue'] else states.get(data['setup'],'无法安全核对')),'Meta.TLabel')
             ts=data['received']
+            fresh=bool(ts and ts>initial['at'] and (data['occurred'] or 0)>initial['at']
+                       and not data['issue'] and data['action'] in actions)
+            setup=states.get(data['setup'],'无法安全核对')
+            if data['setup']=='bridge' and ts:setup='本次已收到' if fresh else '曾收到桥接事件'
+            cell(i,1,tr('读取异常' if data['issue'] else setup),'Meta.TLabel')
             event=time.strftime('%m-%d %H:%M:%S',time.localtime(ts)) if ts else tr('尚无事件')
             cell(i,2,event,'Meta.TLabel')
-            fresh=ts and ts>initial['at'] and (data['occurred'] or 0)>initial['at']
-            cell(i,3,('●  '+tr(actions[data['action']]) if fresh and data['action'] in actions else tr('待新事件')),
+            cell(i,3,('●  '+tr(actions[data['action']]) if fresh else tr('待新事件')),
                  'Status.TLabel' if fresh else 'Meta.TLabel')
     refresh(initial)
     note('只确认本项目收到了哪种事件。索引存在、旧记录和文件改动都不能证明客户端已接通。ZCode 与 DeepSeek 的桌面和 CLI 可能共用入口。')

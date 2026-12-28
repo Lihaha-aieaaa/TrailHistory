@@ -87,6 +87,9 @@ class Watch(unittest.TestCase):
                 proc=Mock(pid=321)
                 proc.poll.return_value=None
                 def beat(path,default):
+                    if now[0]<1:raise ValueError('torn heartbeat')
+                    if now[0]<2:return []
+                    if now[0]<3:return dict(pid=321,time='yesterday')
                     return dict(pid=321,build='current',time=time.time() if healthy and now[0]>=72 else 0)
                 def wait(timeout):
                     self.assertTrue((r.HOME/'stop.request').is_file())

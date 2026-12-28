@@ -23,6 +23,16 @@ class Installer(unittest.TestCase):
         self.hook.write_bytes(self.old)
         (project/'model.js').write_text('let a=42;')
         self.args=['setup.py','install',str(project),'--scope','model.js','--codex','--scanner',str(recorder.SCANNER)]
+    def test_health_waits_for_new_worker_without_rehashing_at_every_poll(self):
+        app=self.app
+        app.base.mkdir(parents=True)
+        row=dict(time=12,version=recorder.VERSION,pid=os.getpid(),build='stale')
+        beats=[row]*4+[dict(row,build='current')]
+        with patch.object(recorder,'build_id',return_value='current') as build,patch.object(
+                recorder,'read',side_effect=beats),patch.object(app.time,'sleep'):
+            app.health(recorder,10)
+            build.assert_called_once()
+
     def test_initial_empty_scope(self):
         app=self.app
         base=self.root/'game'

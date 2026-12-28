@@ -119,6 +119,36 @@ class Options(unittest.TestCase):
         with patch.object(originals,'roots',side_effect=AssertionError):
             self.assertEqual(originals.verify(r,dict(agent='deepseek',session='late')),{'status':'disabled'})
 
+    def test_disabled_bridge_is_rechecked_before_a_late_child_is_attributed(self):
+        self.change('--enable','deepseek')
+        r.write(r.BASE/'settings.json',dict(r.CFG,deepseek=False))
+        event=dict(cwd=str(r.ROOT),session_id='child',turn_id='child-turn',hook_event_name='UserPromptSubmit',
+                   prompt='independent check')
+        with patch.dict('os.environ',DSH_SESSION_ID='old-launcher',DSH_TRAIL_CALL='old-tool-call-id'), \
+                patch.object(sys,'stdin',SimpleNamespace(buffer=io.BytesIO(json.dumps(event).encode()))), \
+                patch.object(r,'snapshot'),patch.object(r,'prompt_text',return_value=''):
+            r.extension('projects').dispatch(r,['codex'])
+        child=r.relationship(r.turn_key('codex','child','child-turn'))
+        self.assertEqual(child.get('edge'),'root')
+        self.assertNotIn('pending_call',child)
+        self.assertFalse((r.HOME/'calls.json').exists())
+
+    def test_revocation_is_scoped_to_the_event_and_keeps_the_codex_stop(self):
+        self.change('--enable','deepseek')
+        config=r.CFG
+        r.write(r.BASE/'settings.json',dict(config,deepseek=False))
+        event=self.adapters.hook('codex',dict(hook_event_name='Stop',cwd=str(r.ROOT),
+            session_id='child',turn_id='one',_upstream='deepseek'),
+            dict(DSH_SESSION_ID='old-launcher',DSH_TRAIL_CALL='old-tool-call-id'))
+        with self.access.permission(r,'codex',event=event) as allowed:
+            self.assertTrue(allowed)
+            self.assertIs(r.CFG,config)
+            self.assertFalse(event.get('_launcher') or event.get('_call') or event.get('_upstream'))
+            calls=r.extension('calls')
+            with patch.object(calls,'direct_child',side_effect=AssertionError):
+                self.assertIsNone(calls.child_scope(r,{},event))
+        self.assertTrue(r.CFG['deepseek'])
+
     def test_keep_zcode_cursor_and_hint_when_only_kimi_changes(self):
         self.marker.touch()
         reader=self.sources.Reader(r,self.base/'clients')

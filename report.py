@@ -9,13 +9,13 @@ def history(r,*,local=False,timeline=False,links=None):
     corrections=r.cached(r.HOME/'verified-results.json',{})
     # The desktop view needs the initial tree and exact per-file identity, in the same log pass.
     names=('--raw','--no-abbrev') if timeline else ('--name-status',)
-    rows=r.git('-c','core.quotepath=false','log','--reverse','--format=%x1e%H %P%x09%T%x09%at%x09%s%x1d',*names,'--no-renames','main').split('\x1e')
+    rows=r.git('log','--reverse','--format=%x1e%H %P%x09%T%x09%at%x09%s%x1d',
+               *names,'-z','--no-renames','main').split('\x1e')
     events=[]
     if links is None:links={}
     for row in rows:
-        if not row.strip():continue
-        header,_,changes=row.strip().partition('\x1d')
-        files=changes.splitlines()
+        if not row:continue
+        header,_,changes=row.partition('\x1d')
         ids,tree,ts,subject=header.split('\t',3)
         sha,*parent=ids.split()
         match=signals.TITLE.match(subject)
@@ -23,17 +23,20 @@ def history(r,*,local=False,timeline=False,links=None):
         if match[1]=="baseline" and not timeline:continue
         source,turn,action=match.groups()
         details=subject[match.end():]
-        blobs={}
-        if timeline:
-            selected=[]
-            for line in files:
-                meta,sep,name=line.partition('\t')
-                if not sep or not meta.startswith(':') or not r.allowed(name):continue
+        blobs={};files=[]
+        # With -z and renames off, every change is one status and one literal
+        # path. Never split a filename on Unicode line boundaries or Git quotes.
+        fields=iter(changes.lstrip('\0\n').split('\0'))
+        for meta in fields:
+            if not meta:continue
+            name=next(fields)
+            if timeline:
+                if not meta.startswith(':') or not r.allowed(name):continue
                 old,new,before,after,change=meta[1:].split()
                 if change not in ('A','M','D') or {old,new}-{'000000','100644','100755'}:continue
                 blobs[name]=(new,after)
-                selected.append(change+'\t'+name)
-            files=selected
+            else:change=meta
+            if parent and change in ('A','M','D'):files.append(change+'\t'+name)
         link=r.relationship(turn,cache=links)
         label=link.get('group','')
         metadata=dict(commit=sha,parent=parent[0] if parent else None,tree=tree,
@@ -42,11 +45,14 @@ def history(r,*,local=False,timeline=False,links=None):
                 mode=link.get('mode','unknown'),parent_session=r.fingerprint(link['parent']) if link.get('parent') else None,
                 call_id=link.get('call_id'),confidence=link.get('confidence'),candidate_parent_round=link.get('candidate_parent_round'),
                 candidate_parent_session=link.get('candidate_parent_session'),task=label,trace=link.get('trace'),edge=link.get('edge'),depth=link.get('depth',0),
-                parent_agent=link.get('parent_agent') or None,parent_round=link.get('parent_round') or None,action=action,files=[f for f in files if re.match(r"^[AMD]\t",f)] if parent else [])
+                parent_agent=link.get('parent_agent') or None,parent_round=link.get('parent_round') or None,action=action,files=files)
         if timeline:metadata['blobs']=blobs
         if local and timeline and link.get('agent')==source and link.get('reported_model'):
             value=link['reported_model']
             if value=='multiple' or r.extension('adapters').model(value):metadata['reported_model']=value
+        if local and timeline and source=='deepseek' and link.get('agent')==source:
+            profile=r.extension('adapters').harness_profile(source,link.get('local_launcher'))
+            if profile:metadata['local_launcher']=profile
         if local and source=='codex' and link.get('agent')=='codex':
             if link.get('mode') in ('cli','subagent'):metadata['local_role']=link['mode']
             if link.get('mode')=='cli' and link.get('local_launcher')=='antigravity':
