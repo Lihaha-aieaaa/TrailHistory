@@ -3,7 +3,7 @@ import hashlib,json,os,unittest
 from pathlib import Path
 from unittest.mock import patch
 import recorder as r,test_safety
-from test_trace_samples import sample,encoded,kimi_wire,agy_db,harness_db
+from test_trace_samples import sample,encoded,kimi_wire,agy_db,harness_db,opencode_db
 
 class Sources(unittest.TestCase):
     def setUp(self):
@@ -34,8 +34,8 @@ class Sources(unittest.TestCase):
             self.payload=opts['input_data']
             with patch.object(self.base,'source',self.path):
                 data=self.base.fake(cmd,*args)
-            data.update(harness={'claude':'claude-code','gemini':'gemini-cli','deepseek':'deepseek-harness'}[self.agent],
-                        folder=str(r.ROOT))
+            harnesses={'claude':'claude-code','gemini':'gemini-cli','deepseek':'deepseek-harness','opencode':'opencode'}
+            data.update(harness=harnesses[self.agent],folder=str(r.ROOT))
             return data|self.overrides
         if cmd=='check':self.fail('must not invoke the native Codex check for a converted session')
         return self.base.fake(cmd,*args)
@@ -185,6 +185,52 @@ class Sources(unittest.TestCase):
             r.write(folder/'checks.json',state|dict(agent='codex'))
             with self.assertRaises(ValueError):issue()
         self.assertFalse(self.sent)
+    def test_opencode_rechecks_permissions_after_confirmation_opens(self):
+        self.agent='opencode'
+        r.CFG['opencode']=True
+        r.write(r.BASE/'settings.json',r.CFG)
+        org=r.extension('originals')
+        sid='ses_fixture'
+        self.path=org.roots(r)[self.agent]
+        self.path.parent.mkdir(parents=True)
+        opencode_db(self.path,sid,r.ROOT)
+        data=dict(cwd=str(r.ROOT),session_id=sid,_default_db=True)
+        self.link=dict(agent=self.agent,session=sid,round=r.turn_key(self.agent,sid,'msg_001'),
+                       time=100,closed=True,mode='app-cli',edge='root',**org.reference(r,self.agent,data))
+        self.save(self.link)
+        folder=self.prep()
+        def open_dialog():
+            prompt,send=self.api.prepare_draft(r,self.link,folder,self.base.meta)
+            return lambda:send('DRAFT '+prompt.split()[-2])
+        send=open_dialog()
+        r.write(r.BASE/'settings.json',dict(r.CFG,opencode=False))
+        with self.assertRaises(ValueError):send()
+        self.assertFalse(self.api.attempted(folder))
+        r.write(r.BASE/'settings.json',r.CFG)
+        # A rejected confirmation must stay spent even after permissions recover.
+        with self.assertRaises(ValueError):send()
+        send=open_dialog()
+        self.base.allowed=False
+        with self.assertRaises(ValueError):send()
+        self.assertFalse(self.api.attempted(folder))
+        self.base.allowed=True
+        with self.assertRaises(ValueError):send()
+        send=open_dialog()
+        images=folder/'trace.images'
+        images.mkdir()
+        (images/'sample.png').write_bytes(b'synthetic image')
+        with self.assertRaises(ValueError):send()
+        self.assertFalse(self.api.attempted(folder))
+        self.assertFalse(self.sent)
+        (images/'sample.png').unlink()
+        images.rmdir()
+        with self.assertRaises(ValueError):send()
+        send=open_dialog()
+        send()
+        self.assertTrue((folder/'draft.sent').is_file())
+        with self.assertRaises(ValueError):open_dialog()
+        self.assertEqual(len(self.sent),1)
+        self.assertIn('--no-images',self.sent[0])
     def test_mixed_identity_closed_turn_truncation_and_branch_rejected(self):
         def change(rows,at,**items):
             rows[at].update(items)

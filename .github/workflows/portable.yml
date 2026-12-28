@@ -60,6 +60,21 @@ jobs:
           retention-days: 1
       - name: Verify login, restore and post-restore capture
         run: python -IB tests/login.py
+      - name: Recheck OpenCode sharing permissions before dispatch
+        if: runner.os == 'Linux'
+        shell: python
+        run: |
+          import pathlib, shutil, sys
+          root = pathlib.Path.cwd()
+          sys.path.insert(0, str(root))
+          import test_suite
+          case = 'test_trace_sources.Sources.test_opencode_rechecks_permissions_after_confirmation_opens'
+          scanner = shutil.which('gitleaks')
+          if not scanner:
+              raise SystemExit('Gitleaks missing')
+          result = test_suite.run(root, scanner, [case])
+          sys.stdout.buffer.write(result.stdout)
+          sys.exit(result.returncode)
       - run: python -IB tests/integrations.py
       - name: Install disposable CLI clients
         run: npm install --prefix client-fixture --no-audit --no-fund @openai/codex@0.167.0 @anthropic-ai/claude-code@2.1.358 @google/gemini-cli@0.74.1
@@ -68,6 +83,12 @@ jobs:
         env:
           CLI_BIN: ${{ github.workspace }}/client-fixture/node_modules/.bin
         run: python -IB tests/clients.py
+      - name: OpenCode to Codex with loopback model
+        if: runner.os == 'Linux'
+        timeout-minutes: 4
+        run: |
+          npm install --prefix "$RUNNER_TEMP/oc" --no-audit --no-fund opencode-ai@1.19.6
+          python -IB tests/opencode.py "$RUNNER_TEMP/oc/node_modules/.bin/opencode" "$GITHUB_WORKSPACE/client-fixture/node_modules/.bin/codex"
   portable-mac:
     # Use the available arm64 pool for the app and full suite. Intel 26 covers foreign archives.
     runs-on: macos-15
@@ -89,6 +110,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
+          # A partial rerun can reuse a successful producer from an earlier attempt.
+          # Select by source OS within this run, never by the consumer's attempt number.
           name: evidence-${{ matrix.source }}
           path: imported
       - name: Reconstruct foreign tree and compare bytes
@@ -107,16 +130,26 @@ jobs:
           expected.update({'src/地图 [1].py':b'n=2\r\n','src/new.py':b'x=1\n'})
           assert files==expected
           print('Replayed 402 files byte-for-byte')
-  replay-mac:
-    needs: [portable, portable-mac]
+  # The Intel targets consume only Linux/Windows evidence. Keep existing check names.
+  replay-to-mac:
+    name: replay-mac (${{ matrix.target }}, ${{ matrix.source }})
+    needs: portable
     runs-on: ${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Use Intel for architecture-independent replay. The app and full suite run on arm64.
           - {target: macos-26-intel, source: Linux}
           - {target: macos-26-intel, source: Windows}
+    steps: *replay-checks
+  replay-mac:
+    # Only these two consumers require evidence-macOS from Apple Silicon.
+    needs: portable-mac
+    runs-on: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
           - {target: ubuntu-latest, source: macOS}
           - {target: windows-latest, source: macOS}
     steps: *replay-checks
