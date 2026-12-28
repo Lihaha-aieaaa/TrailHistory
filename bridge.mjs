@@ -242,7 +242,7 @@ export function apply(ctx){
     // A late completion still belongs to the step that dispatched it.
     if(exec.agent?.session)inFlight.set(executionKey(exec),current(exec.agent));
     const cmd=exec.arguments?.command??exec.arguments?.cmd??exec.arguments?.script;
-    if(typeof cmd==="string" && /(?:^|[\s/\\;&|'"])(?:codex|dsh|kimi|zcode|claude|gemini|antigravity|agy)(?:\.exe|\.cmd)?(?:[\s'"]|$)/i.test(cmd)){
+    if(typeof cmd==="string" && /(?:^|[\s/\\;&|'"])(?:codex|dsh|kimi|zcode|claude|gemini|antigravity|agy|opencode)(?:\.exe|\.cmd)?(?:[\s'"]|$)/i.test(cmd)){
       await notify(exec.agent,"PreToolUse",{exec});
     }
     return next();

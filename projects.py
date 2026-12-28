@@ -255,24 +255,33 @@ def parent_edit(r,kind,event):
         try:target.extension('associations').hook(target,kind,event,outer=True)
         except Exception as exc:target.notice('association',exc)
 
+def deliver(r,adapters,kind,raw):
+    if (r.HOME/'uninstalled').exists() or (r.HOME/'maintenance').exists():return
+    try:
+        event=adapters.hook(kind,raw,os.environ)
+        name=select(r,event.get('cwd'))
+        if not name:
+            if kind!='opencode':return parent_edit(r,kind,event)
+            return
+        target=bind(r,name)
+        if target.CFG.get('archived'):return
+        if kind=='opencode' and Path(event['_project'])!=target.ROOT:return
+        with target.extension('client_access').permission(target,kind,event=event) as allowed:
+            if not allowed:return
+            if kind in ('gemini','antigravity'):
+                event=adapters.google_round(target,kind,event)
+                if not event:return
+            target.record(kind,event)
+    except (OSError,ValueError,KeyError,TypeError,AttributeError):return
+
 def dispatch(r,args):
     adapters=r.extension('adapters')
     if args[:1]==['projects']:return main(r,args[1:])
     if args and args[0] in adapters.CLIENTS and adapters.CLIENTS[args[0]].delivery=='hook':
-        if (r.HOME/'uninstalled').exists() or (r.HOME/'maintenance').exists():return
-        try:
-            event=adapters.hook(args[0],json.load(sys.stdin.buffer),os.environ)
-            name=select(r,event.get('cwd'))
-            if not name:return parent_edit(r,args[0],event)
-            target=bind(r,name)
-            if target.CFG.get('archived'):return
-            with target.extension('client_access').permission(target,args[0],event=event) as allowed:
-                if not allowed:return
-                if args[0] in ('gemini','antigravity'):
-                    event=adapters.google_round(target,args[0],event)
-                    if not event:return
-                target.record(args[0],event)
-        except (OSError,ValueError,KeyError,TypeError,AttributeError):return
+        if args==['opencode','--stream']:
+            return r.extension('opencode_plugin').stream(r,lambda row:deliver(r,adapters,'opencode',row))
+        try:deliver(r,adapters,args[0],json.load(sys.stdin.buffer))
+        except (ValueError,RecursionError):return
         finally:
             if args[0] in ('gemini','antigravity'):print('{}')
         return

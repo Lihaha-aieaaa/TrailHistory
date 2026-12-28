@@ -38,6 +38,7 @@ export function apply(ctx) {
     await check("node --check src/verify.mjs", 0);
     await check('test -z "$DSH_TRAIL_CALL"', 0);
     await check('test -n "$DSH_TRAIL_CALL" && test -n "$DSH_SESSION_ID" # codex', 0);
+    await check('test -n "$DSH_TRAIL_CALL" && test -n "$DSH_SESSION_ID" # opencode', 0);
     // The deliberate missing binary tests launch failures, never a real Codex client.
     const missing = "./not-installed/codex exec --sandbox read-only --local-check";
     await check(missing, 127);

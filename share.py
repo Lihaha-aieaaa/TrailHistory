@@ -205,6 +205,7 @@ def closed_sessions(r,skipped=None):
     cache={}
     latest={}
     invalid=set()
+    background=set()
     for path in (r.HOME/'links').glob('*.json'):
         row=r.relationship(path.stem,cache=cache)
         agent=row.get('agent')
@@ -213,6 +214,7 @@ def closed_sessions(r,skipped=None):
         stamp=row.get('time')
         if not isinstance(sid,str) or not sid or type(stamp)!=int or not 0<stamp<32503680000:continue
         key=agent,sid
+        if agent=='opencode' and row.get('background_task'):background.add(key)
         previous=latest.get(key,{})
         if previous.get('time')==stamp:
             # Timestamp resolution is one second. Prefer the actual cursor to directory order.
@@ -233,6 +235,7 @@ def closed_sessions(r,skipped=None):
             try:readers=r.extension('client_access').readers(r)
             except (OSError,ValueError,RecursionError):readers={}
         reason=sources.reason(r,row,readers=readers)
+        if key in background and not reason:reason='background'
         if key in invalid:reason='ambiguous'
         elif not row.get('closed') and reason!='index_only':reason='open'
         if not reason:result.append(row)

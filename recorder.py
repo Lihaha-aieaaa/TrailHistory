@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 VERSION='1.0.0-rc.5'
-RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','milestones.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
+RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','milestones.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -296,7 +296,7 @@ def origin(path,sid=None):
 
 def tags(text):
     # A declared role is optional and distinct from the runtime that executed the task.
-    role=re.match(r'^\[(GPT|ChatGPT|Codex|Claude|DeepSeek|Kimi|GLM|ZCode|Gemini|Antigravity)\]\s*',text,re.I)
+    role=re.match(r'^\[(GPT|ChatGPT|Codex|Claude|DeepSeek|Kimi|GLM|ZCode|Gemini|Antigravity|OpenCode)\]\s*',text,re.I)
     group=re.match(r'^\[任务[:：]([a-zA-Z0-9_-]{1,24})\]',text[role.end() if role else 0:])
     return (role[1].lower() if role else '',group[1] if group else '')
 
@@ -369,8 +369,13 @@ def round_link(kind,task,data,start):
         # consult its current turn or save a pending cross-client identifier.
         if upstream and (upstream not in adapters.CLIENTS or not adapters.enabled(upstream,CFG)):
             upstream=''
+        native_round=data.get('_native_round')
+        if kind=='opencode' and native:
+            # A session ID alone never pins a task to a parent turn, even on the first observed round.
+            turn=data.get('_parent_turn')
+            native_round=turn_key(kind,parent,turn) if turn and parent else ''
         relation=extension('lineage').resolve(HOME,kind,sid,task,mode,parent,manual,data.get('_launcher'),
-                                             matched,group,not (raw and not text),upstream,data.get('_native_round'))
+                                             matched,group,not (raw and not text),upstream,native_round)
         link=dict(agent=kind,session=sid,role=role,round=task,time=int(time.time()),**relation)
         if not existing and data.get('hook_event_name') in ('Stop','Interrupt'):link['end_only']=True
         prior=existing.get('reported_model')
@@ -667,6 +672,7 @@ def record(kind,data,metadata_only=False):
                         and current.get('call_id')==link.get('call_id') and current.get('rollout')==link.get('rollout')):
                     closed['child_check']=child_check
                 if data.get('hook_event_name')=='Interrupt':closed['interrupted']=True
+                if kind=='opencode' and data.get('_background_task'):closed['background_task']=True
                 reply=data.get('last_assistant_message')
                 if (data.get('_reply_observed') is True or (kind=='codex' and isinstance(reply,str) and reply.strip())) and not closed.get('reply_observed'):
                     closed['reply_observed']=True

@@ -3,7 +3,7 @@ import base64,hashlib,html,json
 
 esc=html.escape
 NAMES={'external':'外部工具','codex':'Codex','deepseek':'DeepSeek','claude':'Claude','kimi':'Kimi','zcode':'ZCode','gemini':'Gemini',
-       'antigravity':'Antigravity','filesystem':'文件监听','other':'其他任务','manual':'手动',
+       'opencode':'OpenCode','antigravity':'Antigravity','filesystem':'文件监听','other':'其他任务','manual':'手动',
        'git':'Git 补录','note':'说明','request':'需求补录','backup':'历史备份'}
 ACTIONS={'boundary':'清理衔接点','delegation-pending':'上游未确认','prompt':'收到需求','subagent':'子代理事件','test':'验证',
          'edit':'编辑','shell':'终端改动','change':'文件变化','checkpoint':'检查点','gap':'其他任务 · 已隐藏'}

@@ -33,6 +33,7 @@ CLIENTS={
     'claude':Adapter('cli','hook',title='Claude Code',help='Merge Claude Code project hooks. Includes filtered prompts.'),
     'gemini':Adapter('cli','hook',title='Gemini CLI'),
     'antigravity':Adapter('app-cli','hook',title='Antigravity'),
+    'opencode':Adapter('app-cli','hook',title='OpenCode',help='Add the local OpenCode project plugin. Includes filtered prompts.'),
     'kimi':Adapter('kimi-cli','reader',prompt_match=True,title='Kimi Code',short='Kimi',option='Kimi Code（桌面与 CLI）',
                    surfaces=(('kimi-cli','CLI'),('kimi-app','桌面')),
                    help='Read future project events from Kimi Code CLI and the desktop app'),
@@ -114,6 +115,7 @@ def launch_session(kind,data,link):
     """Use the shell's thread ID only for the in-memory call digest."""
     sid=link.get('session')
     if not sid or link.get('agent')!=kind or data.get('session_id')!=sid:return ''
+    if kind=='opencode':return hashlib.sha256(sid.encode()).hexdigest()[:32]
     if kind=='codex' and data.get('agent_id'):
         thread=data['agent_id']
         root=data.get('_shared_session')
@@ -152,9 +154,79 @@ def child(row,sid,turn,agent):
     if turn and re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',str(turn)):
         row['_native_round']=hashlib.sha256((sid+'|'+str(turn)).encode()).hexdigest()[:10]
 
+def upstream(row,kind,env):
+    """Only one complete launcher pair may claim a cross-client start."""
+    pairs=[(s.launcher,env[s.parent_env],env[s.call_env]) for s in CLIENTS.values()
+           if s.call_env and s.launcher!=kind and env.get(s.call_env) and env.get(s.parent_env)]
+    # OpenCode issues a random, target-specific ticket for one direct shell call.
+    # No project, command, real session ID or prompt is passed in the environment.
+    ticket=env.get('TRAILHISTORY_OC_CALL')
+    if ticket and kind!='opencode' and isinstance(ticket,str):
+        parts=ticket.split(':')
+        if (len(parts)==3 and parts[0]==kind and re.fullmatch('[a-f0-9]{32}',parts[1])
+                and re.fullmatch('[a-f0-9-]{36}',parts[2])):
+            pairs.append(('opencode',parts[1],parts[2]))
+    if len(pairs)==1:row['_upstream'],row['_launcher'],row['_call']=pairs[0]
+    elif len(pairs)>1:row.update(_upstream='',_launcher='',_call='')
+
+def opencode_hook(data,env):
+    """Normalize only the minimal envelope produced by the local project plugin."""
+    def identifier(key,prefix):
+        value=data.get(key)
+        if not isinstance(value,str) or not re.fullmatch(prefix+r'_[a-zA-Z0-9_-]{1,90}',value):raise ValueError
+        return value
+    event=data.get('event')
+    names={'start':'UserPromptSubmit','launch':'PreToolUse','tool':'PostToolUse','stop':'Stop','interrupt':'Interrupt'}
+    if event not in names:raise ValueError
+    if not all(isinstance(data.get(k),str) and Path(data[k]).is_absolute() for k in ('cwd','project')):raise ValueError
+    schema=data.get('schema',1)
+    if type(schema) is not int or schema not in (1,2):raise ValueError
+    sid=identifier('session','ses')
+    row=dict(cwd=data['cwd'],_project=data['project'],session_id=sid,turn_id=identifier('turn','msg'),
+             hook_event_name=names[event],_schema=schema)
+    if event=='stop' and schema==2 and data.get('background') is True:row['_background_task']=True
+    if 'parent' in data:
+        parent=identifier('parent','ses')
+        if parent==sid:raise ValueError
+        row.update(session_origin='subagent',parent_session=parent)
+        if 'parentTurn' in data:row['_parent_turn']=identifier('parentTurn','msg')
+    elif event=='start' and isinstance(data.get('prompt'),str):row['prompt']=data['prompt']
+    if event=='start' and 'parent' not in data:upstream(row,'opencode',env)
+    if event=='launch':
+        ticket=data.get('ticket')
+        if not isinstance(ticket,str) or not re.fullmatch('[a-f0-9-]{36}',ticket):raise ValueError
+        row.update(tool_name='bash',tool_use_id=ticket)
+    if (not any(env.get(key) for key in ('OPENCODE_DB','OPENCODE_DATABASE','OPENCODE_DATA_DIR')) and
+            (not env.get('XDG_DATA_HOME') or Path(env['XDG_DATA_HOME'])==Path.home()/'.local/share')):
+        row['_default_db']=True
+    if value:=model(data.get('model')):row['_model']=value
+    if event=='stop' and data.get('reply') is True:row['_reply_observed']=True
+    if event=='tool':
+        kind=data.get('tool')
+        if kind=='bash':
+            args=dict(command=data.get('command'))
+            if not isinstance(args['command'],str) or len(args['command'])>32768:raise ValueError
+            if 'workdir' in data:args['workdir']=data['workdir']
+        elif kind in ('edit','write') and isinstance(data.get('path'),str):args=dict(file_path=data['path'])
+        elif kind=='apply_patch':
+            paths=data.get('paths')
+            if (not isinstance(paths,list) or not 1<=len(paths)<=128 or
+                    not all(isinstance(name,str) and 0<len(name)<=4096 and '\0' not in name for name in paths)):raise ValueError
+            row['_edit_paths']=list(dict.fromkeys(paths))
+            args={}
+        else:raise ValueError
+        response={}
+        if type(data.get('code')) is int:response['exit_code']=data['code']
+        if data.get('failed') is True:
+            response['tool_error']=True
+            row['_failed']=True
+        row.update(tool_name=kind,tool_input=args,tool_response=response)
+    return row
+
 def hook(kind,data,env):
     spec=CLIENTS[kind]
     if spec.delivery!='hook':raise ValueError('not a hook adapter')
+    if kind=='opencode':return opencode_hook(data,env)
     if kind in ('gemini','antigravity'):row=google_hook(kind,data,env)
     elif kind=='claude':row=claude_hook(data,env)
     else:
@@ -162,6 +234,7 @@ def hook(kind,data,env):
         row={k:v for k,v in data.items() if not k.startswith('_') and k not in ('model','harness_profile')}
         if profile:=harness_profile(kind,data.get('harness_profile')):row['_profile']=profile
         row.update(_upstream=spec.launcher,_launcher=env.get(spec.parent_env,''),_call=env.get(spec.call_env,''))
+        if env.get('TRAILHISTORY_OC_CALL'):upstream(row,kind,env)
         if kind=='codex':
             signal(row,data,'last_assistant_message')
             row.pop('last_assistant_message',None)
@@ -250,9 +323,7 @@ def claude_hook(data,env):
         if isinstance(prompt,str) and not re.search(r'<(?:task-notification|system-reminder|teammate-message|local-command-[\w-]+)\b',prompt,re.I):
             row['prompt']=prompt
         # An inherited pair from more than one launcher cannot establish the direct parent.
-        pairs=[(s.launcher,env.get(s.parent_env),env.get(s.call_env)) for s in CLIENTS.values()
-               if s.call_env and env.get(s.call_env) and env.get(s.parent_env)]
-        if len(pairs)==1:row['_upstream'],row['_launcher'],row['_call']=pairs[0]
+        upstream(row,'claude',env)
     if event in ('PostToolUse','PostToolUseFailure'):
         name=data.get('tool_name')
         row.update(tool_name=name,tool_use_id=data.get('tool_use_id'),tool_input=locations(data.get('tool_input')))
@@ -322,9 +393,7 @@ def google_hook(kind,data,env):
     if name[event]=='UserPromptSubmit':
         if ag and data.get('invocationNum',0)!=0:raise ValueError('Repeated invocation')
         row['prompt']=data.get('lastUserInput' if ag else 'prompt','')
-        pairs=[(s.launcher,env[s.parent_env],env[s.call_env]) for s in CLIENTS.values()
-               if s.call_env and env.get(s.call_env) and env.get(s.parent_env)]
-        if len(pairs)==1:row['_upstream'],row['_launcher'],row['_call']=pairs[0]
+        upstream(row,kind,env)
     elif name[event]=='PostToolUse':
         call=data.get('toolCall') if ag else data
         if not isinstance(call,dict):raise ValueError('Invalid tool call')

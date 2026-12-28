@@ -127,9 +127,9 @@ def accepts(r,event):
     if not directory(r,cwd):return False
     args=event.get('tool_input') or {}
     if not isinstance(args,dict):return True
-    for key in ('file_path','path','workdir'):
-        if key not in args:continue
-        name=args[key]
+    targets=[(k,args[k]) for k in ('file_path','path','workdir') if k in args]
+    targets.extend(('file_path',name) for name in event.get('_edit_paths',()))
+    for key,name in targets:
         if not isinstance(name,str) or not name:return False
         path=Path(cwd)/name
         if key=='workdir':

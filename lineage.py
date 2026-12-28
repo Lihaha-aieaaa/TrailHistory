@@ -69,8 +69,8 @@ def resolve(home,kind,sid,task,mode,parent,manual,launcher,matched,group,inherit
     native=mode=='subagent'
     owner={}
     evidence={}
-    if native and native_round:
-        owner=lookup(home,native_round)
+    if native and native_round is not None:
+        owner=lookup(home,native_round) if native_round else {}
         if owner.get('session')!=parent or owner.get('agent')!=kind:owner={}
     elif native:
         owner=current(kind,parent) if parent else {}

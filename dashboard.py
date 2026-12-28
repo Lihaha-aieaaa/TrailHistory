@@ -18,13 +18,13 @@ def client_choices(parent,tr,catalog,optional=True):
         if not clients:continue
         bar=ttk.Frame(parent)
         bar.pack(fill='x')
-        for key in clients:
+        for pos,key in enumerate(clients):
             spec=catalog.CLIENTS[key]
             title=spec.option or spec.title
             flags[key]=tk.BooleanVar(bar,value=False)
             widget=ttk.Checkbutton(bar,text=tr(title),variable=flags[key])
             widget.original=title
-            widget.pack(side='left',padx=(0,8))
+            widget.grid(row=pos//3,column=pos%3,sticky='w',padx=(0,8))
     if optional:note(CLIENT_NOTE)
     return flags
 

@@ -28,7 +28,7 @@ def check_optional_clients(app,window):
     with patch.dict(app.catalog.CLIENTS,example=example):
         sample=tk.Frame(window)
         flags=app.dashboard.client_choices(sample,lambda key:key,app.catalog)
-        assert 'example' in flags and 'deepseek' not in flags and not any(flag.get() for flag in flags.values())
+        assert {'example','opencode'}<=set(flags) and 'deepseek' not in flags and not any(flag.get() for flag in flags.values())
         sample.destroy()
         view=app.dashboard.clients_panel(window,row,lambda *args:calls.append(args),cli,lambda key:key,lambda:None,app.catalog)
         assert any(w.cget('text')=='Example' for w in widgets(view,ttk.Checkbutton))
@@ -38,6 +38,12 @@ def check_optional_clients(app,window):
     for language in ('zh','en','zh-Hant'):
         calls.clear()
         def tr(key):return app.languages.translate(language,key)
+        grid=tk.Frame(window)
+        choices=app.dashboard.client_choices(grid,tr,app.catalog)
+        assert not choices['opencode'].get()
+        assert sum(w.cget('text')=='OpenCode' for w in widgets(grid,ttk.Checkbutton))==1
+        assert all(int(w.grid_info()['column'])<3 for w in widgets(grid,ttk.Checkbutton))
+        grid.destroy()
         def inspect(command,*args):
             assert command==cli and args[:2]==('--project','second')
             if args[2:]==('privacy','--locate','--json'):

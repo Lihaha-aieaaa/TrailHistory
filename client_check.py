@@ -25,8 +25,15 @@ def hook_state(r,hooks,kind):
         meta=r.host.regular_file(path)
         if meta.st_size>512*1024:return 'invalid'
         with r.host.open_source(path,expected=meta) as file:
-            cfg=json.loads(file.read(meta.st_size+1),object_pairs_hook=r.extension('events').unique_fields)
+            raw=file.read(meta.st_size+1)
         expected=hooks.definitions(r.CFG,r.BASE/'recorder.py',kind)
+        if kind=='opencode':
+            if raw!=expected:return 'changed'
+            module=r.BASE/'opencode.mjs'
+            with r.host.open_source(module) as file:
+                code=r.extension('opencode_plugin').BRIDGE
+                return 'configured' if file.read(len(code)+1)==code else 'changed'
+        cfg=json.loads(raw,object_pairs_hook=r.extension('events').unique_fields)
         if kind=='antigravity':valid=cfg.get('trail-history')==expected
         else:
             group=cfg.get('hooks',{})

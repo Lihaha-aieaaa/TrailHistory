@@ -145,6 +145,8 @@ def edit_targets(event):
     if event.get('hook_event_name')!='PostToolUse' or event.get('_failed'):return set()
     tool=str(event.get('tool_name','')).lower()
     args=event.get('tool_input')
+    if tool=='apply_patch' and event.get('_edit_paths'):
+        return {Path(event['cwd'])/p for p in event['_edit_paths']}
     if tool!='apply_patch' or isinstance(args,dict) and not ('input' in args or 'patch' in args):
         pair=target(event)
         return {pair[0]} if pair and pair[1]=='file' else set()

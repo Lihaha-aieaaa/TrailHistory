@@ -3,6 +3,8 @@ import json,os,shlex,tempfile,subprocess,stat
 from pathlib import Path
 
 PROJECT_HOOKS={
+    'opencode':('.opencode/plugins/trailhistory.js',('chat.message','session.created','session.updated','message.updated',
+                                                    'message.part.updated','session.idle','session.error','tool.execute.before','shell.env')),
     'codex':('.codex/hooks.json',('PostToolUse','UserPromptSubmit','Stop')),
     'gemini':('.gemini/settings.json',('BeforeAgent','AfterTool','AfterAgent')),
     'antigravity':('.agents/hooks.json',('PreInvocation','PostToolUse','Stop')),
@@ -10,6 +12,21 @@ PROJECT_HOOKS={
 }
 
 def definitions(cfg,runtime,kind='codex'):
+    if kind=='opencode':
+        # No local absolute paths or shell command in a possibly shared checkout.
+        store=json.dumps(Path(runtime).parent.name)
+        return ("""import {homedir} from "node:os";
+import {dirname,join} from "node:path";
+import {fileURLToPath,pathToFileURL} from "node:url";
+const project=dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const file=join(homedir(),".local","share","""+store+""","opencode.mjs");
+const load=()=>import(pathToFileURL(file).href);
+export default {
+  id:"trailhistory",
+  async server(ctx){try{return (await load()).attach(ctx,project)}catch{return {}}},
+  async setup(ctx){try{return (await load()).attachV2(ctx,project)}catch{}}
+};
+""").encode()
     args=[cfg['python'],'-IB',str(runtime),kind]
     if os.name=='nt':
         if any(c in arg for arg in args for c in '%!&|<>^'):raise ValueError('Unsafe Windows hook path')
@@ -30,11 +47,37 @@ def atomic(path,data,mode=0o600):
 def update(cfg,runtime,tx,remove=False):
     for kind,(relative,_) in PROJECT_HOOKS.items():
         if cfg.get(kind):
-            merge(Path(cfg['root'])/relative,definitions(cfg,runtime,kind),tx,remove)
+            path=Path(cfg['root'])/relative
+            entries=definitions(cfg,runtime,kind)
+            if kind=='opencode':plugin(path,entries,tx,remove)
+            else:merge(path,entries,tx,remove)
+
+def plugin(path,body,tx,remove):
+    for entry in (path.parent.parent,path.parent,path):
+        if linked(entry):raise ValueError('Refusing linked OpenCode plugin')
+    if path.exists():
+        info=path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size!=len(body)
+                or path.read_bytes()!=body):
+            if remove:return
+            raise ValueError('Conflicting OpenCode plugin')
+        if not remove:raise ValueError('Already registered')
+        path.unlink()
+        tx.callback(atomic,path,body,info.st_mode&0o777)
+        return
+    if remove:return
+    for folder in (path.parent.parent,path.parent):
+        if not folder.exists():
+            folder.mkdir(mode=0o700)
+            tx.callback(folder.rmdir)
+    with path.open('xb') as stream:
+        tx.callback(path.unlink,missing_ok=True)
+        stream.write(body)
+
+def linked(p):
+    return p.is_symlink() or (p.exists() and getattr(p.lstat(),'st_file_attributes',0)&stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 def merge(path,entries,tx,remove):
-    def linked(p):
-        return p.is_symlink() or (p.exists() and getattr(p.lstat(),'st_file_attributes',0)&stat.FILE_ATTRIBUTE_REPARSE_POINT)
     if linked(path.parent) or linked(path):raise ValueError('Refusing linked hooks')
     if remove and not path.is_file():return
     if not path.parent.exists():

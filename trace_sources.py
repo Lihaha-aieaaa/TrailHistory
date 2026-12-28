@@ -3,7 +3,7 @@ import hashlib,io,json
 from pathlib import Path
 
 HARNESSES={'codex':'codex','claude':'claude-code','gemini':'gemini-cli','antigravity':'antigravity',
-           'deepseek':'deepseek-harness','kimi':'kimi-code','zcode':'zcode'}
+           'deepseek':'deepseek-harness','kimi':'kimi-code','zcode':'zcode','opencode':'opencode'}
 LIMIT=64*1024**2
 LOGS=('session.v4.jsonl','session.v4.jsonl.zstd')
 
@@ -31,6 +31,11 @@ def reason(r,link,config=None,readers=None):
         if type(ref.get('since')) is not int or ref['since']<access[agent]:return 'unbound'
     if (agent!='claude' or 'cwd' in ref) and ref.get('cwd')!='.' and not org.relative_path(ref.get('cwd')):return 'unbound'
     if agent=='zcode':return '' if link.get('mode')=='app-cli' else 'unbound'
+    if agent=='opencode':
+        if link.get('background_task'):return 'background'
+        if (link.get('mode')!='app-cli' or not link.get('closed') or not sid.startswith('ses_')
+                or set(ref)!={'kind','cwd','schema'} or type(ref['schema']) is not int or ref['schema'] not in (1,2)):return 'unbound'
+        return ''
     if agent in ('deepseek','antigravity'):return '' if set(ref)=={'kind','cwd'} else 'unbound'
     rel=org.relative_path(ref.get('relative'))
     if not rel or not org.valid(ref['kind'],rel,sid) or (agent=='kimi' and rel.parent.name!='main'):return 'unbound'
@@ -53,8 +58,8 @@ def location(r,link,relative):
     if agent=='antigravity':
         require(org.valid(agent,rel,link['session']))
         return org.roots(r)[agent]/rel
-    if agent=='zcode':
-        require(relative=='db.sqlite')
+    if agent in ('zcode','opencode'):
+        require(relative==org.roots(r)[agent].name)
         return org.roots(r)[agent]
     if agent=='deepseek':
         if relative=='sessions.sqlite':return org.roots(r)[agent]
@@ -67,7 +72,7 @@ def location(r,link,relative):
 def reference(r,link,source):
     agent=link['agent']
     if agent=='codex':rel=source.relative_to(r.SESSIONS).as_posix()
-    elif agent in ('deepseek','zcode'):rel=source.name
+    elif agent in ('deepseek','zcode','opencode'):rel=source.name
     elif agent=='antigravity':rel=source.relative_to(r.extension('originals').roots(r)[agent]).as_posix()
     else:rel=link['original']['relative']
     require(location(r,link,rel)==source)
@@ -106,7 +111,7 @@ def checked_info(r,link,source,allowed):
     return info
 
 def shared(agent,path):
-    return agent=='zcode' or (agent=='deepseek' and path.name=='sessions.sqlite')
+    return agent in ('zcode','opencode') or (agent=='deepseek' and path.name=='sessions.sqlite')
 
 def records(raw,unique,sid,cwd):
     for line in io.BytesIO(raw):
@@ -192,7 +197,7 @@ def read(r,link,source,allowed):
             # The verified CommonTraces worker owns the protobuf decoder. Never
             # let it reopen the live database or walk an attachment directory.
             return cwd,before,b'AGY1 '+json.dumps(str(cwd)).encode()+b'\n'+raw
-        if agent=='zcode':projection=r.extension('zcode_trace').project(r,link,log,cwd,unique)
+        if agent in ('zcode','opencode'):projection=r.extension(agent+'_trace').project(r,link,log,cwd,unique)
         elif agent=='deepseek':
             harness=r.extension('harness_trace')
             if db:rows=harness.events(r,log,unique,LIMIT)

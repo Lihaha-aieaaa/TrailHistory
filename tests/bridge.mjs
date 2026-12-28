@@ -69,7 +69,7 @@ try {
   assert.equal(rows().length,2);
   assert.equal(rows()[1].parent_session,session.id);
   assert.equal(rows()[1].prompt,"");
-  for(const cmd of ["codex exec fixture","gemini -p fixture","agy -p fixture"]){
+  for(const cmd of ["codex exec fixture","gemini -p fixture","agy -p fixture","opencode run fixture"]){
     const exec={agent:{session},token:{},name:"shell",arguments:{command:cmd}};
     assert.equal(await hooks["tools/pre-execute"](exec,next),"continued");
     const ticket=shell.resolve(exec).DSH_TRAIL_CALL;

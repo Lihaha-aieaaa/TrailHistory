@@ -92,6 +92,9 @@ def install_files(cfg,tx,upgrade=False):
     require(r.VERSION==cfg['version'] and list(r.RUNTIME)==manifest['runtime'],'Runtime mismatch')
     for name in r.RUNTIME:
         if name.endswith('.py') and name!='recorder.py':r.extension(name[:-3])
+    # Older updaters accept new Python modules but only one legacy .mjs file.
+    # Materialize the separately versioned OpenCode adapter in the private runtime.
+    replace(tx,base/'opencode.mjs',r.extension('opencode_plugin').BRIDGE)
     return r
 
 def owned():
@@ -153,6 +156,7 @@ def register(r,*,restoring=False):
         tx.pop_all()
     print('Installed:',binary,'\nProject:',cfg['root'],'\nSync:',cfg['repo'] or 'local only')
     if cfg['manual'] and not cfg.get('autostart'):print('Start in background:',binary,'start','\nRun in foreground:',binary,'watch')
+    if cfg.get('opencode'):print('Review .opencode/plugins/trailhistory.js and reopen the project in OpenCode.')
     if cfg.get('claude'):print('Review .claude/settings.local.json and restart Claude Code.')
     if cfg['codex']:print('Inspect and trust the three project hooks in Codex.')
     if catalog.enabled('deepseek',cfg):

@@ -229,6 +229,7 @@ DESKTOP={
     '会话尚未结束':('Still open','對話尚未結束'),
     '仅有项目索引':('Archive index only','僅有專案索引'),
     '客户端未授权':('Client access off','用戶端未授權'),
+    '包含后台子任务，无法独立还原主会话':('Background subtask requires context outside this session','含有背景子任務，無法獨立還原主對話'),
     '分支缺少独立原件':('No independent original for this branch','分支缺少獨立原件'),
     '缺少可信的原件定位':('No verified pointer to an original','缺少可信的原件位置'),
     '缺少开始或结束事件':('Missing start or end event','缺少開始或結束事件'),

@@ -77,8 +77,10 @@ def client_drafts(r,share,*,with_model=True):
                gemini=paths['gemini']/'project/chats'/('session-date-'+sid[:8]+'.jsonl'),
                deepseek=paths['deepseek'].parent.parent/org.deepseek_project_key(str(project))/sid/'session.v4.jsonl',
                kimi=paths['kimi-cli']/'sessions/wd_1'/sid/'agents/main/wire.jsonl',
-               zcode=paths['zcode'],antigravity=paths['antigravity']/'antigravity-cli/conversations'/(sid+'.db'))
+               opencode=paths['opencode'],zcode=paths['zcode'],antigravity=paths['antigravity']/'antigravity-cli/conversations'/(sid+'.db'))
+    base_sid=sid
     for n,(agent,path) in enumerate(files.items(),1):
+        sid='ses_fixture' if agent=='opencode' else base_sid
         path.parent.mkdir(parents=True,exist_ok=True)
         data=dict(cwd=str(project),session_id=sid,transcript_path=str(path))
         mode='cli'
@@ -88,6 +90,11 @@ def client_drafts(r,share,*,with_model=True):
             samples.agy_db(path,project)
             mode='app-cli'
             data['_single_root']=True
+        elif agent=='opencode':
+            samples.opencode_db(path,sid,project)
+            key=r.turn_key(agent,sid,'msg_001')
+            mode='app-cli'
+            data['_default_db']=True
         elif agent=='zcode':
             samples.zcode_db(path,sid,project)
             key=r.turn_key(agent,sid,'q')
@@ -123,7 +130,7 @@ def client_drafts(r,share,*,with_model=True):
         folder=share.prepare(r,r.HOME/'share',path,link['round'],progress=lambda *a,**kw:None)
         review=share.inspect_copy(r,link,folder)
         assert review['user']==1 and review['assistant'] and not review['blocked']
-        if agent in ('deepseek','kimi','antigravity','zcode'):assert review['pairs']==1 and not review['unmatched']
+        if agent in ('deepseek','kimi','antigravity','zcode','opencode'):assert review['pairs']==1 and not review['unmatched']
         text=(folder/'trace.cleaned.jsonl').read_text(encoding='utf-8')
         assert 'parser' in text and not any(x in text for x in
             ('omitme','fixture-not-for-export','reasoningContent','projectHash',str(project),'sessionId',sid,'attachment'))
@@ -149,7 +156,7 @@ def run(base):
     for k in list(os.environ):
         if k.startswith(('COMMONTRACES_','GITHUB_','GH_','CODEX_')):del os.environ[k]
     setup=[sys.executable,'-IB',SRC/'setup.py']
-    subprocess.run([*setup,'install',project,'--scope','demo.py','--no-start','--codex','--antigravity','--gemini','--claude','--deepseek'],check=True)
+    subprocess.run([*setup,'install',project,'--scope','demo.py','--no-start','--codex','--antigravity','--gemini','--claude','--deepseek','--opencode'],check=True)
     r=module('recorder',store)
     remote=r.extension('remote')
     # A real Windows path with spaces crosses Git's shell boundary.

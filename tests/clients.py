@@ -39,35 +39,7 @@ class Local(http.server.BaseHTTPRequestHandler):
         emit('message_delta',delta=dict(stop_reason='tool_use' if call else 'end_turn',stop_sequence=None),usage=dict(output_tokens=14))
         emit('message_stop')
 
-def run(root,url):
-    home=root/'trial-user'
-    cfg=home/'.codex'
-    cfg.mkdir(parents=True)
-    project=root/'client sample'
-    (project/'src').mkdir(parents=True)
-    (project/'src/demo.test.js').write_text("require('node:test')('fixture',()=>{})")
-    store=home/'.local/share/trail-history'
-    env={k:os.environ[k] for k in ('SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','PATH') if k in os.environ}
-    env.update(HOME=str(home),USERPROFILE=str(home),APPDATA=str(home/'AppData/Roaming'),LOCALAPPDATA=str(home/'AppData/Local'),
-               TMPDIR=str(root),TEMP=str(root),TMP=str(root),CODEX_HOME=str(cfg),ANTHROPIC_BASE_URL=url,
-               ANTHROPIC_API_KEY='placeholder',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',DISABLE_AUTOUPDATER='1')
-    def cmd(*args):
-        p=subprocess.run(args,env=env,cwd=project,stdin=subprocess.DEVNULL,capture_output=True,timeout=90)
-        if p.returncode:raise RuntimeError((p.stdout+p.stderr)[-1400:].decode(errors='replace'))
-        return p.stdout.decode(errors='replace')
-    cmd(sys.executable,'-IB',SRC/'setup.py','install',project,'--scope','src','--codex','--claude','--gemini','--no-start')
-    git=shutil.which('git')
-    cmd(git,'init','-q')
-    cmd(git,'config','user.name','fixture')
-    cmd(git,'config','user.email','fixture@localhost')
-    cmd(git,'add','src')
-    cmd(git,'commit','-qm','fixture')
-    def history():return cmd(git,'--git-dir='+str(store/'history.git'),'log','--format=%B','main')
-    def client(name):
-        return str(Path(os.environ['CLI_BIN'])/(name+('.cmd' if os.name=='nt' else '')))
-    codex=client('codex')
-    claude=client('claude')
-    print(cmd(codex,'--version'),cmd(claude,'--version'),flush=True)
+def trust_codex(codex,cfg,project,env,url):
     # Only trust the installer-created hooks in this disposable simulated account.
     file=cfg/'config.toml'
     file.write_text(f'''model="gpt-5"
@@ -99,6 +71,37 @@ trust_level="trusted"
     finally:
         p.stdin.close()
         p.wait(timeout=20)
+
+def run(root,url):
+    home=root/'trial-user'
+    cfg=home/'.codex'
+    cfg.mkdir(parents=True)
+    project=root/'client sample'
+    (project/'src').mkdir(parents=True)
+    (project/'src/demo.test.js').write_text("require('node:test')('fixture',()=>{})")
+    store=home/'.local/share/trail-history'
+    env={k:os.environ[k] for k in ('SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','PATH') if k in os.environ}
+    env.update(HOME=str(home),USERPROFILE=str(home),APPDATA=str(home/'AppData/Roaming'),LOCALAPPDATA=str(home/'AppData/Local'),
+               TMPDIR=str(root),TEMP=str(root),TMP=str(root),CODEX_HOME=str(cfg),ANTHROPIC_BASE_URL=url,
+               ANTHROPIC_API_KEY='placeholder',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',DISABLE_AUTOUPDATER='1')
+    def cmd(*args):
+        p=subprocess.run(args,env=env,cwd=project,stdin=subprocess.DEVNULL,capture_output=True,timeout=90)
+        if p.returncode:raise RuntimeError((p.stdout+p.stderr)[-1400:].decode(errors='replace'))
+        return p.stdout.decode(errors='replace')
+    cmd(sys.executable,'-IB',SRC/'setup.py','install',project,'--scope','src','--codex','--claude','--gemini','--no-start')
+    git=shutil.which('git')
+    cmd(git,'init','-q')
+    cmd(git,'config','user.name','fixture')
+    cmd(git,'config','user.email','fixture@localhost')
+    cmd(git,'add','src')
+    cmd(git,'commit','-qm','fixture')
+    def history():return cmd(git,'--git-dir='+str(store/'history.git'),'log','--format=%B','main')
+    def client(name):
+        return str(Path(os.environ['CLI_BIN'])/(name+('.cmd' if os.name=='nt' else '')))
+    codex=client('codex')
+    claude=client('claude')
+    print(cmd(codex,'--version'),cmd(claude,'--version'),flush=True)
+    trust_codex(codex,cfg,project,env,url)
     cmd(codex,'exec','-s','read-only','Verify Codex fixture')
     assert 'Verify Codex fixture' in history(),history()
     print('Codex prompt recorded',flush=True)

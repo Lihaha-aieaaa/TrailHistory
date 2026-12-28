@@ -137,6 +137,7 @@ def numbers(steps,limit=12):
     return ' '.join('#'+str(n) for n in steps[:limit])+(' …' if len(steps)>limit else '') if steps else '—'
 
 SKIPPED={'open':'会话尚未结束','index_only':'仅有项目索引','disabled':'客户端未授权',
+         'background':'包含后台子任务，无法独立还原主会话',
          'branch':'分支缺少独立原件','unbound':'缺少可信的原件定位','incomplete':'缺少开始或结束事件',
          'ambiguous':'无法确定最新轮次'}
 

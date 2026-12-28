@@ -138,3 +138,36 @@ def zcode_db(path,sid,root):
             dict(type='step-finish',reason='tool-calls'))
         add(3,dict(reply,finish='stop'),dict(type='text',text='I checked the parser and verified the result.'))
         db.commit()
+
+def opencode_db(path,sid,root):
+    import sqlite3
+    from contextlib import closing
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript('''
+            CREATE TABLE session(id TEXT PRIMARY KEY,directory,parent_id,version,workspace_id,time_archived,time_compacting,revert);
+            CREATE TABLE message(id TEXT PRIMARY KEY,session_id,time_created,data);
+            CREATE INDEX messages ON message(session_id,time_created,id);
+            CREATE TABLE part(id TEXT PRIMARY KEY,session_id,message_id,time_created,data);
+            CREATE INDEX parts ON part(session_id);
+            CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id);
+            CREATE INDEX v2 ON session_message(session_id);
+        ''')
+        db.execute('INSERT INTO session VALUES (?,?,NULL,"1.18.15",NULL,NULL,NULL,NULL)',(sid,str(root)))
+        db.execute('INSERT INTO message VALUES ("elsewhere","other",0,"omitme")')
+        db.execute('INSERT INTO part VALUES ("elsewhere","other","elsewhere",0,"omitme")')
+        def add(n,role,*parts,**extra):
+            mid='msg_00'+str(n)
+            msg=dict(role=role,time=dict(created=n*10,completed=n*10+9),**extra)
+            db.execute('INSERT INTO message VALUES (?,?,?,?)',(mid,sid,n*10,json.dumps(msg)))
+            for i,part in reversed(list(enumerate(parts))):
+                db.execute('INSERT INTO part VALUES (?,?,?,?,?)',(f'prt_{n}{i}',sid,mid,n*10+i,json.dumps(part)))
+        add(1,'user',dict(type='text',text='Check the parser in demo.js and explain.'),
+            dict(type='text',text='omitme',synthetic=True),dict(type='file',url='omitme'))
+        base=dict(parentID='msg_001',path=dict(cwd=str(root)),modelID='gpt-5')
+        add(2,'assistant',dict(type='reasoning',text='omitme'),
+            dict(type='tool',tool='bash',callID='test-1',state=dict(status='completed',
+                 input=dict(command='node --check demo.js'),output='parser OK',metadata=dict(extra='omitme'))),
+            finish='tool-calls',**base)
+        add(3,'assistant',dict(type='text',text='The parser '),dict(type='text',text='passed.'),
+            dict(type='text',text='omitme',ignored=True),finish='stop',**base)
+        db.commit()

@@ -95,7 +95,9 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
         for key in r.extension('hooks').PROJECT_HOOKS:
             if not r.CFG.get(key):
                 flags[key]=tk.BooleanVar()
-                ttk.Checkbutton(row,text=key,variable=flags[key]).pack(side='left',padx=3)
+                pos=len(flags)-1
+                ttk.Checkbutton(row,text=r.extension('adapters').CLIENTS[key].title,variable=flags[key]).grid(
+                    row=pos//3,column=pos%3,sticky='w',padx=3)
         if flags:button(tr('接入勾选的客户端'),clients)
         else:label(tr('已接入所有项目钩子'))
         label('GitHub　'+(r.REPO or tr('未启用同步')))

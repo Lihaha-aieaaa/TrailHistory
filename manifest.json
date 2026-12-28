@@ -1,6 +1,6 @@
 {
   "version": "1.0.0-rc.5",
-  "build": 11,
+  "build": 12,
   "runtime": [
     "recorder.py",
     "adapters.py",
@@ -23,6 +23,8 @@
     "trace_sources.py",
     "trace_input.py",
     "session_store.py",
+    "opencode_plugin.py",
+    "opencode_trace.py",
     "zcode_trace.py",
     "harness_trace.py",
     "kimi_trace.py",
