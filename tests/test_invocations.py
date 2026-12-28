@@ -432,16 +432,25 @@ class Invocations(unittest.TestCase):
 
     def test_receipts_preserve_raw_edges_and_follow_prompt_removal(self):
         owner=self.emit(1)
+        self.emit(1,'PostToolUse',tool_name='bash',tool_input=dict(command='node --check model.js'),
+                  model='deepseek-v4-pro',tool_response=dict(exit_code=0))
         path=r.HOME/'links'/(owner+'.json')
         link=r.read(path)
         link.update(edge='native',parent_round='0123456789',parent='delayed')
         r.write(path,link)
         r.extension('invocations').observe(r,owner,'0'*64,dict(state='pending'))
         self.assertEqual(r.read(path)['edge'],'native')
+        self.assertTrue(r.read(path)['attempts'])
         stage=r.HOME/'rebuild'
         stage.mkdir()
-        r.extension('segments')._retained_links(r,stage,set(),{owner})
-        self.assertNotIn('attempts',r.read(stage/'links'/path.name))
+        segments=r.extension('segments')
+        base,steps=segments.history(r)
+        self.assertEqual([s.action for s in steps],['prompt','test'])
+        head=segments.rebuild(r,stage,base,steps,1,1,synced=False)
+        retained=r.read(stage/'links'/path.name)
+        self.assertNotIn('attempts',retained)
+        self.assertNotIn('accepted_prompt',retained)
+        self.assertEqual(retained['model_steps'],{head:'deepseek-v4-pro'})
 
     def test_out_of_scope_and_non_bridge_cannot_submit_outcomes(self):
         self.emit(1)
