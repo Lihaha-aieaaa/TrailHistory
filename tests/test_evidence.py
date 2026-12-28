@@ -31,6 +31,16 @@ class Signals(unittest.TestCase):
                           ('python3 -IB test_suite.py','test_suite.py')]:
             self.assertEqual(self.event(cmd),('test',label+' exit=0'),cmd)
 
+    def test_build_only_dry_run_and_forwarded_help_are_not_tests(self):
+        for cmd in ('cargo test --no-run','cargo test -- --help','go test -n ./...','go test -c ./...',
+                    'npm test --dry-run','npm test --if-present','npm run test -- --listTests',
+                    'yarn test -- --help','pnpm test -- --collect-only','npm test -- --version',
+                    'dotnet test --list-tests','node --test --test-only --help'):
+            self.assertEqual(self.event(cmd),('shell',''),cmd)
+        for cmd in ('cargo test -- --nocapture','go test -count=1 ./...','npm run test -- --runInBand',
+                    'go test -run TestVersion','npm test -- --dry-run=false'):
+            self.assertEqual(self.event(cmd)[0],'test',cmd)
+
     def test_wrappers_and_untrusted_output(self):
         for cmd in ('pytest || true','node --test; echo done','npm test | tee log','pytest && node --test',
                     'echo hi && python -m pytest','node --test\nexit 0'):
@@ -117,14 +127,26 @@ class Signals(unittest.TestCase):
     def test_zero_exit_cannot_override_incomplete_native_status(self):
         for kind,client in [('codex',dict(turn_id='turn')),('claude',dict(prompt_id='turn')),
                             ('gemini',dict(tool_name='run_shell_command',hook_event_name='AfterTool'))]:
-            flags=[dict(status=s) for s in ('failed','inProgress','in_progress','running','cancelled','canceled')]
-            for flag in flags+[dict(timed_out=True),dict(denied=True),dict(aborted=True),dict(runner_failed=True)]:
+            flags=[dict(status=s) for s in ('failed','inProgress','in_progress','running','cancelled','canceled',
+                                             'denied','error','timeout','timedOut','pending','queued','skipped','FAILED')]
+            for flag in flags+[dict(timed_out=True),dict(denied=True),dict(aborted=True),dict(runner_failed=True),
+                               dict(timedOut=True),dict(cancelled=True),dict(canceled=True)]:
                 with self.subTest(kind=kind,reason=flag):
                     raw=dict(hook_event_name='PostToolUse',session_id='sid',tool_name='Bash',
                              tool_input={'command':'pytest'},tool_response=dict(flag,exit_code=0))
                     data=adapters.hook(kind,raw|client,{})
                     self.assertEqual(r.event(kind,data)[3],'pytest exit=0 tool_error=1')
                     self.assertTrue(data.get('_failed'))
+
+    def test_interrupted_bridge_is_not_a_successful_child_launch(self):
+        import invocations,calls
+        base=dict(hook_event_name='PostToolUse',tool_name='bash',invocation=dict(target='codex'))
+        for fields,expected in ((dict(status='denied'),'error'),(dict(timedOut=True),'error'),
+                                (dict(isError=True),'error'),(dict(timed_out=True),'timeout'),
+                                (dict(denied=True),'denied'),(dict(status='completed'),'ok')):
+            data=dict(base,tool_response=dict(exit_code=0,**fields))
+            receipt=invocations.receipt(adapters,'deepseek',data,'fixture',calls.identifier)
+            self.assertEqual(receipt['state'],expected,fields)
 
 class Evidence(unittest.TestCase):
     def setUp(self):

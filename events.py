@@ -83,9 +83,14 @@ def command_name(words):
     args=words[1:]
     first=args[0] if args else ''
     options=args[:args.index('--')] if '--' in args else args
-    if any(v in ('-h','--help','--version') for v in options):return
+    # Package runners and cargo also forward information-only flags after --.
+    forwarded=args if name in ('npm','pnpm','yarn','cargo') else options
+    if any(v in ('-h','--help','--version','--dry-run') for v in forwarded):return
+    if name in ('npm','pnpm','yarn') and any(v in (
+            '--if-present','--listTests','--list','--co','--collect-only','--collectonly') for v in args):return
     if name=='node' and '-v' in options:return
-    if name=='go' and any(v=='-list' or v.startswith('-list=') for v in options):return
+    if name=='go' and any(v in ('-n','-c','-list') or v.startswith('-list=') for v in options):return
+    if name=='cargo' and '--no-run' in options:return
     if name=='cargo' and '--list' in args:return
     if name=='dotnet' and any(v in ('-t','--list-tests') for v in options):return
     if any(v in ('--co','--collect-only','--collectonly','-V') for v in options) and (

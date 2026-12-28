@@ -125,10 +125,13 @@ def launch_session(kind,data,link):
 
 def execution_error(state,code):
     """An interrupted tool is distinct from a test which ran and failed."""
-    if any(state.get(key) for key in ('tool_error','interrupted','timed_out','aborted','denied','runner_failed')):
+    if any(state.get(key) for key in ('tool_error','interrupted','timed_out','timedOut','aborted','denied',
+                                      'runner_failed','cancelled','canceled')):
         return True
     status=state.get('status')
-    if status in ('interrupted','aborted','cancelled','canceled','inProgress','in_progress','running','timed_out'):
+    if isinstance(status,str):status=status.strip().lower().replace('_','').replace('-','')
+    if status in ('interrupted','aborted','cancelled','canceled','inprogress','running','timedout',
+                  'timeout','denied','error','pending','queued','skipped'):
         return True
     if code:return False  # An ordinary nonzero shell exit may also have an error summary.
     return (state.get('success',True) is not True or status=='failed'

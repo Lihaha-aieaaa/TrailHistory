@@ -31,6 +31,8 @@ def receipt(adapter,kind,data,sid,identifier):
             if value.get(flag) is True:
                 state=outcome
                 break
+        else:
+            if adapter.shell_error(data,code):state='error'
         item.update(finished=now,state=state,exit_code=code)
     return item
 
