@@ -63,7 +63,7 @@ def exercise(exe,base,server,codex=None):
         if p.returncode:raise RuntimeError((p.stdout+p.stderr)[-1200:].decode(errors='replace'))
         return p.stdout.decode(errors='replace')
     url='http://127.0.0.1:'+str(server.server_port)
-    provider=dict(npm='@ai-sdk/openai-compatible',name='Local',options=dict(baseURL=url+'/v1',apiKey='fixture'),
+    provider=dict(npm='@ai-sdk/openai-compatible',name='Local',options=dict(baseURL=url+'/v1'),
                   models=dict(fixture=dict(name='fixture',limit=dict(context=64000,output=500))))
     allowed={'*':'deny','node --check demo.js':'allow'}
     if codex:
