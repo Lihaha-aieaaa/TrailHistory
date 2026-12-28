@@ -703,7 +703,13 @@ def test(src,root):
             with patch.object(share,'authorize_batch',side_effect=delayed_approval):
                 copy.invoke()
                 assert entered.wait(5)
+                field=next(w for w in walk(dialog) if isinstance(w,ttk.Entry))
+                var=str(field.cget('textvariable'))
+                def callbacks():
+                    return dialog.tk.call('trace','info','variable',var)
+                assert callbacks()
                 dialog.tk.call(dialog.protocol('WM_DELETE_WINDOW'))
+                assert not callbacks()
                 gate.set()
                 assert finished.wait(5)
                 window.after(85)
@@ -811,18 +817,32 @@ def test(src,root):
             assert not any(isinstance(w,ttk.Button) and '私有草稿' in w.cget('text') for w in walk(page))
             page.destroy()
         print('Review UI, line navigation, extra masking, blocked-send path and preview OK')
+        # Closing the connection panel discarded its account. Exercise that
+        # boundary, then sign in on this panel before testing the two refusals.
+        with patch.object(simpledialog,'askstring',return_value='demo') as name,\
+             patch.object(messagebox,'askyesno',return_value=False) as consent,\
+             patch.object(remote,'create') as create:
+            press('创建私有仓库并开启自动同步')
+            name.assert_not_called()
+            assert any(isinstance(w,ttk.Label) and '请先点击上方 GitHub 登录按钮' in str(w.cget('text')) for w in walk(window))
+            press('登录或检查 GitHub 账号')
+            tick()
+            press('创建私有仓库并开启自动同步')
+            name.assert_called_once()
+            consent.assert_called_once()
+            create.assert_not_called()
+            assert not app.config()['repo']
         simpledialog.askstring=lambda *a,**kw:'demo'
-        messagebox.askyesno=lambda *a,**kw:False
-        remote.create=lambda *a:(_ for _ in ()).throw(AssertionError('cancelled'))
-        press('创建私有仓库并开启自动同步')
-        assert not app.config()['repo']
         messagebox.askyesno=lambda *a,**kw:True
-        with patch.object(runtime.scope,'has_local_only_prompts',return_value=True),\
+        with patch.object(runtime.scope,'has_local_only_prompts',return_value=True) as restricted,\
              patch.object(remote,'create') as create,patch.object(messagebox,'showerror') as rejected:
             press('创建私有仓库并开启自动同步')
             tick()
+            restricted.assert_called_once_with(runtime)
             create.assert_not_called()
+            rejected.assert_called_once()
             assert '仅限本机保存' in rejected.call_args.args[1]
+            assert not app.config()['repo']
         for name in ('gemini','opencode'):
             title=app.catalog.CLIENTS[name].title
             choice=next(w for w in walk(window) if isinstance(w,ttk.Checkbutton) and w.cget('text')==title)

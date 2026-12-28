@@ -196,7 +196,6 @@ def batch_dialog(page,tr,batch,reader,summary,authorize,approved):
     timer=None
     selected=None
     def cancel(_=None):
-        if timer is not None:w.after_cancel(timer)
         w.destroy()
         page.grab_set()
     w.protocol('WM_DELETE_WINDOW',cancel)
@@ -275,7 +274,15 @@ def batch_dialog(page,tr,batch,reader,summary,authorize,approved):
     ttk.Label(box,textvariable=notice,wraplength=540).pack(side='bottom',anchor='w')
     text=ScrolledText(box,width=56,height=8,wrap='char',exportselection=False,state='disabled')
     text.pack(fill='both',expand=True)
-    lines.trace_add('write',invalidate)
+    # Also release the Tcl callback when the parent review is destroyed.
+    token=lines.trace_add('write',invalidate)
+    def dispose(event):
+        nonlocal selected
+        if event.widget is not w:return
+        selected=None
+        if timer is not None:w.after_cancel(timer)
+        lines.trace_remove('write',token)
+    w.bind('<Destroy>',dispose,add='+')
     field.focus_set()
     return w
 
