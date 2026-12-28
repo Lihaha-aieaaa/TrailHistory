@@ -708,20 +708,26 @@ def test(src,root):
         press('创建私有仓库并开启自动同步')
         assert not app.config()['repo']
         messagebox.askyesno=lambda *a,**kw:True
-        next(w for w in walk(window) if isinstance(w,ttk.Checkbutton) and w.cget('text')=='gemini').invoke()
+        for name in ('gemini','opencode'):
+            title=app.catalog.CLIENTS[name].title
+            choice=next(w for w in walk(window) if isinstance(w,ttk.Checkbutton) and w.cget('text')==title)
+            assert not choice.instate(['selected'])
+            choice.invoke()
         press('接入勾选的客户端')
         tick()
         hook=project/'.gemini/settings.json'
+        plugin=project/'.opencode/plugins/trailhistory.js'
         assert app.config()['gemini'] and hook.is_file()
+        assert app.config()['opencode'] and plugin.is_file()
         # Re-enter through the actual buttons, including an explicitly paused project.
         press('暂停此项目')
-        saved={p:p.read_bytes() for p in [hook,app.STORE/'settings.json',app.STORE/'projects.json',
+        saved={p:p.read_bytes() for p in [hook,plugin,app.STORE/'settings.json',app.STORE/'projects.json',
                                           app.STORE/'last.json',other_home/'last.json']}
         assert (app.STORE/'paused').is_file()
         section(2)
         press('卸载并保留历史')
         if not app.MAC:assert not shortcut.exists()
-        assert (app.STORE/'uninstalled').is_file() and not hook.exists()
+        assert (app.STORE/'uninstalled').is_file() and not hook.exists() and not plugin.exists()
         press('恢复原有安装')
         if not app.MAC:assert shortcut.is_file() and (app.WIN or shortcut.read_bytes()==menu_data)
         assert not (app.STORE/'uninstalled').exists() and (app.STORE/'paused').is_file()
