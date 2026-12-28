@@ -24,7 +24,8 @@ def run(root):
             raise RuntimeError(str(args[-1])+' '+repr(proc.stdout+proc.stderr))
         return proc.stdout
     def read(name):
-        return json.loads((store/name).read_bytes())
+        path=store/name
+        return json.loads(host.status_io(path,path.read_bytes))
     def head():
         return cmd(*git,'rev-parse','main')
     def wait(test):

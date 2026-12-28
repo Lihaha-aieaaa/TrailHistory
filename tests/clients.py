@@ -41,9 +41,14 @@ class Local(http.server.BaseHTTPRequestHandler):
 
 def trust_codex(codex,cfg,project,env,url):
     # Only trust the installer-created hooks in this disposable simulated account.
+    # Codex otherwise refreshes its plugin catalog in a detached Git process,
+    # racing teardown even after the last CLI call. Project hooks are independent.
+    env['GIT_ALLOW_PROTOCOL']='file'
     file=cfg/'config.toml'
     file.write_text(f'''model="gpt-5"
 model_provider="fixture"
+[features]
+plugins=false
 [model_providers.fixture]
 name="local fixture"
 base_url="{url}/v1"

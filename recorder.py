@@ -95,13 +95,13 @@ def write(path,data):
     try:
         with tmp.open('x',encoding='utf-8') as stream:
             stream.write(json.dumps(data,ensure_ascii=False,sort_keys=True))
-        os.replace(tmp,path)
+        host.status_io(path,os.replace,tmp,path)
     except FileExistsError:raise
     except BaseException:
         with contextlib.suppress(OSError):tmp.unlink()
         raise
 def read(path,default=None):
-    return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else default
+    return json.loads(host.status_io(path,path.read_text,encoding='utf-8')) if path.is_file() else default
 
 def cached(path,default=None):
     """Read only replaceable local indexes. Policy, receipts and originals use strict readers."""

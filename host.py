@@ -34,6 +34,18 @@ def linked(path):
     try:return linked_info(path.lstat())
     except FileNotFoundError:return False
 
+def status_io(path,operation,*args,**kwargs):
+    """A Windows open can briefly overlap a watcher rename. Never retry a whole capture."""
+    if WINDOWS and path.name in ('last.json','heartbeat.json'):
+        # The CRT can report both sharing violations and a persistent ACL
+        # denial as EACCES. The last attempt must propagate the real error.
+        for delay in (.01,.02,.04):
+            try:return operation(*args,**kwargs)
+            except PermissionError as exc:
+                if exc.errno!=errno.EACCES:raise
+                time.sleep(delay)
+    return operation(*args,**kwargs)
+
 def remove_tree(folder):
     """Remove owned scratch data. Git for Windows leaves objects read-only."""
     def retry(function,path,info):

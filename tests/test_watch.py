@@ -4,6 +4,34 @@ import subprocess,sys,time,unittest
 import recorder as r
 
 class Watch(unittest.TestCase):
+    def test_windows_status_sharing_races_are_bounded(self):
+        import errno,os,tempfile
+        from unittest.mock import patch
+        blocked=PermissionError(errno.EACCES,'busy')
+        with tempfile.TemporaryDirectory() as tmp,patch.object(r.host,'WINDOWS',True),patch.object(r.host.time,'sleep') as pause:
+            path=Path(tmp)/'last.json'
+            r.write(path,dict(step=1))
+            with patch.object(Path,'read_text',side_effect=[blocked,'{"step":1}']):
+                self.assertEqual(r.read(path),dict(step=1))
+            self.assertEqual(pause.call_count,1)
+            replace=os.replace
+            def race(src,dst):
+                if attempt.call_count==1:raise blocked
+                replace(src,dst)
+            with patch.object(os,'replace',side_effect=race) as attempt:r.write(path,dict(step=2))
+            self.assertEqual(attempt.call_count,2)
+            with patch.object(os,'replace',side_effect=blocked) as attempt:
+                with self.assertRaises(PermissionError):r.write(path,dict(step=3))
+                self.assertLessEqual(attempt.call_count,5)
+            self.assertEqual(list(path.parent.iterdir()),[path])
+            self.assertEqual(r.read(path),dict(step=2))
+            pause.reset_mock()
+            with patch.object(os,'replace',side_effect=blocked):
+                with self.assertRaises(PermissionError):r.write(path.with_name('settings.json'),{})
+                with patch.object(r.host,'WINDOWS',False):
+                    with self.assertRaises(PermissionError):r.write(path,{})
+            pause.assert_not_called()
+
     def test_privacy_block_waits_for_source_change_and_keeps_warning(self):
         from unittest.mock import patch
         from contextlib import nullcontext

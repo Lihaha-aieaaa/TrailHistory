@@ -41,7 +41,12 @@ def trial(root):
         if mac:cmd(sys.executable,'-IB',Path(__file__).resolve(),label,*args)
         else:cmd(sys.executable,'-IB',src/'setup.py',*args)
     def cli(*args):cmd(sys.executable,'-IB',store/'recorder.py',*args)
-    def read(name):return json.loads((store/name).read_bytes())
+    spec=importlib.util.spec_from_file_location('platform_host',src/'host.py')
+    host=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(host)
+    def read(name):
+        path=store/name
+        return json.loads(host.status_io(path,path.read_bytes))
     def capture(message,old_pid):
         before=read('last.json')['head']
         (project/'model.js').write_bytes(message)

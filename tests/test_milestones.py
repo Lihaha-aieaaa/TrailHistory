@@ -41,7 +41,12 @@ class Collaboration(unittest.TestCase):
                 for word in ('stored','duplicate','id','main/subagent/unknown'):
                     self.assertIn(word,obj['text'])
                 self.assertIn({'zh':'改进建议','en':'improvement','zh-Hant':'改進建議'}[lang],obj['text'])
-                self.assertTrue(r.prompt_text(obj['text']))
+                text=obj['text']
+                self.assertEqual(r.extension('prompt_policy').refusal(text),'',lang)
+                self.assertEqual(r.prompt_text(text),text,lang)
+                self.assertFalse(r.extension('trace_review').unsafe(r,text),lang)
+                for extra,decision in (('这轮无需留档','record'),('請勿上傳','share'),('Never log this','record')):
+                    self.assertEqual(r.extension('prompt_policy').refusal(text+'\n'+extra),decision)
                 example,=[json.loads(line) for line in obj['text'].splitlines() if line.startswith('{')]
                 self.assertEqual(set(example),{'file','client','role','model','goal','why','check'})
                 self.assertEqual([example[k] for k in ('client','role','model')],['unknown']*3)

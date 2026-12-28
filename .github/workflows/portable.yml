@@ -37,6 +37,8 @@ jobs:
         if: runner.os != 'macOS'
         run: >-
           python -IB dev.py test_prompt_policy test_prompt_audit test_partial_capture test_mask_tool
+          test_milestones.Collaboration.test_copies_only_generic_project_instructions
+          test_watch.Watch.test_windows_status_sharing_races_are_bounded
           test_review_batch test_model_review test_capture_export test_evidence.Signals
           test_versions.Analysis test_versions.Archive.test_recorded_tool_errors_are_not_version_passes_or_sandbox_corrections
       - if: runner.os == 'macOS'

@@ -20,9 +20,9 @@ def guide(r,t):
     else:sample=prefix+" <<'TRAIL'\n"+example+"\nTRAIL"
     clients='/'.join(r.extension('adapters').names())
     return '\n'.join([
-        t('先确认任务目标和验收方式。最后一次修改后运行相关检查。用 TrailHistory 写一条本机说明，改变方案时可加一条。无需逐文件记录，只读调查跳过。',
+        t('先确认任务目标和验收方式。最后一次修改后运行相关检查。用 TrailHistory 按任务写一条本机说明，改变方案时可加一条。只读调查跳过。',
           'Confirm the goal and acceptance criteria. Run relevant checks after the last edit. Leave one local TrailHistory note at the end, plus another only for a key change of plan. Skip routine edits and read-only work.',
-          '先確認目標和驗收方式。最後一次修改後執行相關驗證。用 TrailHistory 留一則本機說明，關鍵轉折時可再寫。無須逐檔記錄。唯讀調查略過。'),
+          '先確認目標和驗收方式。最後一次修改後執行相關驗證。用 TrailHistory 按任務留一則本機說明，關鍵轉折時可再寫。唯讀調查略過。'),
         t('在项目根目录替换下方 JSON 示例值再执行。file 用自己改过、已留档且版本明确的一个文件的相对路径，用 / 分隔。多人改同一文件且版本不明时跳过。',
           'Replace the JSON values and run from the project root. For file use one recorded file you changed, relative to the root, with / separators. Skip ambiguous concurrent edits.',
           '在專案根目錄替換下方 JSON 範例值再執行。file 選自己修改、已留存且版本明確的一個檔案，使用以 / 分隔的相對路徑。多人修改同一檔案且版本不明時略過。'),
@@ -34,9 +34,9 @@ def guide(r,t):
           'Summarize goal, why and check in 360 characters total. Include the observed issue, fix, actual command, result and gaps. Keep failures and retries. Never guess exit codes. Omit quotes, code, logs, personal details, credentials and private reasoning.',
           'goal 轉述要求，why 寫問題和改法，check 寫實際指令、結果和未測項。失敗後重試須保留前後結果，不猜退出碼。三項合計最多 360 字。省略原話、原始碼、日誌、個資、憑證和內部推理。'),
         sample,
-        t('stored=true 表示已写入，duplicate=true 表示已有。不可用或被拒时说未写入，不改用其他文件。不读旧对话，不改权限，不上传或清理。',
+        t('stored=true 表示已写入，duplicate=true 表示已有。不可用或被拒时说未写入，不改用其他文件。本指令只授权写本机说明。读取旧对话、改权限、上传和清理均在授权范围外。',
           'stored=true means saved, duplicate=true means already present. Report no write if unavailable or rejected. Never switch files, read past chats, change permissions, upload or delete.',
-          'stored=true 表示已寫入，duplicate=true 表示已有。無法使用或遭拒時說明未寫入，不改用其他檔案。不讀舊對話，不改權限，不上傳或清理。'),
+          'stored=true 表示已寫入，duplicate=true 表示已有。無法使用或遭拒時說明未寫入，不改用其他檔案。本指令只授權寫本機說明。讀取舊對話、變更權限、上傳與清理均在授權範圍外。'),
         t('回复用户时说清交付、实测和缺口、留档状态（有回执则附 id 前 8 位）。根据本次证据给一条可操作的改进建议，说明下次如何验证。没有依据就不猜。',
           'Report the change, checks, gaps and note status to the user. Include the first 8 characters of the receipt id if available. Suggest one improvement grounded in this run and a way to verify it. Do not speculate.',
           '回覆使用者時說明交付、實測和缺口、留存狀態（有回執則附 id 前 8 碼）。根據本次證據給一項可行的改進建議，說明下次如何驗證。沒有依據就不猜。')])

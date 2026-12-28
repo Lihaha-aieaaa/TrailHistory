@@ -90,7 +90,8 @@ def trial(src,prior,version,mode):
                             input=json.dumps(data).encode(),timeout=85)
         if bool(proc.returncode)!=fail:raise RuntimeError(repr(proc.stdout+proc.stderr))
         return proc.stdout
-    def read(path):return json.loads(path.read_bytes())
+    host=load(src,'host')
+    def read(path):return json.loads(host.status_io(path,path.read_bytes))
     def cli(*args,**kw):return run(store/'recorder.py',*args,**kw)
     def wait(check):
         end=time.monotonic()+40
