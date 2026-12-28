@@ -1,5 +1,5 @@
 """Only an explicit handoff may disclose selected messages from the reviewed copy."""
-import json,unittest
+import json,os,unittest
 from unittest.mock import patch
 import languages,recorder as r,test_privacy_search
 
@@ -16,9 +16,56 @@ class ModelReview(unittest.TestCase):
     def offer(self,line='2'):
         return self.tool.selection(self.reader,line,self.pair[2])
 
-    def approve(self,packet,consent=True):
+    def prepare(self,packet,consent=True):
         f=self.fixture
         return self.share.authorize_batch(r,f.link,f.folder,self.reader,self.shown,packet,consent=consent)
+
+    def approve(self,packet,consent=True):
+        return self.prepare(packet,consent)()
+
+    def test_grant_expires_before_copy_on_withdrawal_without_rescanning(self):
+        f=self.fixture
+        path=r.HOME/'links'/(f.link['round']+'.json')
+        current=r.HOME/'current'/r.fingerprint(f.link['agent']+'|'+f.link['session'])
+        current.parent.mkdir(exist_ok=True)
+        for cursor in (False,True):
+            if cursor:r.write(current,dict(round=f.link['round']))
+            guard=self.prepare(self.offer())
+            with patch.object(self.share,'closed_sessions',side_effect=AssertionError),\
+                    patch.object(self.share,'cli',side_effect=AssertionError):
+                self.assertIs(guard(),True)
+                with self.assertRaises(ValueError):guard()
+            for field in ('share_blocked','prompts.disabled','paused','draft.attempt','trace.images'):
+                guard=self.prepare(self.offer())
+                marker=(f.folder if field in ('draft.attempt','trace.images') else r.HOME)/field
+                try:
+                    if field=='share_blocked':r.write(path,dict(f.link,share_blocked=True))
+                    else:marker.touch()
+                    with self.subTest(cursor=cursor,field=field),self.assertRaises(ValueError):
+                        guard()
+                finally:
+                    if field=='share_blocked':r.write(path,f.link)
+                    else:marker.unlink()
+        self.assertFalse(f.case.sent)
+
+    def test_changed_consent_and_folder_policy_invalidate_an_in_flight_copy(self):
+        f=self.fixture
+        grant=self.prepare(self.offer())
+        for flag in (False,True):r.extension('projects').set_prompts(r,flag)
+        with self.assertRaises(ValueError):grant()
+        with patch.dict(os.environ,APPDATA=str(r.HOME),XDG_CONFIG_HOME=str(r.HOME)):
+            path=r.HOME/'commontraces'/'config.json'
+            path.parent.mkdir()
+            path.write_text('{}')
+            grant=self.prepare(self.offer())
+            r.write(path,dict(exclude=[str(r.ROOT)]))
+            with patch.object(self.share,'cli',side_effect=AssertionError),self.assertRaises(ValueError):grant()
+        cursor=r.HOME/'current'/r.fingerprint(f.link['agent']+'|'+f.link['session'])
+        cursor.parent.mkdir(exist_ok=True)
+        r.write(cursor,dict(round=f.link['round']))
+        grant=self.prepare(self.offer())
+        cursor.unlink()
+        with patch.object(self.share,'closed_sessions',side_effect=AssertionError),self.assertRaises(ValueError):grant()
 
     def test_preview_is_local_selected_and_unapproved_by_default(self):
         f=self.fixture
@@ -107,6 +154,16 @@ class ModelReview(unittest.TestCase):
         self.assertEqual(r.read(f.receipt),old)
         self.assertFalse(f.case.sent)
 
+    def test_recheck_respects_refusal_policy_of_the_original_review(self):
+        f=self.fixture
+        receipt=dict(r.read(f.receipt),refusal_policy='v1')
+        r.write(f.receipt,receipt)
+        before=f.clean.read_text(encoding='utf-8')
+        f.clean.write_bytes(before.replace('请检查','[MASK_1]').encode())
+        with self.assertRaisesRegex(ValueError,'重新清洗'):self.share.recheck_local(r,f.link,f.folder)
+        self.assertEqual(r.read(f.receipt),receipt)
+        self.assertFalse(f.case.sent)
+
     def test_confirmation_checks_latest_receipt_after_review(self):
         f=self.fixture
         packet=self.offer()
@@ -123,6 +180,9 @@ class ModelReview(unittest.TestCase):
                 path=f.folder/name
                 try:race(path.touch)
                 finally:path.unlink(missing_ok=True)
+        path=r.HOME/'links'/(f.link['round']+'.json')
+        try:race(lambda:r.write(path,dict(f.link,share_blocked=True)))
+        finally:r.write(path,f.link)
         race(lambda:self.share.redact_local(r,f.link,f.folder,[f.word],shown=self.shown))
         self.assertNotIn(f.word,f.clean.read_text(encoding='utf-8'))
         self.assertFalse(f.case.sent)

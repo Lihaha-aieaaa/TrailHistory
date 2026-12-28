@@ -716,7 +716,10 @@ def test(src,root):
                 window.update()
             assert clipboard==[folder.name] and window.grab_current()==page
             dialog,copy=select_batch()
-            with patch.object(share,'authorize_batch',return_value=False):
+            def revoked():
+                assert threading.current_thread() is threading.main_thread()
+                raise ValueError('permission changed')
+            with patch.object(share,'authorize_batch',return_value=revoked):
                 copy.invoke()
                 field=next(w for w in walk(dialog) if isinstance(w,ttk.Entry))
                 until=time.time()+5
@@ -728,7 +731,7 @@ def test(src,root):
                 dialog.tk.call(dialog.protocol('WM_DELETE_WINDOW'))
             assert clipboard==[folder.name] and window.grab_current()==page
             dialog,copy=select_batch()
-            with patch.object(share,'authorize_batch',return_value=True) as permission:
+            with patch.object(share,'authorize_batch',return_value=lambda:True) as permission:
                 copy.invoke()
                 until=time.time()+5
                 while dialog.winfo_exists() and time.time()<until:

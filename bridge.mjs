@@ -199,7 +199,8 @@ export function apply(ctx){
         turn_id:String(step.turn??0),model:step.session===session?step.model:undefined,
         hook_event_name:kind,tool_name:exec.name,tool_input:{command:!hideCommand && typeof cmd==="string"?cmd.slice(0,4096):"",
           path:arg.path,file_path:arg.file_path,workdir:arg.workdir},
-        tool_response:hideCommand?outcome:{exit_code:outcome.exit_code,tool_error:outcome.tool_error,
+        tool_response:hideCommand?outcome:{exit_code:outcome.exit_code,
+          tool_error:outcome.tool_error || outcome.denied || outcome.runner_failed || outcome.timed_out || outcome.aborted,
           output:cmd?testCounters(result.content):""}};
       if(kind==="Stop"){
         if(open.get(msg.session_id)?.turn_id===msg.turn_id)open.delete(msg.session_id);

@@ -9,19 +9,23 @@ def unique_fields(pairs):
     if len(data)!=len(pairs):raise ValueError('Duplicate status field')
     return data
 
-def test_result(value,depth=0):
+def test_result(value,depth=0,*,states=None):
     """Read status from the tool envelope, never infer it from a passing test count."""
     if depth>6:return [],''
     if isinstance(value,list):
-        parts=[test_result(item,depth+1) for item in value]
+        parts=[test_result(item,depth+1,states=states) for item in value]
         return [code for codes,_ in parts for code in codes],'\n'.join(out for _,out in parts)
     if isinstance(value,dict):
+        if states is not None:states.append(value)
         codes=[str(value[key]) for key in ('exit_code','exitCode') if key in value]
+        if 'content' in value:
+            nested=test_result(value['content'],depth+1,states=states)
+            if not codes:return nested
+            if nested[0] and nested[0]!=codes[:1]:return ['?','?'],''
         if codes:
             if len(set(codes))>1:return ['?','?'],''
             code=codes[0]
             return [code if re.fullmatch(r'-?[0-9]{1,4}',code) else '?'],str(value.get('output',''))
-        if 'content' in value:return test_result(value['content'],depth+1)
         # Only the typed Codex exec envelope carries a status. A command may print JSON.
         text=value.get('text')
         if value.get('type')=='input_text' and isinstance(text,str) and text.lstrip().startswith('{'):
@@ -29,13 +33,13 @@ def test_result(value,depth=0):
             except (ValueError,RecursionError):return [],''
             if (isinstance(row,dict) and isinstance(row.get('chunk_id'),str) and row['chunk_id']
                     and 'exit_code' in row and isinstance(row.get('output'),str)):
-                return test_result(row,depth+1)
+                return test_result(row,depth+1,states=states)
         if isinstance(text,str):return [],text
         return [],str(value.get('output',''))
     if not isinstance(value,str):return [],''
     return [],value
 
-def command_status(data,open_rollout):
+def command_status(data,open_rollout,execution_error):
     """Only match the exact Codex event in this project's current session."""
     child=data.get('_status_path')
     sid=data.get('agent_id') if child else data.get('session_id','')
@@ -59,7 +63,9 @@ def command_status(data,open_rollout):
                 if (d.get('type')=='item_completed' and d.get('turn_id')==turn and
                     i.get('type')=='CommandExecution' and i.get('id')==call):
                     n=i.get('exit_code')
-                    if type(n) is int and -9999<=n<=9999:return str(n)
+                    if type(n) is int and -9999<=n<=9999:
+                        if i.get('status') not in (None,'completed','failed') or execution_error(i,n):return None
+                        return str(n)
     except (ValueError,OSError,TypeError,AttributeError,RuntimeError):pass
     return None
 
@@ -76,6 +82,14 @@ def command_name(words):
     name=re.split(r'[/\\]',words[0])[-1].lower().removesuffix('.exe').removesuffix('.cmd')
     args=words[1:]
     first=args[0] if args else ''
+    options=args[:args.index('--')] if '--' in args else args
+    if any(v in ('-h','--help','--version') for v in options):return
+    if name=='node' and '-v' in options:return
+    if name=='go' and any(v=='-list' or v.startswith('-list=') for v in options):return
+    if name=='cargo' and '--list' in args:return
+    if name=='dotnet' and any(v in ('-t','--list-tests') for v in options):return
+    if any(v in ('--co','--collect-only','--collectonly','-V') for v in options) and (
+            name in ('pytest','py.test') or name.startswith('py') and 'pytest' in options):return
     if name=='node' and first in ('--test','--check'):return 'node '+first
     if name in ('npm','pnpm','yarn'):
         sub=args[1] if first=='run' and len(args)>1 else first
@@ -121,6 +135,7 @@ def child_check(r,item,cwd):
     if item.get('cwd') not in (str(cwd),cwd.as_uri()):return
     code=item.get('exit_code')
     if type(code) is not int or abs(code)>9999 or item.get('status')!=('failed' if code else 'completed'):return
+    if r.extension('adapters').execution_error(item,code):return
     argv=item.get('command')
     if not isinstance(argv,list) or not 2<=len(argv)<=5 or not all(isinstance(v,str) and len(v)<=512 for v in argv):return
     if len(argv)==3 and Path(argv[0]).name in ('zsh','bash','sh') and argv[1] in ('-c','-lc'):
@@ -156,7 +171,7 @@ def safe_result(detail,allowed):
     fields=re.findall(r'(?:^|\s)((?:tests|pass|fail|skipped)=[0-9]{1,6}|tool_error=[01]|scope=compound)(?=\s|$)',detail)
     return ' '.join((names+paths)[:7]+['exit='+code]+fields[:7])
 
-def describe(kind,data,valid,open_rollout):
+def describe(kind,data,valid,open_rollout,execution_error):
     name=str(data.get('tool_name','')).lower()
     arg=data.get('tool_input') or {}
     cmd=str(arg.get('command','')) if isinstance(arg,dict) else ''
@@ -172,16 +187,18 @@ def describe(kind,data,valid,open_rollout):
     details=''
     if checks:
         action='test'
-        codes,raw=test_result(result)
-        if kind=='codex' and name=='bash' and codes in ([],['?']):
-            code=command_status(data,open_rollout)
-            if code is not None:codes=[code]
+        states=[v for v in (data,data.get('tool_result'),data.get('result')) if isinstance(v,dict)]
+        codes,raw=test_result(result,states=states)
+        code=codes[0] if len(codes)==1 else '?'
+        status=None if code=='?' else int(code)
+        error=any(execution_error(state,status) for state in states)
+        if not error and kind=='codex' and name=='bash' and codes in ([],['?']):
+            code=command_status(data,open_rollout,execution_error) or '?'
         summary=re.findall(r'(?:ℹ|#) (tests|pass|fail|skipped) (\d{1,6})\b',raw)
-        details=' '.join([v for v in checks if v!='scope=compound'][:7])+' exit='+ (codes[0] if len(codes)==1 else '?')
-        if isinstance(result,dict):
-            error=result.get('tool_error')
-            if error is True or (kind in ('kimi','claude') and error is False and codes in ([],['?'])):
-                details+=' tool_error='+str(int(error))
+        details=' '.join([v for v in checks if v!='scope=compound'][:7])+' exit='+code
+        if error:details+=' tool_error=1'
+        elif kind in ('kimi','claude') and code=='?' and isinstance(result,dict) and result.get('tool_error') is False:
+            details+=' tool_error=0'
         details+=''.join(' '+k+'='+v for k,v in summary[-4:])
         if 'scope=compound' in checks:details+=' scope=compound'
     return action,details

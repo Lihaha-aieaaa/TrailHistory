@@ -13,6 +13,15 @@ class Signals(unittest.TestCase):
                      'python -c "print(\'pytest\')"','echo "pytest || true"'):
             self.assertEqual(self.event(text),('shell',''),text)
 
+    def test_help_version_and_listing_are_not_checks(self):
+        for cmd in ('pytest --help','python3 -m pytest --version','pytest --collect-only -q','node --test -v',
+                    'pytest --co','python -m unittest -h','node --test --help','cargo test -- --list',
+                    'dotnet test --list-tests','go test -list .','go test -list=Unit'):
+            self.assertEqual(self.event(cmd),('shell',''),cmd)
+        for cmd in ('node --check model.js','node --test tests/a.js','pytest -k version',
+                    'python3 -m unittest -v','cargo test -- --nocapture','go test ./...'):
+            self.assertEqual(self.event(cmd)[0],'test',cmd)
+
     def test_portable_command_labels(self):
         for cmd,label in [('python -m unittest discover -v','unittest'),
                           (r'& "C:\Program Files\Python\python.exe" -IB -m pytest -q','pytest'),
@@ -62,6 +71,60 @@ class Signals(unittest.TestCase):
         e={'source':'claude','files':[]}
         report.result_fields(r,events,e,text,None)
         self.assertEqual(versions.test_event(e,1)['result'],'tool_error')
+
+    def test_structured_errors_override_conflicting_zero_but_not_normal_test_failures(self):
+        def recorded(response,**more):
+            data=adapters.hook('codex',dict(hook_event_name='PostToolUse',session_id='session',turn_id='1',
+                tool_name='Bash',tool_input=dict(command='pytest'),tool_response=response,**more),{})
+            return r.event('codex',data)[3]
+        for flag in (dict(success=False),dict(error='do-not-log'),dict(is_error=True),dict(isError=True)):
+            with self.subTest(flag=flag):
+                self.assertEqual(recorded(dict(flag,exit_code=0)),'pytest exit=0 tool_error=1')
+                self.assertEqual(recorded(dict(exit_code=0),**flag),'pytest exit=0 tool_error=1')
+                self.assertEqual(recorded(flag),'pytest exit=? tool_error=1')
+                self.assertEqual(recorded(dict(flag,exit_code=2)),'pytest exit=2')
+        for flag in ('interrupted','tool_error','denied','timed_out','aborted','runner_failed'):
+            self.assertEqual(recorded({'exit_code':0,flag:True}),'pytest exit=0 tool_error=1')
+        for other in ('tool_result','result'):
+            self.assertEqual(recorded(dict(exit_code=0),**{other:dict(isError=True)}),'pytest exit=0 tool_error=1')
+        self.assertEqual(recorded(dict(exit_code=0,output='error interrupted isError true')),'pytest exit=0')
+        self.assertEqual(recorded(dict(exit_code='0')),'pytest exit=0')
+
+    def test_nested_envelope_errors_cannot_turn_into_passes(self):
+        typed=dict(type='input_text',text=json.dumps(dict(chunk_id='sample',exit_code=0,output='',tool_error=True)))
+        for result in ([typed],dict(content=[typed]),dict(content=[dict(exit_code=0,is_error=True)]),
+                       dict(exit_code=0,content=[dict(tool_error=True)]),[dict(exit_code=0),dict(success=False)]):
+            event=dict(tool_name='Bash',tool_input=dict(command='pytest'),tool_response=result)
+            self.assertEqual(r.event('codex',event)[3],'pytest exit=0 tool_error=1')
+        event=dict(tool_name='Bash',tool_input=dict(command='pytest'),
+                   tool_response=[dict(exit_code=0),dict(type='text',text=typed['text'])])
+        self.assertEqual(r.event('codex',event)[3],'pytest exit=0')
+
+    def test_normalization_keeps_negative_signals_without_error_text(self):
+        for kind,client in [('claude',dict(prompt_id='turn')),('gemini',dict(tool_name='run_shell_command',
+                                                                         hook_event_name='AfterTool'))]:
+            for result,expected in [(dict(exit_code=0,success=False),'0 tool_error=1'),
+                    (dict(exit_code=0,is_error=True),'0 tool_error=1'),(dict(error='omitted'),'? tool_error=1'),
+                    (dict(exit_code=0,interrupted=True),'0 tool_error=1'),(dict(exit_code=2,tool_error=True),'2 tool_error=1'),
+                    (dict(exit_code=2,is_error=True),'2'),(dict(exit_code=0),'0')]:
+                with self.subTest(kind=kind,result=result):
+                    raw=dict(hook_event_name='PostToolUse',session_id='sid',tool_name='Bash',
+                             tool_input={'command':'pytest'},tool_response=result)
+                    data=adapters.hook(kind,raw|client,{})
+                    self.assertEqual(r.event(kind,data)[3],'pytest exit='+expected)
+                    self.assertNotIn('omitted',str(data))
+
+    def test_zero_exit_cannot_override_incomplete_native_status(self):
+        for kind,client in [('codex',dict(turn_id='turn')),('claude',dict(prompt_id='turn')),
+                            ('gemini',dict(tool_name='run_shell_command',hook_event_name='AfterTool'))]:
+            flags=[dict(status=s) for s in ('failed','inProgress','in_progress','running','cancelled','canceled')]
+            for flag in flags+[dict(timed_out=True),dict(denied=True),dict(aborted=True),dict(runner_failed=True)]:
+                with self.subTest(kind=kind,reason=flag):
+                    raw=dict(hook_event_name='PostToolUse',session_id='sid',tool_name='Bash',
+                             tool_input={'command':'pytest'},tool_response=dict(flag,exit_code=0))
+                    data=adapters.hook(kind,raw|client,{})
+                    self.assertEqual(r.event(kind,data)[3],'pytest exit=0 tool_error=1')
+                    self.assertTrue(data.get('_failed'))
 
 class Evidence(unittest.TestCase):
     def setUp(self):
@@ -146,3 +209,15 @@ class Evidence(unittest.TestCase):
         data=self.analyzed()
         self.assertEqual(data['versions'][0]['tests'][0]['evidence'],'delayed')
         self.assertEqual(data['summary']['changes_without_result'],1)
+
+    def test_fallback_does_not_accept_a_failed_or_unfinished_zero(self):
+        path=r.HOME/'rollout-synthetic-session.jsonl'
+        item=dict(type='CommandExecution',id='call',exit_code=0)
+        data=dict(session_id='session',turn_id='one',tool_use_id='call',transcript_path=str(path),
+                  tool_name='Bash',tool_input=dict(command='pytest'),tool_response={})
+        with patch.object(r,'SESSIONS',r.HOME):
+            for status,code,expected in [('failed',0,'?'),('inProgress',0,'?'),('interrupted',0,'?'),
+                                         ('completed',0,'0'),('failed',3,'3')]:
+                payload=dict(type='item_completed',turn_id='one',item=dict(item,status=status,exit_code=code))
+                path.write_text(json.dumps(dict(payload=payload))+'\n')
+                self.assertEqual(r.event('codex',data)[3],'pytest exit='+expected)

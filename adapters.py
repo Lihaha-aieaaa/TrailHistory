@@ -123,11 +123,27 @@ def launch_session(kind,data,link):
         return thread if child_key(root,thread)==sid else ''
     return sid
 
+def execution_error(state,code):
+    """An interrupted tool is distinct from a test which ran and failed."""
+    if any(state.get(key) for key in ('tool_error','interrupted','timed_out','aborted','denied','runner_failed')):
+        return True
+    status=state.get('status')
+    if status in ('interrupted','aborted','cancelled','canceled','inProgress','in_progress','running','timed_out'):
+        return True
+    if code:return False  # An ordinary nonzero shell exit may also have an error summary.
+    return (state.get('success',True) is not True or status=='failed'
+            or any(state.get(key) for key in ('error','is_error','isError')))
+
+def shell_error(data,code):
+    """Retain the decision, never a client's error text."""
+    return any(execution_error(obj,code) for obj in
+               (data,data.get('tool_response'),data.get('tool_result'),data.get('result')) if isinstance(obj,dict))
+
 def tool_failed(data):
     """Negative edit evidence survives normalization, without retaining output."""
     for obj in (data,data.get('tool_response'),data.get('tool_result'),data.get('result')):
         if not isinstance(obj,dict):continue
-        if any(obj.get(k) for k in ('error','is_error','isError','tool_error')) or obj.get('success',True) is not True:return True
+        if execution_error(obj,None):return True
         # The Harness bridge sends null when an edit has no shell exit code.
         if any(obj.get(k) is not None and (type(obj[k]) is not int or obj[k]!=0) for k in ('exitCode','exit_code')):return True
     return False
@@ -343,7 +359,7 @@ def claude_hook(data,env):
             # Claude also reports an ordinary nonzero shell exit via PostToolUseFailure.
             failed_without_status=failed and (type(code) is not int or not 0<abs(code)<=9999)
             row['tool_response']=dict(exit_code=code,
-                tool_error=failed_without_status or bool(result.get('interrupted')),
+                tool_error=failed_without_status or shell_error(data,code),
                 output=stdout[-3000:] if isinstance(stdout,str) else '')
     return row
 
@@ -416,7 +432,7 @@ def google_hook(kind,data,env):
                 if match:code=int(match[1])
             else:code=exit_value(data.get('tool_response'))
             row.update(tool_name='shell',tool_input=dict(row['tool_input'],command=args.get('CommandLine' if ag else 'command','')),
-                       tool_response=dict(exit_code=code,tool_error=bool(data.get('error'))))
+                       tool_response=dict(exit_code=code,tool_error=shell_error(data,code)))
     return row
 
 def google_round(r,kind,event):

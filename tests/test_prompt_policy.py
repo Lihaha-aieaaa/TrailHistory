@@ -8,9 +8,14 @@ REFUSALS=('请不要保留这次对话','請勿保留這段對話','Please do no
           'do not record','do not log',"don't record this",'Don’t save this','never archive this',
           'do not store this request','please DO NOT\nlog this','请勿留痕','这次别存','别记我的话',
           'Do not include this in the logs','never write this down','avoid storing this prompt',
-          '請不要把這條訊息寫入日誌','别存我的对话','这段不要记下来')
+          '請不要把這條訊息寫入日誌','别存我的对话','这段不要记下来',
+          '这条不要记住','別將這句話加入記憶','请别存下这次对话','这段别写进日志','禁止记忆此条消息',
+          '请不要把这段话写到历史里','这轮无需留档','请关掉这次记录','请把这轮排除在记录之外',
+          'please do not remember this','Do not add this to your history','Keep this off the record',
+          'no logging please','Please refrain from saving this conversation')
 NO_SHARE=('请不要转发这条消息','Do not forward my input','不要上传','不能分享','请勿对外公开','請別上傳',"don't share this",'Do not publish','never upload this',
-          '这次对话请保密','今天别传这段','仅限本地处理','只允许本机使用','請勿用於訓練','keep this private','keep this conversation local')
+          '这次对话请保密','今天别传这段','仅限本地处理','只允许本机使用','請勿用於訓練','keep this private','keep this conversation local',
+          '只在本机处理','仅限本地，不发出去','這段僅限本機。','No upload please','For local use only')
 def sha(text):return hashlib.sha256(text.encode()).hexdigest()
 
 class Prompts(unittest.TestCase):
@@ -44,7 +49,8 @@ class Prompts(unittest.TestCase):
 
     def test_normal_development_vocabulary_and_non_prompt_context(self):
         good=('修复 token 计数','修复token计数','Update the token counter','Count tokens in tests',
-              '更新 AGENTS.md','调整 token 用量显示','Parse token counts in the lexer')
+              '更新 AGENTS.md','调整 token 用量显示','Parse token counts in the lexer',
+              '修复本地记录按钮','There is no logging handler in the demo','Update the local settings')
         for text in good:self.assertEqual(r.prompt_text(text),text)
         for text in ('# AGENTS.md instructions\nExample','<environment_context>abc','[Image #1]',
                      '请修改心理'+'课笔记','read '+('/'+'home/'+'demo/project'), 'mail me at nobody'+'@example.invalid',
@@ -145,6 +151,8 @@ class Prompts(unittest.TestCase):
         self.assertEqual(self.case.base,r.head())
 
     def test_no_share_is_sticky_per_session_not_project_wide(self):
+        policy=r.extension('prompt_policy')
+        for phrase in NO_SHARE:self.assertEqual(policy.refusal(phrase),'share',phrase)
         denied=self.send('不要分享这个需求')
         self.assertTrue(denied.get('share_blocked'))
         self.assertNotIn('不要分享',r.git('log','--format=%B','main'))

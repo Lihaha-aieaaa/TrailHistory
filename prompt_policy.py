@@ -3,19 +3,26 @@ import hashlib,os,re,subprocess,unicodedata
 
 REASONS=frozenset(('stored','masked','private','credential','context','too_long','unavailable',
                    'child','disabled','opt_out','scanner_unavailable'))
-# These two decisions differ on local-only projects. Neither permits sharing a whole session.
-_NEG=r'(?:不要|请勿|請勿|禁止|别|別|不允许|不允許|不得|切勿|严禁|嚴禁|不能|不想|拒绝|拒絕|不|勿)[^，。！？,.!?]{0,24}'
-_EN=r"(?<![a-z])(?:do\s+not|don['’]t|never|please\s+don['’]t)\s+(?:ever\s+)?"
-_NO_RECORD=re.compile(_NEG+r'(?:记录|記錄|纪录|紀錄|留档|留檔|存档|存檔|存储|儲存|保存(?!文件|檔案)|保留|留存|收录|收錄|采集|收集|记下|記下|归档|歸檔|留痕|[写寫]入(?:日志|日誌|[历歷]史))|'
-                      r'(?:别|別|勿|不要)(?:存|[记記])(?=我|这|這|对话|對話|$|[，。,.!！\s])|'
-                      +_EN+r'(?:record|log|store|save|archive|capture|retain|keep|collect|write\s+this\s+down|'
-                      r'include\s+[^.!?\n]{1,48}\s+in\s+(?:the\s+)?logs?)(?![a-z])|'
-                      r'\bavoid\s+(?:recording|logging|storing|saving|archiving)\b',re.I)
-_NO_SHARE=re.compile(_NEG+r'(?:分享|上传|上傳|公开|公開|外发|外發|外传|外傳|转发|轉發|发布|發佈|發布|同步|用[于於](?:训练|訓練))|'
-                     r'(?:别|別|勿|不要)[传傳](?=我|这|這|$|[，。,.!！\s])|(?:请|請|务必|務必|需要)保密|'
-                     r'(?:仅限|僅限|只允[许許]|只能在|仅在|僅在)(?:本地|本机|本機)(?:处理|處理|使用|保留|保存|查看|$)|'
-                     +_EN+r'(?:share|upload|publish|sync|send|export|forward)(?![a-z])|'
-                     r'\bkeep\s+(?:this|it)(?:\s+(?:conversation|session|message))?\s+(?:local|private|confidential)\b',re.I)
+# A changed rule also invalidates external edits based on an older review.
+REFUSAL_VERSION='v2'
+_HAN=re.compile(r'[\u3400-\u9fff]')
+_NEG=r'(?:禁止|[别別勿]|不(?:允[许許]|[要许許得能想])?|[请請切]勿|[严嚴]禁|拒[绝絕]|[无無]需)[^，。！？,.!?]{0,24}'
+_HISTORY=r'(?:日志|日誌|[历歷]史|[记記][忆憶])'
+_NO_RECORD=re.compile(_NEG+r'(?:[记紀纪記][录錄]|[留存][档檔]|存储|儲存|保存(?!文件|檔案)|保留|留存|收[录錄]|采集|收集|'
+                      r'[记記][下住忆憶]|归档|歸檔|留痕|存下|(?:[写寫][入进進到]|加入|放入|存入)(?:你的|我的|本地)?'+_HISTORY+r')|'
+                      r'(?:[别別勿]|不要)(?:存|[记記])(?=我|[这這]|对话|對話|$|[，。,.!！\s])|'
+                      r'(?:[关關][掉闭閉]|停用|禁用|排除在)(?:[这這][一]?[次轮輪段条條])?(?:[记記][录錄]|留[档檔])')
+_NO_SHARE=re.compile(_NEG+r'(?:分享|上[传傳]|公[开開]|外[发發传傳]|转发|轉發|发布|發佈|發布|同步|用[于於](?:训练|訓練))|'
+                     r'(?:[别別勿]|不要)[传傳](?=我|[这這]|$|[，。,.!！\s])|(?:[请請]|[务務]必|需要)保密|'
+                     r'(?:[仅僅]限|只允[许許]|只能在|[只仅僅]在)本[地机機](?:处理|處理|使用|保留|保存|查看|(?=[，。！？,.!?；;]|$))')
+_EN=r"(?<![a-z])(?:do\s+not|don['’]t|never)\s+(?:ever\s+)?"
+_NO_RECORD_EN=re.compile(_EN+r'(?:record|log|store|save|archive|capture|retain|keep|collect|remember|write\s+this\s+down|'
+                         r'(?:include|add|write)\s+[^.!?\n]{1,48}\s+(?:in|to)\s+(?:(?:the|your|my)\s+)?(?:logs?|history|memory))(?![a-z])|'
+                         r'\b(?:avoid|refrain\s+from)\s+(?:recording|logging|storing|saving|archiving)\b|'
+                         r'\boff\s+the\s+record\b|\bno\s+(?:logging|recording|archiving)\b(?=\s*(?:please\b|[,.!?]|$))')
+_NO_SHARE_EN=re.compile(_EN+r'(?:share|upload|publish|sync|send|export|forward)(?![a-z])|'
+                        r'\bkeep\s+(?:this|it)(?:\s+(?:conversation|session|message))?\s+(?:local|private|confidential)\b|'
+                        r'\b(?:for\s+local\s+use\s+only|no\s+(?:uploads?|uploading|sharing|publishing))\b')
 _CONTROL=re.compile(r'[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]')
 _CONTEXT=re.compile(r'<[/!]?(?:system|developer|environment_context|app-context|image|attachment|instructions)\b|'
                     r'^\s*#+\s*AGENTS\.md\b|\[Image #|data:[^\n]*base64',re.I|re.M)
@@ -37,9 +44,14 @@ def refusal(text):
     """Use the same explicit vetoes during capture and on the cleaned trace."""
     if not text:return ''
     normalized=_INVISIBLE.sub('',unicodedata.normalize('NFKC',text))
-    compact=re.sub(r'\s+','',normalized) if re.search(r'[\u3400-\u9fff]',normalized) else normalized
-    if _NO_RECORD.search(normalized) or (compact!=normalized and _NO_RECORD.search(compact)):return 'record'
-    if _NO_SHARE.search(normalized) or (compact!=normalized and _NO_SHARE.search(compact)):return 'share'
+    local=False
+    if _HAN.search(normalized):
+        compact=''.join(normalized.split())
+        if _NO_RECORD.search(normalized) or (compact!=normalized and _NO_RECORD.search(compact)):return 'record'
+        local=_NO_SHARE.search(normalized) or (compact!=normalized and _NO_SHARE.search(compact))
+    english=normalized.lower()
+    if _NO_RECORD_EN.search(english):return 'record'
+    if local or _NO_SHARE_EN.search(english):return 'share'
     return ''
 
 def disabled(r):

@@ -33,9 +33,12 @@ jobs:
         run: |
           python -B -m unittest discover -s tests -p test_process_origin.py -v
           python -B -m unittest discover -s tests -p test_owner_check.py -v
-      - name: Check prompt consent, file quarantine, and mask-tool on this OS
+      - name: Check prompt consent, quarantine, mask-tool and version results on this OS
         if: runner.os != 'macOS'
-        run: python -IB dev.py test_prompt_policy test_prompt_audit test_partial_capture test_mask_tool test_review_batch test_model_review test_capture_export
+        run: >-
+          python -IB dev.py test_prompt_policy test_prompt_audit test_partial_capture test_mask_tool
+          test_review_batch test_model_review test_capture_export test_evidence.Signals
+          test_versions.Analysis test_versions.Archive.test_recorded_tool_errors_are_not_version_passes_or_sandbox_corrections
       - if: runner.os == 'macOS'
         run: python -IB test_suite.py
       - run: python -IB tests/portable.py

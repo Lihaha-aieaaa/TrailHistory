@@ -500,6 +500,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             scroll.borderType = .noBorder
             scroll.backgroundColor = scroll===list ? paper : subtle
         }
+        if checking && CommandLine.arguments.contains("--legacy-scroller") { right.scrollerStyle = .legacy }
         list.documentView=graph
         list.verticalLineScroll=graph.height
         graph.autoresizingMask=[.width]
@@ -628,8 +629,13 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         let note:CGFloat=contextNotice.isHidden ? 0:26
         place(contextNotice,left,159,side,20)
         place(diff,left,167+note,side,h-183-note)
-        if detailsWidth != side {
-            detailsWidth=side
+        // The vertical scroller can appear only after the long text has been
+        // measured. Reserve its actual footprint before wrapping the fields.
+        let usable=NSScrollView.contentSize(forFrameSize:right.frame.size,
+            horizontalScrollerClass:nil,verticalScrollerClass:NSScroller.self,borderType:right.borderType,
+            controlSize:right.verticalScroller?.controlSize ?? .regular,scrollerStyle:right.scrollerStyle).width
+        if detailsWidth != usable {
+            detailsWidth=usable
             if ready { buildDetails() }
         }
         if !diff.isHidden { (diff.documentView as? NSTextView)?.minSize=diff.contentSize }
@@ -1348,18 +1354,29 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         if flags.contains("--check-empty") { finishCheck(graph.nodes.isEmpty);return }
         guard !graph.nodes.isEmpty else { finishCheck(false);return }
         if flags.contains("--exercise-quality") {
-            guard let index=graph.nodes.firstIndex(where:{ $0.quality?.contains("T01")==true }) else { exit(1) }
+            func fail(_ reason:String) -> Never {
+                print("Session diagnostics failed",language,reason)
+                exit(1)
+            }
+            guard let index=graph.nodes.firstIndex(where:{ $0.quality?.contains("T01")==true }) else { fail("missing T01 row") }
+            guard quality["T01"] != nil else { fail("missing T01 panel") }
             select(index)
-            guard let button=details.subviews.compactMap({ $0 as? Click }).first,button.title==qualityTitle else { exit(1) }
+            guard let button=details.subviews.compactMap({ $0 as? Click }).first,button.title==qualityTitle else { fail("missing diagnostics button") }
             button.performAction()
             canvas.layoutSubtreeIfNeeded()
             let fields=details.subviews.compactMap { $0 as? NSTextField }
-            let headings=[t("原始会话","Original session","原始對話"),t("调用关系","Call relationships","呼叫關係"),
+            let headings=[t("原始会话","Original session","原始對話"),t("提示词留存","Prompt capture","提示詞留存"),
+                          t("调用关系","Call relationships","呼叫關係"),
                           t("验证与复测","Checks and rechecks","驗證與複測"),t("离线重放","Offline replay","離線重播"),
                           t("隐私复核","Privacy review","隱私複核")]
-            guard headings.allSatisfy({ fields.map(\.stringValue).contains($0) }),
-                  fields.allSatisfy({ $0.isSelectable && $0.frame.maxX<=right.contentSize.width+1 }),
-                  title.stringValue==qualityTitle,!back.isHidden,pin.isHidden,compare.isHidden else { exit(1) }
+            guard title.stringValue==qualityTitle,!back.isHidden,pin.isHidden,compare.isHidden else { fail("wrong navigation state") }
+            for heading in headings where !fields.contains(where:{ $0.stringValue==heading }) {
+                fail("missing heading "+heading)
+            }
+            for field in fields {
+                guard field.isSelectable else { fail("non-selectable field") }
+                guard field.frame.maxX<=right.contentSize.width+1 else { fail("field edge \(field.frame.maxX) exceeds content width \(right.contentSize.width)") }
+            }
             print("Session diagnostics OK")
             finishCheck(true)
             return

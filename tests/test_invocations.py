@@ -150,6 +150,7 @@ class Invocations(unittest.TestCase):
             stop=dict(hook_event_name='Stop',turn_id='1',session_id=data['sid'],cwd=str(r.ROOT))
             for change in [dict(turn_id='2'),dict(thread_id='other'),dict(cwd=r.ROOT.parent.as_uri()),
                            dict(status='inProgress'),dict(exit_code=True),dict(exit_code=None),
+                           dict(tool_error=True),dict(timed_out=True),dict(success=False),dict(aborted=True),
                            dict(command=['sh','-c','node --check model.js; echo dummy']),
                            dict(command=['sh','-c','node --check ../outside.js']),
                            dict(command=['sh','-c','node --check model.js | cat'])]:

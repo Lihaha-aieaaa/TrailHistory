@@ -7,6 +7,7 @@ sys.path.insert(0,str(ROOT))
 import host,test_suite
 
 QUICK=['test_release','test_prompt_policy','test_partial_capture','test_quality',
+       'test_evidence.Signals','test_versions.Analysis',
        'test_mask_tool','test_review_batch','test_model_review','test_prompt_audit',
        'test_capture_options.CaptureOptions.test_validated_extensions',
        'test_privacy.Diagnose.test_selective_no_dump_or_writes',

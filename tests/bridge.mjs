@@ -160,6 +160,12 @@ try {
   const conflicting={agent:{session},name:"shell",arguments:{command:"pytest"}};
   await hooks["tools/post-execute"](conflicting,{value:{exitCode:0,exit_code:1}},next);
   assert.equal(rows().at(-1).tool_response.exit_code,null);
+  for(const issue of [{timedOut:true},{aborted:true},{sandbox:{runnerFailed:true}},{sandbox:{denied:true}}]){
+    await hooks["tools/post-execute"](conflicting,{value:{exitCode:0,...issue}},next);
+    assert.equal(rows().at(-1).tool_response.tool_error,true);
+  }
+  await hooks["tools/post-execute"](conflicting,{value:{exitCode:1}},next);
+  assert.equal(rows().at(-1).tool_response.tool_error,false);
   const count=rows().length;
   for(const cwd of [dir,join(root,"outside"),second])await call({id:"ignored",header:{cwd}},1);
   await hooks["tools/post-execute"]({agent:{session},name:"read_file"},{},next);

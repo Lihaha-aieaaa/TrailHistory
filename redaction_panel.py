@@ -244,17 +244,21 @@ def batch_dialog(page,tr,batch,reader,summary,authorize,approved):
         notice.set(tr('正在核对授权与副本…'))
         done=queue.SimpleQueue()
         def verify():
-            try:done.put(authorize(packet) is True)
-            except Exception:done.put(False)
+            try:done.put(authorize(packet))
+            except Exception:done.put(None)
         def poll():
             nonlocal timer
             if done.empty():
                 timer=w.after(60,poll)
                 return
             timer=None
-            if done.get() and selected==(packet,content) and check.get():
-                cancel()
+            guard=done.get()
+            try:
+                allowed=selected==(packet,content) and check.get() and callable(guard) and guard() is True
+            except Exception:allowed=False
+            if allowed:
                 approved(packet,content)
+                cancel()
                 return
             invalidate()
             field.configure(state='normal')

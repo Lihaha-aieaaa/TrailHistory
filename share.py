@@ -6,9 +6,6 @@ def require(ok,msg):
     if not ok:raise ValueError(msg)
 
 SITE='https://commontraces.org'
-# An external edit may remove a refusal. Only rebind changed text when the
-# unedited copy already passed the same veto rules. No original text is cached.
-REFUSAL_POLICY='v1'
 WHEEL='https://files.pythonhosted.org/packages/83/86/24baa8da8e241627cf612fa4182d852348d737846094f16689a47ec04ab9/commontraces-0.4.9-py3-none-any.whl'
 SHA='a74959184b9e4175402de7b3dddba4ec9d8fe3bcafa5a5a13428f24df326e427'
 TOOLS=Path.home()/'.local/share/trail-history-tools'
@@ -183,7 +180,7 @@ def require_project(r):
         require([st.st_dev,st.st_ino]==cfg['identity'],message)
     return cfg
 
-def require_closed(r,link):
+def require_closed(r,link,*,reviewed_index=None):
     require(not r.CFG.get('demo'),'演示项目不支持清洗或发送会话')
     cfg=require_project(r)
     sources=r.extension('trace_sources')
@@ -194,6 +191,12 @@ def require_closed(r,link):
     current=current_round(r,sid,agent,sharing=True)
     if current:
         latest=r.relationship(current)
+    elif reviewed_index is not None:
+        # The worker already resolved this legacy cursorless archive. Any new
+        # link or atomic replacement invalidates that decision. Never enumerate
+        # the archive again in the UI callback.
+        require(r.stamp((r.HOME/'links').stat())==reviewed_index,'会话已变化，请重新核对。')
+        latest=r.relationship(link['round'])
     else: # Older archives have no current cursor.
         latest=next((row for row in closed_sessions(r) if row['session']==sid and row['agent']==agent),{})
     require(not (link.get('share_blocked') or latest.get('share_blocked') or
@@ -391,7 +394,7 @@ def validate(r,folder,source,*,link=None,mask=False,summary=None,index=None,term
     require(len(original)<=limit,'文本过大，无法整份复核')
     hashes[1]=hashlib.sha256(original).hexdigest()
     if external and hashes[1]!=external['hashes'][1]:
-        require(external.get('refusal_policy')==REFUSAL_POLICY,
+        require(external.get('refusal_policy')==r.extension('prompt_policy').REFUSAL_VERSION,
                 '旧副本未经当前拒绝规则核对，请重新清洗后再做外部遮盖。')
     if expected:
         require(hashes==expected,'复核文件已改变。若仅补充了遮盖，请选择「复核外部脱敏」或 --recheck。')
@@ -481,7 +484,7 @@ def prepare(r,base,source,task,*,summary=None,index=None,progress=None,local_onl
         if sys.stdout is not None and not progress:print('仍有敏感内容，无法发送。请检查行号',summary['blocked'][:20],folder)
         return folder
     r.write(folder/'checks.json',dict(agent=agent,hashes=hashes,structure=summary.pop('structure'),generation=stamp,
-                              refusal_policy=REFUSAL_POLICY,
+                              refusal_policy=r.extension('prompt_policy').REFUSAL_VERSION,
                               source=relative,
                               scope=scoped.relative_to(r.ROOT).as_posix()))
     if sys.stdout is not None and not progress:print('仅本机，整个会话。需逐行复核 trace.cleaned.jsonl 和 trace.review.json，疑点',unsure,folder)
@@ -660,7 +663,7 @@ def inspect_copy(r,link,folder,*,index=None,terms=(),shown=None,recheck=False,al
     return summary
 
 def authorize_batch(r,link,folder,reader,shown,packet,*,consent=False):
-    """After opt-in, verify today's rules against this exact copy. No original read or send."""
+    """Verify this copy once off-thread. Return a single-use guard for the clipboard."""
     error='本次选择已失效，请重新核对。'
     require(consent is True and r.scope.active(r) and not attempted(folder),error)
     tool=r.extension('review_batch')
@@ -669,16 +672,31 @@ def authorize_batch(r,link,folder,reader,shown,packet,*,consent=False):
             and hashlib.sha256(reader.body.encode()).hexdigest()==shown[0],error)
     # A viewer may have opened an older receipt using older text rules. Reuse
     # the normal read-only check once, only for an explicitly requested handoff.
+    # The CLI is the authority on allowed directories. Watch only the metadata
+    # of its settings between that check and copy, never read account details.
+    base=(os.getenv('APPDATA') or Path.home()) if os.name=='nt' else (os.getenv('XDG_CONFIG_HOME') or Path.home()/'.config')
+    config=Path(base)/'commontraces'/'config.json'
+    cursor=r.HOME/'current'/r.fingerprint(link['agent']+'|'+link['session'])
+    def marker(path):
+        try:return r.stamp(path.lstat())
+        except FileNotFoundError:return None
     def stamp():
         _,clean,report=review_files(folder,None)
-        return [(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
-                for s in map(r.host.regular_file,(clean,report))]
+        return (r.stamp(r.host.regular_file(clean)),r.stamp(r.host.regular_file(report)),
+                marker(cursor),marker(r.HOME/'prompts.since'),marker(config))
+    legacy=None
     before=stamp()
+    if not os.path.lexists(cursor):legacy=r.stamp((r.HOME/'links').stat())
     summary=inspect_copy(r,link,folder,shown=shown)
-    receipt(r,folder,shown)
-    require(not attempted(folder) and r.scope.active(r) and
-            (summary['reviewed_sha256'],summary['report_sha256'])==shown and stamp()==before,error)
-    return True
+    require((summary['reviewed_sha256'],summary['report_sha256'])==shown,error)
+    def confirm():
+        nonlocal before
+        expected,before=before,None
+        require(expected and r.scope.active(r) and not attempted(folder) and stamp()==expected,error)
+        require(receipt(r,folder,shown).get('generation')==generation(r),error)
+        require_closed(r,link,reviewed_index=legacy)
+        return True
+    return confirm
 
 def recheck_local(r,link,folder,*,index=None):
     with r.host.locked(r.HOME/'push.lock',timeout=5):

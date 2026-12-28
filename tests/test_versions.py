@@ -87,6 +87,29 @@ class Archive(unittest.TestCase):
         local=patch.object(r,'REPO','')
         local.start()
         self.addCleanup(local.stop)
+    def test_recorded_tool_errors_are_not_version_passes_or_sandbox_corrections(self):
+        view=r.extension('version_view')
+        raw=dict(cwd=str(r.ROOT),session_id='sample',turn_id='one',hook_event_name='PostToolUse',
+                 tool_name='Bash',tool_input=dict(command='pytest'))
+        def send(**response):
+            event=r.extension('adapters').hook('codex',dict(raw,tool_response=response),{})
+            r.record('codex',event)
+            return r.head()
+        interrupted=send(exit_code=0,success=False)
+        send(is_error=True)
+        send(exit_code=2,is_error=True)
+        send(exit_code=0)
+        sandbox=send(exit_code=0,tool_error=True)
+        r.write(r.HOME/'verified-results.json',{sandbox:'sandbox_unavailable'})
+        with patch.object(r,'inventory',side_effect=AssertionError),patch.object(r,'open_rollout',side_effect=AssertionError):
+            steps=report.history(r)
+            version=versions.analyze(steps,{'codex'})['versions'][-1]
+            current=view.archive(r,view.tr('en'))['rows'][0]
+        self.assertEqual([t['result'] for t in version['tests']],
+                         ['tool_error','tool_error','failed','passed','sandbox_unavailable'])
+        self.assertEqual(steps[-5]['commit'],interrupted)
+        self.assertIn('Checks ✓1 ×1 ?3',current['state_text'])
+        self.assertEqual([s['tone'] for s in current['steps'][-5:]],['warn','warn','bad','ok','warn'])
     def test_selected_tree(self):
         out=report.build(r,None,r.HOME/'reports',standalone=True)
         obj=r.read(out/'versions.json')

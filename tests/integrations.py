@@ -61,6 +61,38 @@ def local_draft(r,share,link,folder,reviewed):
     assert r.extension('sent_reviews').snapshot(r,folder.name,verify=True)
     print('Loopback CLI delivery, exact reviewed content, receipt and duplicate refusal OK')
 
+def review_selection(r,share,link,folder,word):
+    """Synthetic selection only. Run the installed stdin tool with no client access."""
+    search=r.extension('privacy_search')
+    tool=r.extension('review_batch')
+    pair=search.open_review(r,folder.name)
+    _,_,shown,reader=r.extension('redaction_panel').prepare_view(r,pair)
+    line=reader.turns[0]
+    packet=tool.selection(reader,str(line),pair[2])
+    assert len(packet['items'])==1 and packet['items'][0]['role']=='user'
+    try:share.authorize_batch(r,link,folder,reader,shown,packet)
+    except ValueError:pass
+    else:raise AssertionError('missing user permission accepted')
+    guard=share.authorize_batch(r,link,folder,reader,shown,packet,consent=True)
+    assert guard() is True
+    def run(action,**kwargs):
+        data=json.dumps(dict(batch=packet,**kwargs)).encode()
+        return json.loads(subprocess.run([sys.executable,'-IB',r.BASE/'recorder.py','mask-tool',action],
+            input=data,capture_output=True,timeout=10,check=True).stdout)
+    plan=run('locate',matches=[dict(line=line,term=word)])
+    assert word not in json.dumps(plan)
+    result=run('check',plan=plan)
+    assert result['valid'] and not result['applied'] and not result['content_reviewed']
+    codes,items=tool.parse(json.dumps(plan),packet)
+    terms=[items[code]['term'] for code in codes]
+    preview=share.preview_mask(r,folder,reader.body,terms,shown=shown)
+    clean=folder/'trace.cleaned.jsonl'
+    assert clean.read_bytes()==reader.body.encode() and len(preview['lines'])==2
+    review=share.redact_local(r,link,folder,terms,shown=shown,preview_hash=preview['digest'],index=search.Index())
+    assert clean.read_bytes()==preview['body'].encode()
+    print('Selected text, explicit opt-in, installed mask-tool and exact two-row preview OK')
+    return review
+
 def client_drafts(r,share,*,with_model=True):
     """Use the actual local converters on synthetic data in an isolated installation."""
     samples=module('test_trace_samples',SRC/'tests')
@@ -265,8 +297,7 @@ def run(base):
         raw=file.read_bytes()
         before=cleaned.read_text(encoding='utf-8')
         assert before.count('synthetic')==2
-        index=r.extension('privacy_search').Index()
-        review=share.redact_local(r,link,folder,['synthetic'],index=index)
+        review=review_selection(r,share,link,folder,'synthetic')
         assert review['masked']==2 and file.read_bytes()==raw
         rechecked=share.inspect_copy(r,link,folder)
         assert rechecked['masked']==0 and rechecked['aliases']==2

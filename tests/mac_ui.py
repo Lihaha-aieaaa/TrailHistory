@@ -71,6 +71,9 @@ def check_tree(entry,store,exe,primary,root,env,run):
         result=run(entry,'--check-ui','--timeline','--compact','--exercise-quality')
         assert 'Session diagnostics OK' in result and 'ok true' in result,result
         env.pop('TRAIL_UI_PREVIEW',None)
+        if lang=='zh':
+            result=run(entry,'--check-ui','--timeline','--compact','--exercise-quality','--legacy-scroller')
+            assert 'Session diagnostics OK' in result and 'ok true' in result,result
         result=run(entry,'--check-ui','--timeline','--compact','--jump-agent')
         assert 'Graph agents' in result and 'ok true' in result,result
     env.pop('TRAIL_TEST_QUERY')
@@ -87,7 +90,9 @@ def main(bundle):
         env=dict(HOME=str(home),TMPDIR=str(root),PATH='/usr/bin:/bin:/usr/sbin:/sbin',LANG='en_US.UTF-8')
         def run(*args,ok=True):
             proc=subprocess.run(args,env=env,cwd=root,capture_output=True,text=True,timeout=70)
-            if ok!=(proc.returncode==0):raise RuntimeError((proc.stdout+proc.stderr)[-900:])
+            if ok!=(proc.returncode==0):
+                flags=' '.join(args[1:]) if args[:2]==(entry,'--check-ui') else 'command'
+                raise RuntimeError(f'{flags} exited {proc.returncode}\n{proc.stdout[-900:]}\n{proc.stderr[-900:]}')
             return proc.stdout
         assert 'projects 0' in run(entry,'--check-ui')
         store=home/'.local/share/trail-history'

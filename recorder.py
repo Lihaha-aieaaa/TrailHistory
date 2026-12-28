@@ -259,7 +259,7 @@ def fingerprint(value):
 SESSIONS=Path.home()/'.codex/sessions'
 
 def command_status(data):
-    return extension('events').command_status(data,open_rollout)
+    return extension('events').command_status(data,open_rollout,extension('adapters').execution_error)
 
 def prompt_text(text):
     policy=extension('prompt_policy')
@@ -467,7 +467,7 @@ def turn_key(kind,sid,turn):
 def event(kind,data):
     task=data.get('_round') if kind in ('gemini','antigravity') else None
     if not task:task=turn_key(kind,str(data.get('session_id','')),data.get('turn_id',''))
-    action,details=extension('events').describe(kind,data,valid_test_path,open_rollout)
+    action,details=extension('events').describe(kind,data,valid_test_path,open_rollout,extension('adapters').execution_error)
     return kind,task,action,details
 
 def valid_test_path(path):
