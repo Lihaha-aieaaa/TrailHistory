@@ -1,4 +1,4 @@
-# TrailHistory v1.0.0-rc.5 · 候选版 · build 12（开发中）
+# TrailHistory v1.0.0-rc.5 · 预发布版 · build 12
 
 **TrailHistory 按项目记录源码变化，把相关的 AI 编程会话编号、工具调用和测试结果放在同一条离线时间线上。** 默认只在本机留档。
 
@@ -10,7 +10,9 @@
 
 ## 试用 1.0 候选版
 
-[下载 RC.5 build 10 预发布包](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.5)（macOS、Windows、Linux）。当前开发源码为 build 12，尚未发布。同一个 RC 的较早构建可以从新版桌面包原地升级。拿到桌面包后，完整解压再打开[对应启动器](#下载和安装)。旧版自动更新器会跳过 rc 标签，已有安装请打开**新包**（Mac 点「管理项目…」），点击「从当前安装包升级」。程序包不包含用户设置、项目、会话或留档。无需登录即可记录、分析和重放源码。
+**[下载 RC.5 build 12（Mac、Windows、Linux）](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.5.build.12)** · [首次打开被拦截怎么办](#首次打开被拦截怎么办)
+
+请核对并完整解压下载包，再打开[对应启动器](#下载和安装)。旧版自动更新器会跳过 rc 标签，已有安装请打开**新包**（Mac 点「管理项目…」），点击「从当前安装包升级」。程序包不包含用户设置、项目、会话或留档。无需登录即可记录、分析和重放源码。
 
 - **回到某一步**　在管理界面导出独立报告，选「仅校验」检查全链，或选「按步骤还原…」。0 表示起点，步骤号来自时间线。结果写到新建目录，不覆盖现有文件。管理界面只运行本包内的校验器。
 - **核对证据**　打开时间线看命令摘要、退出码、源码变化和调用关系。工具中断即使附带退出码 0 也会显示为工具异常。外部适配器报告的数值保留为上报值，结果未确认。
@@ -65,7 +67,20 @@ https://raw.githubusercontent.com/Lihaha-aieaaa/TrailHistory/feature/portable-ru
 结合本次实际遇到的问题，给我一条下次可以直接采用的改进建议，并告诉我怎么验证。不要读旧会话、上传或清理。
 ```
 
-**离线使用**　在目标项目打开「时间线 → 复制协作提示词」，贴到任务末尾。Mac 窄窗口里找右上角的双纸张图标。换项目时重新复制，模板含项目短名和本机命令，不含历史对话和源码。也可以把 `AGENT_GUIDE.md` 直接给模型。Windows 和 Linux 桌面包中它和启动脚本放在一起，Mac 版位于 `TrailHistory.app/Contents/Resources/TrailHistory/`。
+### 给模型的启动排查提示词
+
+复制下面这段，把方括号里的内容换成实际情况。
+
+```text
+我在 [系统与芯片] 打开 TrailHistory [版本]，提示 [已遮盖个人信息的报错]。
+请先读下面指南里的「用户求助首次启动时」，帮我核对下载包和启动入口，告诉我下一步点哪里、怎样确认成功。
+https://raw.githubusercontent.com/Lihaha-aieaaa/TrailHistory/feature/portable-runtime/AGENT_GUIDE.md
+只排查启动，不要替我放行、改安全设置、读会话或上传。
+```
+
+### 离线使用协作提示词
+
+在目标项目打开「时间线 → 复制协作提示词」，贴到任务末尾。Mac 窄窗口里找右上角的双纸张图标。换项目时重新复制，模板含项目短名和本机命令，不含历史对话和源码。也可以把 `AGENT_GUIDE.md` 直接给模型。Windows 和 Linux 桌面包中它和启动脚本放在一起，Mac 版位于 `TrailHistory.app/Contents/Resources/TrailHistory/`。
 
 **终端使用**　在已登记的项目根目录运行 `trail-history timeline guide`，只取返回 JSON 的 `text`。标准入口不在 PATH 时，macOS 和 Linux 用 `"$HOME/.local/bin/trail-history" timeline guide`，Windows PowerShell 用 `& "$env:USERPROFILE/.local/bin/trail-history.cmd" timeline guide`。没有终端权限的模型可以直接答复，注明没有写入。
 
@@ -195,7 +210,7 @@ trail-history associations --forget                 # 断开并清除此项目�
 
 ## 下载和安装
 
-RC.5 桌面包使用下表中的文件。请核对窗口显示的完整版本号。[RC.4](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.4) 及以前的版本使用旧界面和入口。
+RC.5 桌面包使用下表中的文件。首次运行请先[核对下载包和系统提示](#首次打开被拦截怎么办)。打开后核对完整版本号。[RC.4](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.4) 及以前的版本使用旧界面和入口。
 
 | 系统 | 完整解压 | 打开 |
 | --- | --- | --- |
@@ -208,7 +223,38 @@ RC.5 桌面包使用下表中的文件。请核对窗口显示的完整版本号
 2. 点击**安装并打开时间线**。保存一次源码修改，约 15 秒后刷新时间线。下次打开同一个启动文件即可管理留档，建议保留解压目录。
 3. 需要记录 AI 会话时，在首次安装界面勾选对应客户端，根据接入类型授权项目钩子、启用读取器或注册桥接，然后点「验证接入…」。该选项会记录通过筛查的提示词。仅记录文件变化无需授权模型。
 
-桌面包内含 [Python 3.13.18](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215) 和 [Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)，见包内各自的许可文件。Windows 没有 Git 时可同意下载并校验 [MinGit](https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.2)，仅放入当前用户目录。Linux 需有 Git 和图形桌面，macOS 需要系统命令行工具。Mac 包使用本地临时签名，没有 Developer ID 签名和 Apple 公证。Windows 包未做代码签名。系统可能拦截，请先核对来源与校验值。GitHub 的 Source code 和 TrailHistory-update.zip 仅供开发或更新使用。
+桌面包内含 [Python 3.13.18](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215) 和 [Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)，见包内各自的许可文件。Windows 没有 Git 时可同意下载并校验 [MinGit](https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.2)，仅放入当前用户目录。Linux 需有 Git 和图形桌面，macOS 需要系统命令行工具。GitHub 的 Source code 和 TrailHistory-update.zip 仅供开发或更新使用。
+
+### 首次打开被拦截怎么办
+
+**先核对下载包。** 从[本仓库下载 build 12](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.5.build.12)。在压缩包所在文件夹打开终端（Mac 默认下载目录可先运行 `cd ~/Downloads`），只运行对应系统的一条命令。将输出的 64 个十六进制字符与 [build 12 校验清单 SHA256SUMS.txt](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.5.build.12/SHA256SUMS.txt) 中同名文件的值逐位对照，忽略字母大小写。其他版本请用各自发布页的清单。若浏览器已自动解压且没保留原包，请重新下载并保留压缩包。
+
+| 系统 | 在下载目录核对原始压缩包 |
+| --- | --- |
+| macOS 终端 | `shasum -a 256 TrailHistory-macOS-arm64.tar.gz` |
+| Windows PowerShell | `Get-FileHash .\TrailHistory-Windows-x64.zip -Algorithm SHA256` |
+| Linux 终端 | `sha256sum TrailHistory-Linux-x64.tar.gz` |
+| NixOS 源码包 | `sha256sum TrailHistory-source.zip` |
+
+**校验不符、提示「已损坏」或「将损坏你的电脑」、安全软件报毒或隔离文件时，请停止。** 校验相符只能说明文件和发布清单一致。只有你信任来源且遇到下面对应的提示时，才继续操作。单位或学校的设备若有限制，请联系管理员。
+
+#### macOS · Apple 芯片
+
+此版本只有本地临时签名，未经过 Apple 公证。如果提示「无法验证开发者」或 Apple 无法确认应用是否含恶意软件，请按以下步骤操作。
+
+1. 将解压出的 `TrailHistory.app` 拖进「应用程序」，双击一次。若被拦截，先点「完成」或「取消」。
+2. 在约一小时内打开  →「系统设置」→「隐私与安全性」，向下滚到「安全性」，核对应用名是 **TrailHistory**，点「仍要打开」（Open Anyway）。
+3. 按提示验证身份，在再次出现的对话框里确认打开。以后可直接双击。若超时，可重新双击一次再查看。仍无按钮时请停止，不要关闭 Gatekeeper。[Apple 操作说明](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)
+
+#### Windows · x64
+
+此版本未做代码签名。右键 ZIP 选「全部解压」，打开解压出的 `TrailHistory` 文件夹，双击 `TrailHistory.cmd`。若 [SmartScreen](https://learn.microsoft.com/zh-cn/windows/apps/package-and-deploy/publish-first-app) 仅提示「Windows 已保护你的电脑」并称应用未被识别，点「更多信息」，核对文件名后由本人决定是否点「仍要运行」（Run anyway）。没有该按钮、智能应用控制阻止运行或 Defender 报毒时请停止，不要关闭防护或添加排除项。
+
+#### Linux · x64 图形桌面
+
+若双击只显示脚本文本，在解压出的 `TrailHistory` 文件夹打开终端，运行 `bash ./TrailHistory.sh`。如提示找不到文件，先用 `ls` 确认能同时看到 `TrailHistory.sh` 和 `python` 目录。若提示 `Permission denied`，请检查是否完整解压、所在位置是否允许执行。不要用 `sudo` 启动或递归放宽权限。
+
+**NixOS** 请解压 [`TrailHistory-source.zip`](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.5.build.12/TrailHistory-source.zip)，在含 `default.nix` 的目录按 [Nix 构建步骤](#nixos) 启动。
 
 ## NixOS
 
@@ -341,7 +387,7 @@ tool="$HOME/.local/bin/trail-history"
 
 | 版本 | 主要变化 |
 | --- | --- |
-| **v1.0.0-rc.5 · build 12（开发中）** | 新增按项目启用的 OpenCode 插件，关联原生子代理，核对工具结果和可单独清洗的主会话。升级不自动启用。 |
+| **v1.0.0-rc.5 · build 12（预发布）** | 新增按项目启用的 OpenCode 插件，关联原生子代理，核对工具结果和可单独清洗的主会话。升级不自动启用。 |
 | **v1.0.0-rc.5 · build 11（开发分支）** | 修复意外退出后遗漏的删除、特殊文件名、改名统计、短用户名误拦和清洗队列漏项。发送前复核项目范围，回执不完整时禁止清理。新增跨客户端的原始会话选择、无图清洗和私有草稿复核。Harness 桥接增加入口核对、重复加载保护和受限的子轮验证回执。 |
 | **v1.0.0-rc.5 · build 10（预发布）** | 本机清洗结果默认按轮次阅读，可跳转工具调用与返回、疑点、缺口和原文。外部模型可按代号提议遮盖，本机逐项预览后确认。私有草稿另页确认。 |
 | **v1.0.0-rc.5 · build 9** | 无图清洗改为独立后台任务，支持按项目设定频率、长会话分页复核和本人验证后清理已送达副本。协作树分开展示文件证据、会话结束和验证结果。 |
@@ -461,7 +507,9 @@ Codex 与 DeepSeek 双向嵌套已确认父子轮次，内层再次启动沙箱�
 
 ## 桌面入口
 
-装好下面的依赖后，双击 TrailHistory.command 可选项目和顶层文件范围，确认后开启本地源码留档。以后双击直接打开时间线。桌面包支持在管理界面接入钩子和 GitHub，源码安装可用下面的命令行选项。macOS 若拦截未签名的脚本，请审阅源码后在解压目录运行 bash TrailHistory.command。
+**使用 Mac 桌面包时**，请打开 `TrailHistory.app`，遇到系统提醒请看[首次打开说明](#首次打开被拦截怎么办)。管理界面可接入钩子和 GitHub。
+
+**从源码安装时**，先审阅代码并装好下方依赖，再双击源码目录的 `TrailHistory.command`，选择项目和顶层文件范围，确认后开启本地源码留档。以后双击可直接打开时间线。若脚本被安全策略阻止，请停止并核对提示。
 
 ## 从解压后的目录开始
 
