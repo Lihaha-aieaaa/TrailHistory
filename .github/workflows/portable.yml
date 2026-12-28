@@ -24,22 +24,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install pinned Gitleaks
-        shell: python
-        run: |
-          import io, os, pathlib, sys, tarfile, zipfile
-          sys.path.insert(0, os.environ['GITHUB_WORKSPACE'])
-          from package_release import PLATFORMS, asset
-          win = os.name == "nt"
-          _, _, suffix, _, sha = PLATFORMS[{'win32':'windows', 'darwin':'mac', 'linux':'linux'}[sys.platform]]
-          url = "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_" + suffix
-          buf = io.BytesIO(asset(pathlib.Path(os.environ['RUNNER_TEMP']) / suffix, url, sha).read_bytes())
-          dest = pathlib.Path(os.environ['RUNNER_TEMP']) / 'scanner'
-          dest.mkdir()
-          tool = dest / ('gitleaks.exe' if win else 'gitleaks')
-          with zipfile.ZipFile(buf) if win else tarfile.open(fileobj=buf) as archive:
-              tool.write_bytes(archive.read(tool.name) if win else archive.extractfile(tool.name).read())
-          tool.chmod(0o755)
-          with open(os.environ['GITHUB_PATH'],'a') as out: print(dest,file=out)
+        run: python -IB .github/install_gitleaks.py
       - run: node plugins/deepseek/test.mjs
       - run: node tests/bridge.mjs python
       - run: python -IB selftest.py
@@ -48,6 +33,9 @@ jobs:
         run: |
           python -B -m unittest discover -s tests -p test_process_origin.py -v
           python -B -m unittest discover -s tests -p test_owner_check.py -v
+      - name: Check prompt consent, file quarantine, and mask-tool on this OS
+        if: runner.os != 'macOS'
+        run: python -IB dev.py test_prompt_policy test_prompt_audit test_partial_capture test_mask_tool test_review_batch test_model_review test_capture_export
       - if: runner.os == 'macOS'
         run: python -IB test_suite.py
       - run: python -IB tests/portable.py

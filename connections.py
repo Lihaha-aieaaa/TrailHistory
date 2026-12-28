@@ -87,7 +87,7 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
         def clients():
             chosen=[name for name,val in flags.items() if val.get()]
             if not chosen:return
-            if yes(tr('接入项目'),tr('在这个项目写入所选客户端的钩子，记录筛查后的提示词和工具事件。请在客户端里审阅并重开项目。')):
+            if yes(tr('接入项目'),tr('在这个项目写入所选客户端的钩子，记录工具事件。提示词按项目设置记录。请在客户端里审阅并重开项目。')):
                 job(tr('正在接入'),lambda _:change(*[v for name in chosen for v in ('--enable',name)]),finish)
         row=ttk.Frame(box)
         row.pack(anchor='w')
@@ -133,6 +133,8 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
                 tr('不会上传 CommonTraces。继续吗？')])
             if not yes(tr('确认新建私有仓库并启用持续同步'),summary):return
             def connect(note):
+                if r.scope.has_local_only_prompts(r):
+                    raise ValueError(tr('历史中有仅限本机保存的提示词，无法开启远程同步。'))
                 identity=remote.create(gh,repo)
                 note(tr('已建私有仓库，正在核对身份和权限…'))
                 try:
@@ -149,7 +151,8 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
             button(tr('立即核对并同步'),lambda:job(tr('同步中'),sync,lambda _:status.set(tr('远端已核对')+'　'+r.head()[:12])))
     if traces_only:
         ttk.Label(box,text='CommonTraces  ·  '+r.ROOT.name,style='Section.TLabel',wraplength=510).pack(anchor='w')
-        label(tr('按客户端选择已结束的会话，在本机清洗并逐行复核。\n经你确认后，只发送这一份无图私有草稿。'))
+        if r.extension('prompt_policy').disabled(r):label(tr(r.extension('dashboard').PROMPT_NOTICE))
+        else:label(tr('按客户端选择已结束的会话，在本机清洗并逐行复核。\n经你确认后，只发送这一份无图私有草稿。'))
     else:label(tr('CommonTraces　按客户端分别复核原始会话'))
     def available():
         if share.executable():return True
@@ -263,7 +266,7 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
         if can_edit:
             local=ttk.Frame(tabs,padding=12)
             tabs.add(local,text=tr('额外遮盖'))
-            ttk.Label(local,text=tr('代号只对本次副本有效。名称仅在此页显示，不会发给模型。'),wraplength=530).pack(anchor='w')
+            ttk.Label(local,text=tr('复核摘要只含代号。给模型看文字需另选行并确认。'),wraplength=530).pack(anchor='w')
             codebar=ttk.Frame(local)
             codebar.pack(fill='x',pady=3)
             ttk.Label(codebar,text=folder.name,style='Small.TLabel').pack(side='left')
@@ -293,8 +296,11 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
                     panel.mask_preview(page,tr,reader,result,save)
                 job(tr('正在预览本机遮盖'),lambda _:share.preview_mask(r,folder,reader.body,terms,shown=shown),
                     ready,read_only=True,on_error=restore)
+            def authorize(packet):
+                return share.authorize_batch(r,link,folder,reader,shown,packet,consent=True)
             panel.assistance(local,tr,r.extension('review_advice'),r.extension('review_reader'),reader,
-                             docs['trace.review.json'],index,summary,preview,show_line)
+                             docs['trace.review.json'],index,summary,preview,show_line,
+                             batch=r.extension('review_batch'),authorize=authorize)
             listbox=ttk.Frame(local)
             listbox.pack(fill='both',expand=True,pady=3)
             listing=tk.Listbox(listbox,exportselection=False,height=2,selectmode='browse')

@@ -57,15 +57,20 @@ def lookup(home,task,seen=(),cache=None):
         else:
             link.update(trace=owner.get('trace') or owner['round'],group=owner.get('group',''),
                         depth=owner.get('depth',0)+1,confidence='confirmed')
+            if owner.get('share_blocked'):link['share_blocked']=True
     if edge=='root':link.setdefault('confidence','independent')
     if cache is not None:cache[task]=link
     return link
 
 def resolve(home,kind,sid,task,mode,parent,manual,launcher,matched,group,inherit,upstream,native_round=None):
-    def current(agent,session):
+    def current(agent,session,*,own=False):
         path=home/'current'/key(agent+'|'+session)
-        entry=lookup(home,cursor(path).get('round'))
-        return entry if entry.get('session')==session and entry.get('agent')==agent else {}
+        status=cursor(path)
+        entry=lookup(home,status.get('round'))
+        if entry.get('session')!=session or entry.get('agent')!=agent:entry={}
+        # A veto survives removal of its turn. It alone cannot establish a parent.
+        if status.get('share_blocked') and (entry or own):entry['share_blocked']=True
+        return entry
     native=mode=='subagent'
     owner={}
     evidence={}
@@ -91,7 +96,7 @@ def resolve(home,kind,sid,task,mode,parent,manual,launcher,matched,group,inherit
             evidence['candidate_parent_session']=key(launcher)
         if matched and lookup(home,matched):evidence['candidate_parent_round']=matched
     if owner.get('round')==task or (owner.get('session')==sid and owner.get('agent')==kind) or owner.get('depth',0)>=64 or owner.get('edge')=='unresolved':owner={}
-    prior=current(kind,sid)
+    prior=current(kind,sid,own=True)
     if native or manual is not None:
         edge=('native' if native else 'declared') if owner else 'unresolved'
         if not native:mode='declared-child' if owner else 'unresolved'
@@ -104,6 +109,7 @@ def resolve(home,kind,sid,task,mode,parent,manual,launcher,matched,group,inherit
         if not group and inherit and prior.get('edge')=='root':group=prior.get('group','')
         trace=(prior.get('trace') if prior.get('edge')=='root' and prior.get('group','')==group else None) or task
         confidence='inferred' if evidence else 'independent'
+    if owner.get('share_blocked') or prior.get('share_blocked'):evidence['share_blocked']=True
     return dict(mode=mode,group=group,parent=parent,parent_round=owner.get('round',''),
                 parent_agent=owner.get('agent',''),trace=trace,edge=edge,confidence=confidence,
                 depth=owner.get('depth',0)+1 if owner else 0,**evidence)

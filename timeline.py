@@ -27,9 +27,11 @@ def check_card(test):
     state=item_state(test)
     code=test['exit_code']
     tag='exit '+str(code) if code is not None else 'exit ?'
+    basis=BASIS[test['evidence']]
+    if code is not None and test['result']=='unknown' and test['evidence']=='observed':basis='待核对'
     return (f'<button class="check {state}" data-jump="{n}" data-ref="{n}">'
             f'<span><strong data-value>{esc(test["command"] or "验证命令")}</strong>　<code>{tag}</code></span>'
-            f'<b>{OUTCOME[test["result"]]}</b><small>#{n:02} · {label(test["source"])} · {BASIS[test["evidence"]]}</small></button>')
+            f'<b>{OUTCOME[test["result"]]}</b><small>#{n:02} · {label(test["source"])} · {basis}</small></button>')
 
 def checks(versions,actions):
     parts=['<div id="checks">']
@@ -98,10 +100,11 @@ def activity(events,data):
 def version_select(data):
     options=['<option value="">全部版本</option>']
     bars=[]
+    ci={n:runs for runs in data['actions'].values() if runs for n in runs[0]['versions']}
     for i,v in enumerate(data['versions'],1):
         tags=' · 补录' if v['reconstructed'] else ''
         if v['uncertain_steps']:tags+=' · 有缺口'
-        runs=[] if v['uncertain_steps'] else data['actions'].get(v['tree'],[])
+        runs=ci.get(i,[])
         tones={item_state(x) for x in v['tests']}|{TONES.get(x['result'],'warn') for x in runs}
         tone=next((t for t in ('bad','warn','ok') if t in tones),'blank')
         status={'bad':'有失败','ok':'有成功记录','warn':'待核对','blank':'无结果'}[tone]
@@ -130,22 +133,30 @@ def task_controls(data):
     select='<select id="task" aria-label="任务">'+''.join(items)+'</select>'
     return select,''.join(summary)
 
-def diagnostics(data):
+def diagnostics(data,obj,tasks,graph):
     gaps=dict(partial_request='部分主轮次缺少提示词',ambiguous_request='同轮多条提示词',patch_omitted='已省略共享文件补丁',
               request_missing='没有留存需求',reply_unverified='部分回复未知',reference_missing='缺少原件索引',
               uncertain_link='关联待核对',reconstructed='补录',interleaved='有交错步骤',
-              check_missing='缺少明确退出码',check_uncertain='有不确定结果',changed_after_check='验证后又修改了源码')
+              check_missing='缺少明确退出码',check_uncertain='有不确定结果',changed_after_check='验证后又修改了源码',
+              partial_capture='部分快照')
     flags=dict(prompt='需求原文',source='源码和补丁',other_tasks='其他任务',unassigned='未关联步骤',reconstructed='补录来源')
     rows=data['tasks']
     patterns=sum(len(t['feedback']['rechecks']) for t in rows)
     pending=sum(bool(t['evidence']['gaps']) for t in rows)
-    def block(key,a,b,c):
+    turns={row['round']:row for row in graph['rounds']}
+    def block(key,a,b,c,keys):
+        linked=sum(bool(turns[k]['parent']) for k in keys if k in turns)
+        uncertain=sum(turns[k]['edge'] in ('candidate','unresolved','unknown') for k in keys if k in turns)
         return (f'<div class="dimensions" data-quality="{esc(key)}"'+(' hidden' if key else '')+'>'
                 f'<div><b>反馈线索</b>{a}</div><div><b>证据完整度</b>{b}</div>'
+                f'<div><b>调用关系</b>已确认关联 {linked} · 关联待核对 {uncertain}<small>本报告不含调用重试回执。</small></div>'
                 f'<div><b>隐私复核</b>{c}</div></div>')
-    panels=[block('',f'{patterns} 组失败后复测','有待核对项的任务 · '+str(pending),
-                  '需人工检查原会话与附件')]
-    for task in rows:
+    indexed=sum(len(task['evidence']['references']) for task in rows)
+    failed=sum(len(task['feedback']['nonzero']) for task in rows)
+    panels=[block('',f'非零退出 {failed} · {patterns} 组失败后复测',
+                  f'原件索引 {indexed}<small>有待核对项的任务 · {pending}</small>',
+                  '需人工检查原会话与附件',turns)]
+    for task,group in zip(rows,tasks['tasks']):
         info=task['feedback'];ev=task['evidence']
         checks=''.join(f'<code>#{n["failed"]} → #{n["changed"]} → #{n["passed"]}</code>' for n in info['rechecks'])
         counts=f'非零退出 {len(info["nonzero"])} · 零退出 {len(info["zero"])} · 待核对 {len(info["unclear"])}'
@@ -153,11 +164,16 @@ def diagnostics(data):
         gaps_text=' · '.join(gaps[k] for k in ev['gaps']) or '已有各项信号，内容待核对'
         review=' · '.join(flags[k] for k in task['privacy']['flags'] if k in flags)
         panels.append(block(task['id'],counts+checks,evidence+f'<small>{gaps_text}</small>',
-                            f'需人工检查原会话与附件<small>{review}</small>'))
+                            f'需人工检查原会话与附件<small>{review}</small>',group['rounds']))
+    package='已包含受监控源码与补丁' if obj.get('source_replay') else '未包含重放包'
+    if obj.get('base_capture')=='partial':package+=' · 基线仅部分留档'
+    partial=len(obj.get('partial_steps',()))
+    if partial:package+=f' · 部分快照 {partial}'
     return ('<section class="panel" id="quality"><h2>会话诊断</h2>'
             '<p class="muted">仅随任务选择变化。复测指同标签命令非零退出、源码变化、再零退出，参数和修复效果仍需核对。</p>'
             +''.join(panels)+'<p id="no-quality" hidden>没有可归组的会话证据</p>'
-            '<small>回复只记录是否收到信号。未读取原会话，未判定可以公开。</small></section>')
+            f'<p><b>离线重放</b> · {package} · 运行环境未验证</p>'
+            '<small>未核验原件。回复只记录是否收到信号。未读取原会话，未判定可以公开。</small></section>')
 
 def articles(events,data,task_data,*,local=False):
     selected={n:t['id'] for t in task_data['tasks'] for n in t['steps']}
@@ -185,6 +201,7 @@ def articles(events,data,task_data,*,local=False):
         mode=EDGES[turn['edge']] if turn else '触发来源'
         if e['mode']=='subagent' and mode in ('角色未确认','上游未确认'):mode='子代理 · 上游未确认'
         edge=turn['edge'] if turn else ''
+        if e['action']=='delegation-pending' and edge in ('call','native'):action=ACTIONS['subagent']
         kind='test' if e['action']=='test' else ('agent' if edge in ('call','native','declared') else 'hint' if edge in ('candidate','unresolved') else 'other')
         candidate=e.get('candidate_session') if local else None
         conflict=local and e.get('candidate_conflict')
@@ -216,6 +233,8 @@ def articles(events,data,task_data,*,local=False):
         if turn and turn['parent']:parts.append(f'<small>上级轮次 {esc(turn["parent"])}</small>')
         parts.append(f'</div><div><b{original}>{esc(action)}</b>　<code>{e["commit"][:12]} · {esc(e["round"])}</code>')
         if e.get('task'):parts.append('<p>任务　<code>'+esc(e['task'])+'</code></p>')
+        if e.get('capture')=='partial':parts.append('<p class="warn">部分快照</p>')
+        elif e.get('parent_capture')=='partial':parts.append('<p class="warn">上一步仅部分留档</p>')
         if e.get('result'):
             parts.append('<p><code>'+esc(e['result'])+'</code></p>')
             if e['files']:parts.append('<p>同时观察到源码变化，测试对应版本待核对。</p>')
@@ -257,6 +276,7 @@ header,.panel,article,.toolbar{border:1px solid var(--line);border-radius:16px;b
 header{position:relative;isolation:isolate;overflow:hidden;background:linear-gradient(113deg,#18213e,#2b4071);color:white;border:0;padding:18px 28px 22px}
 .trail{position:absolute;pointer-events:none;right:10%;top:0;height:155px;width:220px;opacity:.12;z-index:-1}
 header small,header code,header a{color:#d8e4fc}header nav{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:center}
+header .warn{color:#ffdb93;margin:10px 0 0}article p.warn{color:var(--warning);font-weight:600}
 header nav>div{display:flex;flex-wrap:wrap;gap:6px 15px;min-width:0;font-size:13px}
 .kicker{display:flex;align-items:center;color:white;font-weight:650;letter-spacing:.02em}.icon{width:40px;height:40px;margin:-4px 7px -4px -5px}
 .metrics{display:grid;grid-template-columns:repeat(4,1fr);margin:12px 0 9px;border-top:1px solid #ffffff36;padding-top:10px;gap:10px}
@@ -320,7 +340,9 @@ button,summary,select{cursor:pointer}button:hover,summary:hover,.shortcuts a:hov
 .empty{margin-top:12px}.steps-head{padding:10px 3px 12px}article{display:grid;grid-template-columns:minmax(185px,30%) minmax(0,1fr);gap:12px;overflow-wrap:anywhere;padding:16px 20px;border-left:4px solid var(--line);margin-bottom:8px}
 article[data-change]{border-left-color:var(--mint)}article small{font:12px/1.65 ui-monospace,monospace}article h3{margin:4px 0}.role{font-size:13px;font-weight:450}article code{font-size:13px}article p{margin-top:4px}
 summary{background:var(--selected);padding:12px;border-radius:9px;margin-bottom:9px}footer{margin-top:20px;overflow-wrap:anywhere}
-.dimensions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:9px;margin-top:12px}
+.dimensions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin-top:12px}
+@media(max-width:1080px){.dimensions{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.dimensions{grid-template-columns:1fr}}
 .dimensions>div{padding:14px 16px;border-radius:9px;background:var(--rail);font-size:14px;overflow-wrap:anywhere}
 .dimensions>div:last-child{background:var(--highlight)}.dimensions b{display:block;margin-bottom:5px}
 .dimensions code{display:block;margin-top:4px}
@@ -521,8 +543,16 @@ def document(path,obj,group,auto,data,languages,task_data,assessment,mark):
             ('versions.csv','版本 CSV'),('checks.csv','验证 CSV')])+'</div>'
     notice='仅含记录范围内的事件索引和变动信息。分享前请检查路径与补丁。'
     if obj.get('source_replay'):
-        notice='含完整受监控基线源码和补丁，请勿直接公开。解压后运行 python3 -I replay.py 逐步核验。运行环境和素材未打包。'
+        notice='含已留档的基线源码和补丁，请勿直接公开。解压后运行 python3 -I replay.py 逐步核验。运行环境和素材未打包。'
     omissions='' if obj['complete_range'] else '<p>部分历史缺失或含其他任务，无法完整重放。</p>'
+    if obj.get('capture')=='partial':
+        gaps=['基线仅部分留档'] if obj.get('base_capture')=='partial' else []
+        partial=obj.get('partial_steps',[])
+        if partial:gaps.append('部分快照 '+', '.join(f'#{n}' for n in partial[:12])+(' …' if len(partial)>12 else ''))
+        warning=' · '.join(gaps)
+        omissions+=f'<p class="warn"><b>{warning}</b>　部分文件可能缺失或保留旧版。'
+        if obj.get('source_replay'):omissions+='仅可重放已留档的源码。'
+        omissions+='</p>'
     if obj.get('first_archive_step'):
         omitted=[str(n) for n,e in enumerate(events,obj['first_archive_step']) if e.get('patch_omitted')]
         hidden=sum(bool(e.get('unconfirmed')) for e in events)
@@ -570,7 +600,7 @@ def document(path,obj,group,auto,data,languages,task_data,assessment,mark):
 <section class="panel" id="versions"><div class="row"><h2>源码版本</h2><span id="overview" class="muted" aria-live="polite"></span></div>
 <p class="muted">相邻且源码树相同的步骤归为一版。点击版本可联动筛选，再次点击取消。</p>{strip}
 <div class="legend"><span class="ok">有成功记录</span><span class="bad">有失败记录</span><span class="warn">待核对</span><span class="blank">无结果</span></div></section>
-{diagnostics(assessment)}
+{diagnostics(assessment,obj,task_data,data['collaboration'])}
 <section class="panel" id="activity"><div class="row"><h2>协作轨迹</h2><div class="legend"><span class="shape edit">■ 源码改动</span><span class="shape test">◆ 验证</span><span class="blank">其他事件</span></div></div>
 <p class="muted">点来源筛选，点标记跳到对应步骤。先后顺序和同文件活动不证明委派关系或实际作者。</p>
 {activity(events,data)}</section>

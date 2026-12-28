@@ -22,6 +22,16 @@ def test_event(e,i):
     command=text.split(' · ')[0].split('exit=')[0].strip()
     return dict(step=i,source=e['source'],command=command,exit_code=code,result=result,evidence=evidence)
 
+def version_result(test):
+    """Command exits may be known even when their source version is not."""
+    result=test['result']
+    if result in ('passed','failed') and test['evidence']!='observed':return 'unknown'
+    return result
+
+def ci_versions(data):
+    # All runs for a given tree share the same eligible version IDs.
+    return {n:runs for runs in data['actions'].values() if runs for n in runs[0]['versions']}
+
 RELATIONS=('root','candidate','unresolved','call','native','declared','unknown')
 def relationship(e,parents):
     """Treat a hint, an older record without evidence, and a confirmed link differently."""
@@ -73,15 +83,24 @@ def analyze(events,clients,actions=None):
         if e['source'] in ('request','backup','git','note'):v['reconstructed']=True
         v['files'].extend(names)
         if e['action']=='test':v['tests'].append(test_event(e,i))
-    counts=collections.Counter(t['result'] for v in versions for t in v['tests'])
-    stats=dict(steps=len(events),versions=len(versions),multiple_clients=sum(len(v['clients'])>1 for v in versions),
-               changes_without_result=sum(bool(v['files']) and not any(t['result'] in ('passed','failed')
-                   and t['evidence']=='observed' for t in v['tests']) for v in versions),
-               **{key:counts[key] for key in RESULTS})
     by_tree={}
     for i,v in enumerate(versions,1):
-        if not v['uncertain_steps'] and v['tree'] in (actions or {}):
-            by_tree.setdefault(v['tree'],[]).append(i)
+        ci=not v['uncertain_steps'] and v['tree'] in (actions or {})
+        if not v['tests'] and not ci:continue
+        # A partial snapshot can share a Git tree with a complete one. Retain
+        # raw exit codes but do not claim which files the command checked.
+        batch=events[v['first']-1:v['last']]
+        partial=any(e.get('capture')=='partial' for e in batch)
+        changed=max((n for n,e in enumerate(batch,v['first']) if e['files']),default=0)
+        for test in v['tests']:
+            if (partial or test['step']<changed) and test['result'] in ('passed','failed'):
+                test['result']='unknown'
+        if ci and not partial:by_tree.setdefault(v['tree'],[]).append(i)
+    counts=collections.Counter(t['result'] for v in versions for t in v['tests'])
+    stats=dict(steps=len(events),versions=len(versions),multiple_clients=sum(len(v['clients'])>1 for v in versions),
+               changes_without_result=sum(bool(v['files']) and not any(version_result(t) in ('passed','failed')
+                   for t in v['tests']) for v in versions),
+               **{key:counts[key] for key in RESULTS})
     matched={tree:[dict(run,versions=ids) for run in actions[tree]] for tree,ids in by_tree.items()}
     return dict(format=FORMAT,summary=stats,versions=versions,actions=matched,collaboration=collaboration(rounds,files))
 
@@ -114,11 +133,12 @@ def export(path,data):
     with (path/'versions.csv').open('w',encoding='utf-8',newline='') as stream:
         out=csv.writer(stream)
         out.writerow(['first','last','commit','tree','clients','file_count','uncertain_steps','reconstructed','concurrent_tests','actions',*RESULTS])
-        for v in data['versions']:
-            counts=collections.Counter(t['result'] for t in v['tests'])
+        ci=ci_versions(data)
+        for i,v in enumerate(data['versions'],1):
+            counts=collections.Counter(version_result(t) for t in v['tests'])
             out.writerow([v['first'],v['last'],v['commit'],v['tree'],' '.join(v['clients']),len(v['files']),
                           len(v['uncertain_steps']),v['reconstructed'],sum(t['evidence']=='concurrent_change' for t in v['tests']),
-                          0 if v['uncertain_steps'] else len(data['actions'].get(v['tree'],[])),*(counts[k] for k in RESULTS)])
+                          len(ci.get(i,[])),*(counts[k] for k in RESULTS)])
     with (path/'checks.csv').open('w',encoding='utf-8',newline='') as stream:
         out=csv.writer(stream)
         out.writerow(['first','tree','step','source','command','exit_code','result','evidence','run','attempt','versions'])
@@ -141,7 +161,8 @@ def main(r,argv):
     data=analyze(events,r.extension('adapters').CLIENTS,evidence)
     if a.json:return print(json.dumps(data,ensure_ascii=False))
     print('  '.join(f'{k}={n}' for k,n in data['summary'].items()))
-    for v in data['versions']:
+    ci=ci_versions(data)
+    for i,v in enumerate(data['versions'],1):
         print(f"{v['first']:04d}-{v['last']:04d}",v['tree'][:12],','.join(v['clients']) or '-',
               ' '.join(f"{t['command']} exit={t['exit_code'] if t['exit_code'] is not None else '?'} {t['result']} ({t['evidence']})" for t in v['tests']),
-              ' '.join(f"CI {run['run_ref'][:8]}#{run['attempt']} {run['result']}" for run in data['actions'].get(v['tree'],[])))
+              ' '.join(f"CI {run['run_ref'][:8]}#{run['attempt']} {run['result']}" for run in ci.get(i,[])))

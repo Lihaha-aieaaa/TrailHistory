@@ -172,7 +172,7 @@ def install(a):
     cfg=dict(root=str(root),scope=sorted(set(a.scope)),scope_types=scope.selected(root,a.scope,a.selection_check),identity=[root.stat().st_dev,root.stat().st_ino],
         gh='',git=host.git_exe(),repo=a.github,repo_id=None,scanner=host.find_tool(a.scanner),python=sys.executable,
         manual=a.no_start or not host.MAC,**catalog.grants(a))
-    scope.exclusions(cfg,a.exclude_file)
+    scope.configure(cfg,a)
     if a.autostart:
         require(not host.MAC and not a.no_start,'Autostart is for Windows and Linux desktop installations')
         cfg['autostart']=True
@@ -183,6 +183,7 @@ def install(a):
         with contextlib.ExitStack() as tx:
             r=install_files(cfg,tx)
             tx.pop_all()
+        if a.no_prompts:r.extension('projects').set_prompts(r,False)
         r.extension('client_access').initial_readers(r,a)
         items=r.inventory()
         scope.validate_initial(r,items)
@@ -216,8 +217,8 @@ def check_redaction(stores,folder):
     except TimeoutError:raise SystemExit('本机正在清洗会话，请完成后再升级。') from None
 
 def upgrade(claude=False,github=None,expected=None,enable=()):
-    cfg=json.loads((base/'settings.json').read_text())
-    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3','0.7.0-beta.4','0.7.0-beta.5','0.7.0-beta.6','0.7.0','0.8.0','0.9.0','1.0.0-rc.1','1.0.0-rc.2','1.0.0-rc.3','1.0.0-rc.4',manifest['version']),'Unsupported version')
+    cfg=json.loads((base/'settings.json').read_bytes())
+    require(cfg.get('schema',0) in (0,1) and cfg.get('version','0.3.0') in ('0.3.0','0.4.0','0.5.0','0.5.1','0.6.0','0.6.1','0.7.0-beta.1','0.7.0-beta.2','0.7.0-beta.3','0.7.0-beta.4','0.7.0-beta.5','0.7.0-beta.6','0.7.0','0.8.0','0.9.0','1.0.0-rc.1','1.0.0-rc.2','1.0.0-rc.3','1.0.0-rc.4','1.0.0-rc.5',manifest['version']),'Unsupported version')
     require(owned(),'Restore before upgrading')
     if not cfg['manual']:
         require(not plist.is_symlink() and plist.read_bytes()==job(cfg),'LaunchAgent changed')
@@ -245,6 +246,8 @@ def upgrade(claude=False,github=None,expected=None,enable=()):
             # installer's locks and read-only cleanup before swapping files.
             old.host=host
             with contextlib.ExitStack() as stores,old.lock('push.lock'),old.lock('capture.lock'):
+                if github:
+                    require(not scope.has_local_only_prompts(old),'Archive contains local-only prompts. Cannot enable remote sync.')
                 check_redaction(stores,base)
                 if (base/'projects.json').exists():
                     registry=old.extension('projects')
@@ -290,9 +293,7 @@ def main():
     commands=parser.add_subparsers(dest='action',required=True)
     p=commands.add_parser('install')
     p.add_argument('project')
-    p.add_argument('--selection-check',help=argparse.SUPPRESS)
-    p.add_argument('--scope',action='append',required=True,help='One top-level source folder or file. Repeatable.')
-    p.add_argument('--exclude-file',action='append',help='Exclude an exact file under a selected folder, e.g. src/local.py')
+    scope.add_options(p)
     p.add_argument('--scanner',default='gitleaks')
     catalog.add_flags(p)
     p.add_argument('--github',default='',help='Auto-sync to an empty private OWNER/REPO')

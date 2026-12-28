@@ -1,8 +1,10 @@
 {
-  "version": "1.0.0-rc.5",
-  "build": 12,
+  "version": "1.0.0-rc.6",
+  "build": 1,
   "runtime": [
     "recorder.py",
+    "capture.py",
+    "prompt_policy.py",
     "adapters.py",
     "client_access.py",
     "client_check.py",
@@ -33,6 +35,7 @@
     "redaction_panel.py",
     "review_reader.py",
     "review_advice.py",
+    "review_batch.py",
     "privacy.py",
     "privacy_search.py",
     "trace_review.py",

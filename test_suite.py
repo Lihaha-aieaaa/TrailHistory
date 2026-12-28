@@ -3,6 +3,14 @@ import argparse,json,os,re,shutil,subprocess,sys,tempfile,time
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from pathlib import Path
 
+def environment(home):
+    env=dict(HOME=str(home),PATH=os.environ['PATH'],LC_ALL='en_US.UTF-8')
+    if os.name=='nt':
+        env.update({k:os.environ[k] for k in ('SYSTEMROOT','WINDIR','PATHEXT','COMSPEC') if k in os.environ})
+        env.update(USERPROFILE=str(home),TEMP=str(home),TMP=str(home),PYTHONUTF8='1',
+                   APPDATA=str(home/'AppData/Roaming'),LOCALAPPDATA=str(home/'AppData/Local'))
+    return env
+
 def run(root,scanner,modules):
     with tempfile.TemporaryDirectory() as temp:
         home=Path(temp).resolve()/'sample-account'
@@ -14,9 +22,8 @@ def run(root,scanner,modules):
         cfg=dict(root=str(home/'fixture'),python=sys.executable,scanner=str(Path(scanner).resolve()),
                  scope=['pair-lab'],include_top=True,repo='example/fixture',repo_id=101,gh='/usr/bin/false')
         (work/'settings.json').write_text(json.dumps(cfg))
-        env=dict(HOME=str(home),PATH=os.environ['PATH'],LC_ALL='en_US.UTF-8')
         command=[sys.executable,'-B','-m','unittest','-v',*modules]
-        return subprocess.run(command,cwd=work,env=env,stderr=subprocess.STDOUT,stdout=subprocess.PIPE)
+        return subprocess.run(command,cwd=work,env=environment(home),stderr=subprocess.STDOUT,stdout=subprocess.PIPE)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -41,7 +48,8 @@ def main():
             total=re.search(rb'(?m)^Ran (\d+) tests? in ',result.stdout)
             if total:count+=int(total[1])
             if result.returncode or not total or not int(total[1]):failed=True
-    print(f'{count} tests across {len(tests)} modules in {time.monotonic()-start:.1f}s ({len(groups)} workers)')
+    outcome='FAIL' if failed else 'PASS'
+    print(f'{outcome} {count} tests across {len(tests)} modules in {time.monotonic()-start:.1f}s ({len(groups)} workers)')
     return int(failed)
 
 if __name__=='__main__':sys.exit(main())

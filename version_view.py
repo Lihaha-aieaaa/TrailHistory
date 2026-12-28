@@ -15,7 +15,7 @@ STATES={
     'unknown':('关系未定','Uncertain','關係未定')}
 ACTIONS={'boundary':('清理衔接点','Retained source boundary','清理銜接點'),
          'child_check':('子代理启动与验证','Child launch and check','子代理啟動與驗證'),
-         'delegation-pending':('子代理事件','Subagent event','子代理事件'),
+         'delegation-pending':('启动','Start','啟動'),
          'prompt':('任务开始','Request','任務開始'),'subagent':('子代理启动','Subagent started','子代理啟動'),
          'test':('验证','Check','驗證'),'edit':('编辑','Edit','編輯'),'shell':('命令','Shell','指令'),
          'checkpoint':('保存进度','Checkpoint','儲存進度'),'change':('源码变化','Source change','原始碼變更'),
@@ -168,6 +168,8 @@ def step(n,e,tests,group,t,names,notes,prompt,*,in_tree=False,turn_role=None):
         source=names[e['source']]
         info=[]
     if prompt:info.append(prompt)
+    if e.get('prompt_detail'):info.append(e['prompt_detail'])
+    if e.get('capture_detail'):info.append(e['capture_detail'])
     action='request' if e['source']=='request' else e['action']
     if not in_tree and (model:=e.get('reported_model')):
         source+=' · '+model_label(model,t)
@@ -242,7 +244,7 @@ def describe(link,t):
                       f'{target} returned to an earlier tree. This version is still available.',
                       f'{target} 還原了較早的原始碼。此版本仍可查看和比較。'))
     if link['state']=='repeat':
-        text.append(t('此版本的完整源码后来再次出现。','This exact tree reappeared later.','此版本的完整原始碼後來再次出現。'))
+        text.append(t('此版本的留档源码后来再次出现。','This exact archived tree reappeared later.','此版本的留檔原始碼後來再次出現。'))
     return ' '.join(text)
 
 def retained(r,links=None):
@@ -260,6 +262,15 @@ def evidence(r,t,links=None):
     catalog=r.extension('adapters')
     names=catalog.names()|{'git':'Git'}
     prompts=prompt_hints(events,prompt_links(events,names),t)
+    quality=r.extension('quality')
+    seen=set()
+    for e in events:
+        if e.get('capture')=='partial':e['capture_detail']=t(*quality.PARTIAL)
+        reason=quality.prompt_reason(e)
+        if reason and reason!='stored':
+            key=(e['source'],e['round'],reason)
+            if key not in seen:e['prompt_detail']=t(*quality.PROMPTS[reason])
+            seen.add(key)
     note_error=False
     try:notes=r.extension('milestones').index(r)
     except (OSError,ValueError):
@@ -273,13 +284,16 @@ def evidence(r,t,links=None):
         event=events[row['steps'][0]-1]
         link=links.get(row['round'],{})
         check=link.get('child_check')
-        if (event['action'] in ('subagent','prompt') and not event['files'] and link.get('closed') is True
+        # A late parent receipt confirms the edge without rewriting the original launch action.
+        if (event['action'] in ('subagent','delegation-pending','prompt') and not event['files'] and link.get('closed') is True
                 and link.get('parent_agent')=='deepseek' and isinstance(check,list) and len(check)==2
                 and check[0] in r.extension('events').CHILD_LABELS and type(check[1]) is int and abs(check[1])<=9999):
             event['child_command'],event['child_exit']=check
-    tasks=r.extension('tasks').analyze(events,analysis['collaboration'])['tasks']
-    groups={n:f'T{i:02}' for i,task in enumerate(tasks,1) for n in task['steps']}
-    return baseline,events,names,prompts,notes,note_error,analysis,groups
+    tasks=r.extension('tasks').analyze(events,analysis['collaboration'])
+    return baseline,events,names,prompts,notes,note_error,analysis,tasks
+
+def task_labels(tasks):
+    return {n:f'T{i:02}' for i,task in enumerate(tasks['tasks'],1) for n in task['steps']}
 
 def archive_layout(r,baseline,analysis):
     # Both views share exact version IDs, rollback states and boundary handling.
@@ -297,24 +311,46 @@ def archive_layout(r,baseline,analysis):
             link.update(origin=None,state='continued' if pos+1<len(versions) else 'current')
         yield link,versions[pos],parent
 
+def check_labels(tests,t):
+    """Keep the graph compact. Spell out mixed outcomes in the detail pane."""
+    if not tests:return t('无验证','No checks','無驗證'),''
+    counts=collections.Counter(test['result'] for test in tests.values())
+    passed,failed=counts['passed'],counts['failed']
+    labels=[(n,mark,t(*label)) for n,mark,label in (
+        (passed,'✓',('通过','Passed','通過')),(failed,'×',('失败','Failed','失敗')),
+        (len(tests)-passed-failed,'?',('待核','Unverified','待核'))) if n]
+    if len(labels)==1:
+        n,_,label=labels[0]
+        noun='check' if n==1 else 'checks'
+        return t(f'检查{label} {n}',f'{n} {noun} {label.lower()}',f'檢查{label} {n}'),''
+    compact=t('检查','Checks','檢查')+' '+' '.join(f'{mark}{n}' for n,mark,_ in labels)
+    return compact,' · '.join(f'{label} {n}' for n,_,label in labels)
+
 def archive(r,t):
     links={}
-    baseline,events,names,prompts,notes,note_error,analysis,groups=evidence(r,t,links)
+    baseline,events,names,prompts,notes,note_error,analysis,tasks=evidence(r,t,links)
+    groups=task_labels(tasks)
     people=r.extension('participants')
     turns=people.projection(analysis,events,r.extension('lineage').role)
     invocations=r.extension('invocations')
     attempts=invocations.project(turns,links)
+    quality=r.extension('quality').panels(r,events,analysis,tasks,turns,attempts,links,t)
+    partial=t(*r.extension('quality').PARTIAL)
     # One round may cross several source versions. Show its history once,
     # under the last retained step in that round, without inventing a step.
     endings={turns[k]['steps'][-1]:k for k in attempts}
     describe_people=people.roster(turns,notes,t,names,model_label,client,r.extension('events').check_labels)
+    version_result=r.extension('versions').version_result
     latest={name:blob for e in events for name,blob in e['blobs'].items()}
     rows=[]
     for link,node,parent in archive_layout(r,baseline,analysis):
         first,last=node['first'],node['last']
         batch=events[first-1:last] if first else []
         first_event=batch[0] if first else baseline
-        tests={test['step']:test for test in node['tests']}
+        # Use only the checks for this contiguous version, never turn receipts,
+        # task totals, or another appearance of the same tree.
+        tests={test['step']:dict(test,result=version_result(test)) for test in node['tests']}
+        checks,breakdown=check_labels(tests,t)
         steps=[step(n,e,tests,groups.get(n),t,names,notes.get(e['commit']),prompts.get(e['commit']),
                     turn_role=turns.get(e['round'],{}).get('role')) for n,e in enumerate(batch,first)]
         participants=describe_people(batch,first,tests)
@@ -329,16 +365,17 @@ def archive(r,t):
                     person['work']=info['summary']+' · '+person['work']
                     break
         assigned=list(dict.fromkeys(groups[s['n']] for s in steps if s['n'] in groups))
+        panels=list(assigned)
+        if 'unassigned' in quality and any(s['n'] not in groups for s in steps):panels.append('unassigned')
         group=' · '.join(assigned[:2])+(' …' if len(assigned)>2 else '')
         files=[change for e in batch for change in e['files']]
         sha=node['commit']
         summary=[]
         if first:summary.append(f'#{first}'+(f'–{last}' if last>first else ''))
-        if tests:summary.append(t(f'{len(tests)} 次验证',f'Checks: {len(tests)}',f'{len(tests)} 次驗證'))
         provenance=list(dict.fromkeys(s['source'] for s in steps))[:3]
         if any(e['commit'] in notes for e in batch):summary.append(t('有说明','Note','有說明'))
         if any(e['commit'] in prompts for e in batch):summary.append(t('有提示词','Prompt','有提示詞'))
-        rollup=' · '.join(summary)
+        rollup=' · '.join(filter(None,[*summary,breakdown]))
         if files and provenance:summary.insert(0,provenance.pop(0))
         if participants and len(participants)>1:
             summary.append(t(f'{len(participants)} 份分工记录',f'{len(participants)} activity records',f'{len(participants)} 份分工記錄'))
@@ -376,11 +413,23 @@ def archive(r,t):
             detail='\n'.join(filter(None,[*dispatches,detail]))
         if note_error and not rows:
             detail=(detail+'\n'+note_warning(t)).strip()
+        # V00 has no step or task panel. Put coverage before long, truncated file names.
+        incomplete=sum(e.get('capture')=='partial' for e in batch)
+        if incomplete or (not first and first_event.get('capture')=='partial'):
+            badge=t('含部分快照','Partial capture','含部分快照') if incomplete<len(batch) else partial
+            caption=badge+' · '+caption
+            warning=t('部分文件可能缺失或保留旧版。','Some files may be absent or out of date.','部分檔案可能缺失或保留舊版。')
+            detail='\n'.join(filter(None,[warning,detail]))
+        elif first_event.get('parent_capture')=='partial':
+            warning=t('上一步仅部分留档。差异以已留档的源码为起点。',
+                      'The previous snapshot was partial. Changes are relative to archived files only.',
+                      '上一步僅部分留檔。差異以已留檔的原始碼為起點。')
+            detail='\n'.join(filter(None,[warning,detail]))
         rows.append(dict(link,id=sha,short=sha[:8],label=version(link['number']),title=caption,group=group,
-                         summary=' · '.join(summary),state_text=t(*STATES[link['state']]),time=stamp(first_event['timestamp']),
+                         summary=' · '.join(summary),state_text=t(*STATES[link['state']])+' · '+checks,time=stamp(first_event['timestamp']),
                          refs=[],parents=[parent] if parent else [],files=files,files_truncated=False,steps=steps,
-                         participants=participants,rollup=rollup,detail=detail,hints=annotations(batch,latest,t,names)))
-    return dict(rows=rows,refs=[],current='',available=True,truncated=not bool(baseline))
+                         participants=participants,rollup=rollup,detail=detail,quality=panels,hints=annotations(batch,latest,t,names)))
+    return dict(rows=rows,refs=[],current='',available=True,truncated=not bool(baseline),quality=quality)
 
 def branches(r,t,ref):
     git=r.extension('branch_graph')

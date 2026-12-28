@@ -40,6 +40,7 @@ WORDS={
     '没有匹配项':('No matches','沒有相符項目'),
     '仅显示部分历史':('Showing partial history','僅顯示部分歷史'),
     '步骤与验证':('Steps and checks','步驟與驗證'),
+    '会话诊断':('Session diagnostics','會話診斷'),
     '变更文件':('Files changed','變更檔案'),
     '部分文件已省略':('Some files omitted','部分檔案已省略'),
     '查看差异':('View diff','檢視差異'),
@@ -110,6 +111,8 @@ class TimelineView:
         self.stats=''
         self.preview=None
         self.context_buttons=[]
+        self.quality_buttons=[]
+        self.quality={}
         self.version_buttons=[]
         self.participant_buttons=[]
         self.title(f'{self.tr("时间线")}  ·  {title}  —  TrailHistory')
@@ -287,6 +290,9 @@ class TimelineView:
         self.diff=text_area(True)
         self.context=text_area(False)
         self.context.tag_configure('quiet',foreground=self.quiet,spacing3=6)
+        self.context.tag_configure('section',font=self.bold,foreground=self.colors[0],spacing1=9,spacing3=3)
+        self.quality_choice=ttk.Combobox(self.context.master,state='readonly',width=14)
+        self.quality_choice.bind('<<ComboboxSelected>>',self.render_quality)
         self.info.master.tkraise()
         for name,color in [('ok',self.ok),('warn',self.colors[3]),('bad',self.bad),('quiet',self.quiet)]:
             self.info.tag_configure(name,foreground=color)
@@ -436,6 +442,7 @@ class TimelineView:
             self.project.pack(side='left',fill='x',expand=True)
         def show(data):
             self.rows=data['rows'] if data else []
+            self.quality=data.get('quality',{}) if mode=='archive' and data else {}
             self.visible=range(len(self.rows))
             self.note=self.tr('仅显示部分历史') if data and data['truncated'] else ''
             if mode=='git' and data:
@@ -839,11 +846,18 @@ class TimelineView:
         else:limit=right
         title=write(left,-dy,row['label'],self.bold,color,95)
         write(title,-dy,row['title'],self.bold,self.ink,limit-title)
+        state=row['state_text']
+        if row['boundary']:state+=' · '+self.tr('边界')
         tag='  ·  '.join(filter(None,[self.tr('基准') if row is self.base else '',row['group'],*row['refs'][:3]]))
         offset=0 if summary else dy
         start=left
         if tag:
-            tag=fit(self.small,tag,(right-left)*.48)
+            # Keep the version state and check counts visible before fitting task tags.
+            room=(right-left)*.48
+            if self.mode=='archive':room=min(room,right-left-self.small.measure(state)-21)
+            tag=fit(self.small,tag,room)
+            if tag=='…':tag=''
+        if tag:
             size=self.small.measure(tag)
             self.graph.create_rectangle(left,y+offset-self.small.metrics('linespace')/2-1,
                                         left+size+12,y+offset+self.small.metrics('linespace')/2+1,
@@ -851,8 +865,6 @@ class TimelineView:
             self.graph.create_text(left+6,y+offset,text=tag,font=self.small,anchor='w',
                                    fill=self.paper)
             start+=size+21
-        state=row['state_text']
-        if row['boundary']:state+=' · '+self.tr('边界')
         ink=self.colors[3] if row['state'] in ('reverted','restored','repeat') else self.quiet
         write(start,offset,state,self.small,ink,right-start)
         if summary:write(left,dy,summary,self.small,self.quiet,right-left)
@@ -869,6 +881,7 @@ class TimelineView:
         text=self.preview
         if text is None:return
         self.preview=None
+        self.quality_choice.pack_forget()
         self.back.pack_forget()
         self.info.master.tkraise()
         if text is self.context and self.mode!='agents':self.changes.pack(fill='x')
@@ -904,12 +917,38 @@ class TimelineView:
             text.yview_moveto(0)
         self.request(('context','--id',step['id']),show)
 
+    def show_quality(self):
+        if self.busy or self.mode!='archive' or not self.panels:return
+        self.open_preview(self.context,self.tr('会话诊断'))
+        choice=self.quality_choice
+        choice.configure(values=[panel['title'] for panel in self.panels])
+        choice.current(0)
+        if len(self.panels)>1:choice.pack(before=self.context,fill='x',pady=(0,6))
+        self.render_quality()
+        (choice if len(self.panels)>1 else self.context).focus_set()
+
+    def render_quality(self,event=None):
+        index=self.quality_choice.current()
+        if self.preview is not self.context or not 0<=index<len(self.panels):return
+        text=self.context
+        panel=self.panels[index]
+        text.configure(state='normal')
+        text.delete('1.0','end')
+        if len(self.panels)==1:text.insert('end',panel['title']+'\n','quiet')
+        for section in panel['sections']:
+            text.insert('end',section['title']+'\n','section')
+            text.insert('end',section['text']+'\n',())
+        text.configure(state='disabled')
+        text.yview_moveto(0)
+
     def detail_buttons(self):
-        return (*self.context_buttons,*self.version_buttons,*self.participant_buttons)
+        return (*self.context_buttons,*self.version_buttons,*self.participant_buttons,*self.quality_buttons)
 
     def reset_info(self):
         for button in self.detail_buttons():button.destroy()
         self.context_buttons.clear()
+        self.quality_buttons.clear()
+        self.panels=[]
         self.version_buttons.clear()
         self.participant_buttons.clear()
         self.step_positions={}
@@ -941,6 +980,11 @@ class TimelineView:
             self.item_title.set(row['title'])
             add=lambda text,tag='':self.info.insert('end',text+'\n',tag)
             add('   ·   '.join(filter(None,[row['short'],row['time']])),'quiet')
+            if self.mode=='archive':
+                self.panels=[self.quality[key] for key in row.get('quality',()) if key in self.quality]
+                if self.panels:
+                    action(row,self.quality_buttons,self.tr('会话诊断'),self.show_quality)
+                    add('')
             if tree and row['summary']:add(row['summary'],'quiet')
             if row['refs']:add('   /   '.join(row['refs']),'ok')
             detail=row['detail']

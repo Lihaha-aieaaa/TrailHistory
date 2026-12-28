@@ -97,6 +97,36 @@ def history(r):
         if (r.HOME/'reset.json').exists():raise ValueError('Busy')
         return r.extension('report').history(r)
 
+def prompt_audit(r,lo,hi):
+    """Read only selected prompt bodies. No links, test messages or original sessions."""
+    if (r.HOME/'reset.json').exists() or (r.HOME/'maintenance').exists():raise ValueError('Busy')
+    archive=r.extension('segments')
+    _,rows=archive.history(r)
+    if hi>len(rows):raise ValueError('Unknown step')
+    selected={n:rows[n-1] for n in range(lo,hi+1) if rows[n-1].action=='prompt'}
+    messages=archive._messages(r,selected.values())
+    policy=r.extension('prompt_policy')
+    items=[]
+    for n,row in selected.items():
+        title,_,body=messages[row.sha].partition('\n\n')
+        text=body.removesuffix('\n')
+        veto=policy.refusal(text)
+        _,reason=policy.candidate(r,text,veto=veto)
+        flags=[]
+        if veto=='record':flags.append('record_refused')
+        if veto=='share' or 'scope=local_only' in title.split():flags.append('share_refused')
+        if reason=='masked':flags.append('mask_required')
+        elif reason in ('credential','private'):flags.append('high_risk')
+        elif reason not in ('stored','opt_out'):flags.append('unavailable')
+        if 'record_refused' in flags:advice='review_retention'
+        elif 'share_refused' in flags or 'high_risk' in flags:advice='keep_local'
+        elif 'mask_required' in flags:advice='review_masking'
+        else:advice='review_locally'
+        items.append(dict(step=n,flags=flags or ['no_match'],advice=advice))
+    return dict(format='trailhistory.privacy/1',basis='archive_prompts',read_only=True,
+                session_reviewed=False,external_scan=False,sharing_verified=False,items=items,
+                non_prompt_steps=[n for n in range(lo,hi+1) if n not in selected])
+
 def open_review(r,name,*,recheck=False,allow_blocked=False):
     """Read the existing copy. Only an explicit external recheck needs the source digest."""
     share=r.extension('share')
@@ -136,7 +166,7 @@ def search(r,a):
 def numbers(steps,limit=12):
     return ' '.join('#'+str(n) for n in steps[:limit])+(' …' if len(steps)>limit else '') if steps else '—'
 
-SKIPPED={'open':'会话尚未结束','index_only':'仅有项目索引','disabled':'客户端未授权',
+SKIPPED={'withheld':'会话已排除提示词记录或分享','open':'会话尚未结束','index_only':'仅有项目索引','disabled':'客户端未授权',
          'background':'包含后台子任务，无法独立还原主会话',
          'branch':'分支缺少独立原件','unbound':'缺少可信的原件定位','incomplete':'缺少开始或结束事件',
          'ambiguous':'无法确定最新轮次'}
@@ -172,6 +202,17 @@ def evidence(row,tr=str):
 
 def describe(r,info):
     basis=info['basis']
+    if basis=='archive_prompts':
+        print('仅检查所选步骤已留档的提示词。未读原始会话，未运行外部扫描，未修改或上传。')
+        flags={'record_refused':'拒绝记录','share_refused':'拒绝分享','mask_required':'需遮盖',
+               'high_risk':'高风险','unavailable':'无法判断','no_match':'未命中规则'}
+        advice={'review_retention':'请本人核对是否保留','keep_local':'请勿分享',
+                'review_masking':'请本人核对遮盖范围','review_locally':'请本人在本机复核'}
+        for row in info['items']:
+            print('#'+str(row['step']),'、'.join(flags[f] for f in row['flags']),'·',advice[row['advice']])
+        if info['non_prompt_steps']:print('没有独立提示词的步骤',numbers(info['non_prompt_steps'],50))
+        print('未覆盖未留档内容，检查结果不代表可以分享。')
+        return
     if basis=='archive_only':
         print('仅检查项目目录规则与留档索引，未读原始会话，未上传。')
         print('项目被排除，跳过会话。' if info['excluded'] else

@@ -35,6 +35,9 @@ def connect(r,parent,child,cid):
     for field in ('pending_call','candidate_parent_session','candidate_parent_round'):item.pop(field,None)
     if native:item.update(edge='native')
     else:item.update(edge='call',mode='terminal-child',call_id=cid[:16])
+    if owner.get('share_blocked'):
+        item['share_blocked']=True
+        r.extension('prompt_policy').restrict_session(r,item)
     item.update(confidence='confirmed',
         parent_agent=owner['agent'],parent=owner['session'],parent_round=parent,
         depth=owner.get('depth',0)+1,trace=owner.get('trace') or parent,group=owner.get('group',''))
@@ -48,6 +51,16 @@ def recent(r,records=None):
     if records is None:records=r.read(r.HOME/'calls.json',{})
     return {k:v for k,v in records.items()
             if isinstance(v,dict) and type(v.get('time')) in (int,float) and 0<=now-v['time']<86400}
+
+def inherited(r,cid,kind,sid,task):
+    """A confirmed first child may leave its launch ID in the shell for later turns."""
+    row=recent(r,r.cached(r.HOME/'calls.json',{})).get(cid)
+    if (not row or row.get('done') is not True or row.get('blocked')
+            or not row.get('parent') or row.get('child')==task):return False
+    first=r.relationship(row.get('child'))
+    return (first.get('agent')==kind and first.get('session')==sid and first.get('edge')=='call'
+            and first.get('confidence')=='confirmed' and first.get('call_id')==cid[:16]
+            and first.get('parent_round')==row['parent'])
 
 def pending_spawn(cid,row):
     """Shape of a dispatch awaiting its first child. Apply recent() for age."""

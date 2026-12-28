@@ -15,7 +15,13 @@ class Installer(unittest.TestCase):
         self.app=importlib.util.module_from_spec(spec)
         mask=os.umask(0o077)
         self.addCleanup(os.umask,mask)
-        with patch.dict(os.environ,HOME=str(self.root)):spec.loader.exec_module(self.app)
+        profile=dict(HOME=str(self.root),USERPROFILE=str(self.root))
+        if os.name=='nt':
+            profile.update(APPDATA=str(self.root/'AppData/Roaming'),LOCALAPPDATA=str(self.root/'AppData/Local'))
+        account=patch.dict(os.environ,profile)
+        account.start()
+        self.addCleanup(account.stop)
+        spec.loader.exec_module(self.app)
         project=self.root/'game'
         self.hook=project/'.codex/hooks.json'
         self.hook.parent.mkdir(parents=True)
@@ -23,6 +29,25 @@ class Installer(unittest.TestCase):
         self.hook.write_bytes(self.old)
         (project/'model.js').write_text('let a=42;')
         self.args=['setup.py','install',str(project),'--scope','model.js','--codex','--scanner',str(recorder.SCANNER)]
+
+    def test_installer_profile_is_private_to_each_fixture(self):
+        self.assertEqual(self.app.home,self.root)
+        self.assertEqual(Path.home(),self.root)
+        self.assertEqual(Path(os.environ.get('USERPROFILE','')),self.root)
+
+    def test_upgrade_preserves_utf8_settings_on_a_non_utf8_system(self):
+        project=(self.root/'game').rename(self.root/'项目')
+        self.setup_cli('install',str(project),*self.args[3:],'--no-start')
+        settings=self.app.base/'settings.json'
+        cfg=json.loads(settings.read_bytes())
+        settings.write_text(json.dumps(cfg,ensure_ascii=False),encoding='utf-8')
+        read_text=Path.read_text
+        def legacy_default(path,*args,**kwargs):
+            if path==settings and not args and not kwargs.get('encoding'):kwargs['encoding']='cp1252'
+            return read_text(path,*args,**kwargs)
+        with patch.object(Path,'read_text',legacy_default):self.app.upgrade()
+        self.assertEqual(self.app.loader().ROOT,project)
+
     def test_health_waits_for_new_worker_without_rehashing_at_every_poll(self):
         app=self.app
         app.base.mkdir(parents=True)

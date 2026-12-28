@@ -159,7 +159,7 @@ class Segments(unittest.TestCase):
         r.record('codex',row|dict(prompt='first request'))
         r.record('codex',row|dict(hook_event_name='Stop'))
         self.assertEqual(len(share.closed_sessions(r)),1)
-        r.record('codex',row|dict(prompt='do not record',turn_id=2))
+        r.record('codex',row|dict(prompt='[Image #1]',turn_id=2))
         pointer=r.HOME/'current'/r.fingerprint('codex|same')
         key=r.read(pointer)['round']
         self.assertEqual(share.closed_sessions(r),[])

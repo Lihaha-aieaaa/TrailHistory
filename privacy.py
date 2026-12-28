@@ -14,16 +14,18 @@ def category(value):
     return 'secret'
 
 def inspect_delta(r,locate=False):
-    info=dict(state='clear',pending=0,checked=0,findings=[],truncated=False)
+    info=dict(state='clear',pending=0,checked=0,findings=[],truncated=False,isolated=0)
     try:
         with r.host.locked(r.HOME/'capture.lock',timeout=5):
             if r.CFG.get('archived') or (r.HOME/'paused').exists():return dict(info,state='paused')
             if (r.HOME/'reset.json').exists() or (r.HOME/'maintenance').exists():return dict(info,state='unavailable')
             path=r.HOME/'capture.issue'
             if not os.path.lexists(path):return info
-            with r.host.open_source(path) as f:marker=json.loads(f.read(4097))
+            with r.host.open_source(path) as f:marker=json.loads(f.read(r.extension('capture').LIMIT+1))
             if not isinstance(marker,dict) or not re.fullmatch('[0-9a-f]{64}',str(marker.get('rejected',''))):
                 return dict(info,state='unavailable')
+            count=marker.get('isolated')
+            if type(count) is int and 0<count<2**31:info['isolated']=count
             if marker.get('problem')=='Source scanner found a sensitive pattern':return dict(info,state='scanner')
             if not locate:return dict(info,state='blocked')
             now=r.inventory()
@@ -36,8 +38,9 @@ def inspect_delta(r,locate=False):
         account=r.account_rule()
         for name in delta:
             if not r.allowed(name):raise ValueError('Selection changed')
-            text=r.read_selected(name,now[name]).decode('utf-8')
+            raw=r.read_selected(name,now[name])
             info['checked']+=1
+            before=len(info['findings'])
             hidden=(r.BLOCK.search(name) or not name.isprintable() or (account and account.search(name)))
             file='' if hidden else name
             if hidden:
@@ -45,6 +48,10 @@ def inspect_delta(r,locate=False):
                 if len(info['findings'])>=LIMIT:
                     info['truncated']=True
                     break
+            try:text=raw.decode('utf-8')
+            except UnicodeError:
+                text=''
+                info['findings'].append(dict(file=file,line=0,kind='binary'))
             offset=0
             line=1
             for match in r.source_matches(name,text):
@@ -54,12 +61,14 @@ def inspect_delta(r,locate=False):
                 if len(info['findings'])>=LIMIT:break
             if account and (match:=account.search(text)) and not any(item['file']==file for item in info['findings']):
                 info['findings'].append(dict(file=file,line=text.count('\n',0,match.start())+1,kind='account'))
+            if len(info['findings'])==before and info['isolated']:
+                info['findings'].append(dict(file=file,line=0,kind='scanner'))
             if len(info['findings'])>=LIMIT:
                 info['truncated']=True
                 break
         if path.is_symlink() or not path.exists():return dict(info,state='changed',findings=[])
         with r.host.open_source(path) as f:
-            if marker!=json.loads(f.read(4097)):return dict(info,state='changed',findings=[])
+            if marker!=json.loads(f.read(r.extension('capture').LIMIT+1)):return dict(info,state='changed',findings=[])
         return info
     except (OSError,ValueError,TypeError,RuntimeError):
         return dict(state='unavailable',pending=0,checked=0,findings=[],truncated=False)
@@ -69,20 +78,33 @@ def main(r,argv):
         description='Read-only. No option checks source capture status only. No automatic session review or upload.')
     p.add_argument('--json',action='store_true')
     mode=p.add_mutually_exclusive_group()
-    mode.add_argument('--step',type=int,help='Inspect filenames at one retained step')
+    mode.add_argument('--step',type=int,help='Inspect filenames or, with --prompts, one retained prompt step')
     mode.add_argument('--task',help='Inspect filenames for one task ID')
     mode.add_argument('--review',help='Inspect one previously prepared local review by directory name')
     mode.add_argument('--plan',action='store_true',help='Check project policy and retained session coverage only')
     p.add_argument('--kind',choices=['filename','directory'])
     p.add_argument('--pick',action='append',help='Preview one or more local finding IDs')
     mode.add_argument('--locate',action='store_true',help='Check only files pending in the rejected snapshot')
+    p.add_argument('--prompts',action='store_true',help='Check retained prompts locally. Select --step or --from-step and --to-step (up to 50 steps).')
+    p.add_argument('--from-step',type=int,help='First step of a prompt check, inclusive')
+    p.add_argument('--to-step',type=int,help='Last step of a prompt check, inclusive')
     a=p.parse_args(argv)
-    search=any(v is not None for v in (a.step,a.task,a.review))
+    bounds=a.from_step is not None or a.to_step is not None
+    if a.prompts:
+        if (a.task is not None or a.review is not None or a.plan or a.locate or a.pick or a.kind
+                or (bounds and a.step is not None)):
+            raise ValueError('Use --prompts only with a step or range and optional --json')
+        lo,hi=(a.from_step,a.to_step) if bounds else (a.step,a.step)
+        if lo is None or hi is None or not 0<lo<=hi<lo+50:
+            raise ValueError('Select --step N or --from-step N --to-step M (up to 50 steps)')
+    elif bounds:raise ValueError('Step ranges require --prompts')
+    search=a.prompts or any(v is not None for v in (a.step,a.task,a.review))
     if not search and (a.kind or a.pick):raise ValueError('Select a step, task or review')
     if search or a.plan:
         try:
             view=r.extension('privacy_search')
-            if a.plan:report=r.extension('share').plan(r,view.history(r))
+            if a.prompts:report=view.prompt_audit(r,lo,hi)
+            elif a.plan:report=r.extension('share').plan(r,view.history(r))
             else:report=view.search(r,a)
         except (OSError,TypeError,KeyError,IndexError,RuntimeError,ValueError,AttributeError,subprocess.TimeoutExpired):
             raise ValueError('Cannot verify this local selection. Check the project, policy and current review.') from None

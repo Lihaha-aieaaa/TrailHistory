@@ -22,7 +22,12 @@ def check(package,runtime):
             assert other=={contents+n for n in ('Info.plist','MacOS/TrailHistory','Resources/TrailHistory.icns','Resources/Route.png','_CodeSignature/CodeResources')},other
             info=plistlib.loads(built.extractfile(contents+'Info.plist').read())
             assert info['CFBundleExecutable']=='TrailHistory' and info['CFBundlePackageType']=='APPL'
-            assert info['TrailHistoryVersion']==json.loads((ROOT/'manifest.json').read_bytes())['version']
+            sys.path.insert(0,str(ROOT))
+            import mac_bundle
+            manifest=json.loads((ROOT/'manifest.json').read_bytes())
+            assert (info['TrailHistoryVersion'],info['TrailHistoryBuild'])==(manifest['version'],manifest['build'])
+            assert (info['CFBundleShortVersionString'],info['CFBundleVersion'])==mac_bundle.versions(
+                manifest['version'],manifest['build'])
             assert built.getmember(contents+'MacOS/TrailHistory').mode&0o100
             assert built.extractfile(contents+'Resources/TrailHistory.icns').read(4)==b'icns'
         else:assert all(n=='TrailHistory' or n.startswith(prefix) for n in names)

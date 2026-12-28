@@ -3,6 +3,7 @@ import argparse,hashlib,json,os,re,stat,subprocess,sys,tempfile,unicodedata
 from pathlib import Path
 
 INVENTORY='trailhistory.environment/1'
+PARTIAL_WARNING='Partial capture. Some files may be absent or out of date.'
 LOCKS={'package-lock.json','yarn.lock','pnpm-lock.yaml','uv.lock','requirements.txt','Cargo.lock'}
 DEPENDENCIES=LOCKS|{'package.json','pyproject.toml','Cargo.toml'}
 RUNTIME={'project.godot','tsconfig.json','Info.plist'}
@@ -19,6 +20,37 @@ def digest(path):
 
 def require(ok,reason):
     if not ok:raise ValueError(reason)
+
+def coverage(steps,*,first=1,retained_start=False,initial=None):
+    """Capture is independent of patch continuity and of the identity of a source tree."""
+    base=steps[0].get('capture' if retained_start else 'parent_capture') if steps else initial
+    partial=[n for n,item in enumerate(steps,first) if item.get('capture')=='partial']
+    if base=='partial' or partial:status='partial'
+    elif base=='complete' and all(item.get('capture')=='complete' for item in steps):status='complete'
+    else:status='unknown'
+    return dict(capture=status,base_capture=base or 'unknown',partial_steps=partial)
+
+def checked_coverage(obj,environment,step):
+    """Older packages can verify archived bytes without proving capture completeness."""
+    rows=obj['steps']
+    summaries=[obj]
+    if obj['format']>=4:summaries.append(environment)
+    fields=('capture','base_capture','partial_steps')
+    if not (any(key in source for source in summaries for key in fields) or
+            any('capture' in row or 'parent_capture' in row for row in rows)):
+        return dict(capture='unknown',base_capture='unknown',partial_steps=[],selected_capture='unknown')
+    retained=obj['format']==5
+    info=coverage(rows,retained_start=retained)
+    require(info['base_capture'] in ('partial','complete'),'invalid capture metadata')
+    previous=None if retained else info['base_capture']
+    for row in rows:
+        require(row.get('capture') in ('partial','complete') and row.get('parent_capture')==previous,
+                'invalid capture metadata')
+        previous=row['capture']
+    for source in summaries:
+        require(all(source.get(k)==info[k] for k in fields) and all(type(n)==int for n in source['partial_steps']),
+                'invalid capture metadata')
+    return dict(info,selected_capture=rows[step-1]['capture'] if step else info['base_capture'])
 
 def portable(name,seen):
     """Every path including intermediate directories must be unambiguous on all targets."""
@@ -216,11 +248,12 @@ def receipt(folder,output=None,*,executable=None,step=None,reuse=False):
             for key in ('baseline','final'):
                 expected=[p for p in sections[key]['files'] if p.rsplit('/',1)[-1] in LOCKS]
                 require(environment.get(key+'_locks')==expected,'dependency inventory mismatch')
+        info=checked_coverage(obj,environment,step)
         inventory=sections[label]['files']
         if dest:restore(dest,inventory,contents[label])
         return dict(format='trailhistory.replay/1',steps=total,selected_step=step,tree=selected,files=len(inventory),
-                    source_verified=True,inventory_verified=obj['format']==4,materialized=bool(dest),
-                    environment_verified=False,project_tests_run=False)
+                    source_verified=True,inventory_verified=obj['format']>=4,materialized=bool(dest),
+                    environment_verified=False,project_tests_run=False,**info)
 
 def verify(folder,output=None,*,executable=None,step=None):
     return receipt(folder,output,executable=executable,step=step)['steps']
@@ -235,4 +268,13 @@ if __name__=='__main__':
     try:result=receipt(args.from_dir,args.out,step=args.step)
     except (ValueError,OSError,subprocess.SubprocessError) as error:raise SystemExit(str(error))
     if args.json:print(json.dumps(result))
-    else:print('Verified baseline and',result['steps'],'source trees. Project tests were not run.')
+    else:
+        print('Verified the archived baseline and',result['steps'],'source trees. Project tests were not run.')
+        if result['capture']=='unknown':print('Capture completeness is unknown for this legacy package.')
+        elif result['capture']=='partial':
+            print(PARTIAL_WARNING,'Replay covers archived files only.')
+            partial=result['partial_steps']
+            sample=', '.join(f'#{n}' for n in partial[:12]) or 'none'
+            if len(partial)>12:sample+=f' ... ({len(partial)} total)'
+            print('Baseline:',result['base_capture'],'| Partial steps:',sample,
+                  '| Selected step',result['selected_step'],result['selected_capture'])

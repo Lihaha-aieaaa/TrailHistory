@@ -125,6 +125,8 @@ def test(src,root):
     (project/'private').mkdir()
     (project/'private/hidden.py').write_bytes(b'omit')
     (project/'src/demo.py').write_bytes(b'n=1\n')
+    (project/'src/guide.md').write_bytes(b'Example')
+    (project/'notes.md').write_bytes(b'Unselected')
     (project/'main.py').write_bytes(b'x=1')
     (project/'extras').mkdir()
     (project/'extras/tool.py').write_bytes(b'x=1')
@@ -167,7 +169,19 @@ def test(src,root):
             if isinstance(item,ttk.Button) and item.cget('text')=='安装并打开时间线':
                 start=item
             if isinstance(item,ttk.Button) and '选择项目文件夹' in item.cget('text'):item.invoke()
+        def select_type(parent,suffix):
+            button=next(w for w in walk(parent) if isinstance(w,ttk.Menubutton) and w.cget('text')=='更多文件类型')
+            menu=button.nametowidget(str(button.cget('menu')))
+            menu.invoke(suffix)
+        def prompt_choice(parent):
+            return next(w for w in walk(parent) if isinstance(w,ttk.Checkbutton) and w.cget('text')=='记录筛查后的提示词')
+        assert prompt_choice(window).instate(['selected'])
+        select_type(window,'.md')
         start.invoke()
+        assert app.config()['extensions']==['.md']
+        assert not (app.STORE/'prompts.disabled').exists()
+        recorded=json.loads((app.STORE/'files.json').read_bytes())
+        assert 'src/guide.md' in recorded and 'notes.md' not in recorded
         def check_timeline(lang,expected):
             child=next(w for w in window.winfo_children() if isinstance(w,tk.Toplevel))
             end=time.monotonic()+20
@@ -334,16 +348,26 @@ def test(src,root):
         other=root/'other project'
         other.mkdir()
         (other/'second.js').write_bytes(b'let y=42')
+        (other/'Main.java').write_bytes(b'class Main {}')
         (other/'extras').mkdir()
         (other/'extras/hidden.js').write_bytes(b'omitted')
         before=(app.STORE/'last.json').read_bytes()
         filedialog.askdirectory=lambda **kw:str(other)
         press('添加项目…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
-        selectors=[w for w in walk(panel) if isinstance(w,ttk.Checkbutton)]
+        prompt_toggle=prompt_choice(panel)
+        assert prompt_toggle.instate(['selected'])
+        prompt_toggle.invoke()
+        assert any(w.cget('text')==app.dashboard.PROMPT_NOTICE and w.winfo_manager()
+                   for w in walk(panel) if isinstance(w,ttk.Label))
+        selectors=[w for w in walk(panel) if isinstance(w,ttk.Checkbutton) and w is not prompt_toggle]
         assert len(selectors)==len(app.catalog.hooks())+len(app.catalog.readers())
         assert all('DeepSeek' not in w.cget('text') and not w.instate(['selected']) for w in selectors)
-        assert next(w for w in walk(panel) if isinstance(w,tk.Listbox)).curselection()==(1,)
+        listing=next(w for w in walk(panel) if isinstance(w,tk.Listbox))
+        assert listing.curselection()==(1,)
+        select_type(panel,'.java')
+        assert [listing.get(i) for i in listing.curselection()]==['second.js']
+        listing.selection_set(listing.get(0,'end').index('Main.java'))
         field=next(w for w in walk(panel) if isinstance(w,ttk.Entry))
         field.delete(0,'end')
         field.insert(0,'second')
@@ -355,7 +379,8 @@ def test(src,root):
         window.update()
         assert not panel.winfo_exists()
         other_home=app.STORE/'projects/second'
-        assert set(json.loads((other_home/'files.json').read_bytes()))=={'second.js'}
+        assert set(json.loads((other_home/'files.json').read_bytes()))=={'second.js','Main.java'}
+        assert (other_home/'prompts.disabled').is_file() and not (app.STORE/'prompts.disabled').exists()
         assert not (other_home/'sources.enabled').exists() and not (other/'.codex/hooks.json').exists()
         assert (app.STORE/'last.json').read_bytes()==before
         switch.set('English')
@@ -433,6 +458,17 @@ def test(src,root):
         assert not (other_home/'actions.json').exists()
         panel.destroy()
         section(2)
+        with patch.object(messagebox,'askyesno',return_value=False) as consent:
+            press('Turn on prompt recording…')
+        assert consent.call_args.args[0]=='Turn on prompt recording…'
+        assert app.languages.translate('en',app.dashboard.PROMPT_NOTICE) in consent.call_args.args[1]
+        assert (other_home/'prompts.disabled').is_file()
+        messagebox.askyesno=lambda *a,**kw:True
+        press('Turn on prompt recording…')
+        assert not (other_home/'prompts.disabled').exists() and (other_home/'prompts.since').is_file()
+        press('Turn off prompt recording…')
+        assert (other_home/'prompts.disabled').is_file() and not (app.STORE/'prompts.disabled').exists()
+        messagebox.askyesno=lambda *a,**kw:False
         press('Archive project')
         assert not (other_home/'paused').exists()
         messagebox.askyesno=lambda *a,**kw:True
@@ -457,6 +493,8 @@ def test(src,root):
         press('Upload traces…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
         assert 'CommonTraces' in panel.title() and other.name in panel.title()
+        assert any(w.cget('text')==app.languages.translate('en',app.dashboard.PROMPT_NOTICE)
+                   for w in walk(panel) if isinstance(w,ttk.Label))
         labels={w.cget('text') for w in walk(panel) if isinstance(w,ttk.Button)}
         assert all(app.languages.translate('en',key) in labels for key in
             ('打开 CommonTraces 投稿页 ↗','选择会话，清洗与复核…','登录或检查 CommonTraces 账号'))
@@ -632,6 +670,77 @@ def test(src,root):
             page.clipboard_append=clipboard.append
             press('复制复核代号')
             assert clipboard==[folder.name]
+            # No clipboard handoff on preview, changed rows or a cancelled background check.
+            def select_batch():
+                press('选几行给模型…')
+                window.update()
+                dialog=next(w for w in walk(page) if isinstance(w,tk.Toplevel) and w.title()=='只授权选中的清洗副本行')
+                field=next(w for w in walk(dialog) if isinstance(w,ttk.Entry))
+                approve=next(w for w in walk(dialog) if isinstance(w,ttk.Checkbutton))
+                copy=next(w for w in walk(dialog) if isinstance(w,ttk.Button) and w.cget('text')=='同意并复制本批次')
+                assert copy.instate(['disabled']) and approve.instate(['disabled','!selected'])
+                field.insert(0,'2')
+                press('仅预览')
+                window.update()
+                assert approve.instate(['!disabled','!selected']) and copy.instate(['disabled'])
+                approve.invoke()
+                assert copy.instate(['!disabled'])
+                field.insert('end',',3')
+                assert copy.instate(['disabled']) and approve.instate(['disabled','!selected'])
+                field.delete(0,'end')
+                field.insert(0,'2')
+                press('仅预览')
+                approve.invoke()
+                assert clipboard==[folder.name]
+                return dialog,copy
+            dialog,copy=select_batch()
+            import threading
+            entered,gate,finished=(threading.Event() for _ in range(3))
+            def delayed_approval(*args,**kwargs):
+                entered.set()
+                try:return gate.wait(5)
+                finally:finished.set()
+            with patch.object(share,'authorize_batch',side_effect=delayed_approval):
+                copy.invoke()
+                assert entered.wait(5)
+                dialog.tk.call(dialog.protocol('WM_DELETE_WINDOW'))
+                gate.set()
+                assert finished.wait(5)
+                window.after(85)
+                window.update()
+            assert clipboard==[folder.name] and window.grab_current()==page
+            dialog,copy=select_batch()
+            with patch.object(share,'authorize_batch',return_value=False):
+                copy.invoke()
+                field=next(w for w in walk(dialog) if isinstance(w,ttk.Entry))
+                until=time.time()+5
+                while field.instate(['disabled']) and time.time()<until:
+                    window.update()
+                    time.sleep(.025)
+                assert field.instate(['!disabled']) and copy.instate(['disabled'])
+                assert next(w for w in walk(dialog) if isinstance(w,ttk.Button) and w.cget('text')=='仅预览').instate(['!disabled'])
+                dialog.tk.call(dialog.protocol('WM_DELETE_WINDOW'))
+            assert clipboard==[folder.name] and window.grab_current()==page
+            dialog,copy=select_batch()
+            with patch.object(share,'authorize_batch',return_value=True) as permission:
+                copy.invoke()
+                until=time.time()+5
+                while dialog.winfo_exists() and time.time()<until:
+                    window.update()
+                    time.sleep(.025)
+                assert not dialog.winfo_exists() and permission.call_args.kwargs['consent'] is True
+            batch=json.loads(clipboard[0].splitlines()[-2])
+            assert batch['items']==[dict(line=2,role='user',text='change demo.py')]
+            assert 'private-marker' not in clipboard[0] and 'exit=1' not in clipboard[0]
+            plan=runtime.extension('review_batch').locate(batch,[dict(line=2,term='demo.py')])
+            with patch.object(simpledialog,'askstring',return_value=json.dumps(plan)):
+                press('导入模型建议')
+                window.update()
+            suggestions=next(w for w in walk(page) if isinstance(w,tk.Toplevel) and w.title()=='核对模型建议')
+            assert next(w for w in walk(suggestions) if isinstance(w,ttk.Button) and w.cget('text')=='预览所选遮盖').instate(['disabled'])
+            suggestions.tk.call(suggestions.protocol('WM_DELETE_WINDOW'))
+            window.update()
+            assert cleaned.read_text()==sample_body and window.grab_current()==page
             press('复制给模型的复核摘要')
             assert 'demo.py' not in clipboard[0] and folder.name not in clipboard[0]
             assert 'F1' in clipboard[0] and '不要' in clipboard[0]
@@ -708,6 +817,12 @@ def test(src,root):
         press('创建私有仓库并开启自动同步')
         assert not app.config()['repo']
         messagebox.askyesno=lambda *a,**kw:True
+        with patch.object(runtime.scope,'has_local_only_prompts',return_value=True),\
+             patch.object(remote,'create') as create,patch.object(messagebox,'showerror') as rejected:
+            press('创建私有仓库并开启自动同步')
+            tick()
+            create.assert_not_called()
+            assert '仅限本机保存' in rejected.call_args.args[1]
         for name in ('gemini','opencode'):
             title=app.catalog.CLIENTS[name].title
             choice=next(w for w in walk(window) if isinstance(w,ttk.Checkbutton) and w.cget('text')==title)
@@ -789,6 +904,7 @@ if __name__=='__main__':
             home.mkdir()
             src=Path(sys.argv[1]).resolve()
             env=dict(os.environ,HOME=str(home),USERPROFILE=str(home),APPDATA=str(home/'AppData/Roaming'),
+                     LOCALAPPDATA=str(home/'AppData/Local'),XDG_CACHE_HOME=str(home/'.cache'),
                      XDG_CONFIG_HOME=str(home/'.config'),XDG_DATA_HOME=str(home/'.local/share'),TEMP=str(root),TMP=str(root),TMPDIR=str(root),
                      TEST_UPDATE=str(next(p/'TrailHistory-update.zip' for p in src.parents if (p/'TrailHistory-update.zip').is_file())))
             exe=src/('python/python.exe' if os.name=='nt' else 'python/bin/python3.13')

@@ -1,5 +1,5 @@
 """Interactive installer for the desktop archives. Runs from the extracted package."""
-import hashlib,importlib.util,json,os,shutil,subprocess,sys,tempfile,time,urllib.request,webbrowser,zipfile
+import hashlib,importlib.util,json,os,shutil,stat,subprocess,sys,tempfile,time,urllib.request,webbrowser,zipfile
 from pathlib import Path
 
 SRC=Path(__file__).resolve().parent
@@ -54,7 +54,7 @@ def check_git():
             (Path(tmp)/'git').rename(TOOLS/'MinGit')
     os.environ['PATH']=str(git.parent)+os.pathsep+os.environ['PATH']
 
-def choices(root):
+def choices(root,optional=None):
     # Reuse the recorder's exact source policy. Only collect names, no file contents.
     spec=importlib.util.spec_from_file_location('preview',SRC/'recorder.py')
     r=importlib.util.module_from_spec(spec)
@@ -66,10 +66,15 @@ def choices(root):
     found=[]
     for path in root.iterdir():
         name=path.name
-        if name.startswith('.') or name.lower() in r.SKIP or r.BADNAME.search(name) or r.host.linked(path):continue
-        if path.is_dir():
-            if not name.lower().endswith(('.app','.bundle','.framework')):found.append((name,True))
-        elif r.allowed(name) and path.is_file():found.append((name,False))
+        if not r.scope.eligible(r,name):continue
+        try:info=path.lstat()
+        except FileNotFoundError:continue
+        if r.host.linked_info(info):continue
+        if stat.S_ISDIR(info.st_mode):found.append((name,True))
+        elif stat.S_ISREG(info.st_mode):
+            if r.allowed(name):found.append((name,False))
+            elif optional is not None and (suffix:=path.suffix.lower()) in selection.OPTIONAL_SUFFIXES:
+                optional[name]=suffix
     return sorted(found)
 
 def install(root,scope,flags):
@@ -123,6 +128,8 @@ def scope_panel(window,row,tr):
                                        if when else tr('尚无事件')))
         if set(row['hooks'])-seen.keys():label(tr('请直接打开项目文件夹并检查客户端钩子授权。'))
     label(tr('记录范围')+'  ·  '+tr('文件数')+' '+str(row['files']))
+    if row.get('extensions'):label(tr('更多文件类型')+'  ·  '+', '.join(row['extensions']))
+    if 'promptRecording' in row:label(tr('提示词记录已开启' if row['promptRecording'] else '提示词记录已关闭'))
     choices=ttk.Frame(body)
     choices.pack(fill='both',expand=True,pady=5)
     listing=tk.Listbox(choices,width=55,height=7,exportselection=False)
@@ -330,11 +337,13 @@ def main():
                               env=env,capture_output=True,cwd=STORE)
         if result.returncode:
             reason=result.stderr.decode('utf-8','replace').strip().splitlines()
-            raise ValueError(tr(reason[-1]) if reason else tr('校验失败'))
+            error=reason[-1] if reason else '校验失败'
+            raise ValueError(tr('报告的留档信息不一致。' if error=='invalid capture metadata' else error))
         info=json.loads(result.stdout)
-        text=tr('已核对 {steps} 步源码，未运行项目测试或验证运行环境。').format(**info)
+        text=tr('已核对 {steps} 步的留档源码，未运行项目测试或验证运行环境。').format(**info)
+        if notes:=dashboard.capture_notes(info,tr):text+='\n\n'+notes
         if mode!='verify':text+='\n\n'+str(args[-1])
-        messagebox.showinfo(tr('源码校验通过' if mode=='verify' else '已逐步校验并还原源码'),text)
+        messagebox.showinfo(tr('留档源码校验通过' if mode=='verify' else '已逐步校验并还原留档源码'),text)
     updater=local_module('update')
     scheduled=False
     active_tab=[0]
@@ -430,7 +439,8 @@ def main():
         dashboard.toolbar(body,primary,secondary)
         if row.get('captureBlocked') and not archived and (STORE/'privacy.py').is_file():
             warning=line(body)
-            note(warning,tr('源码留档被拦截。提示词仍可能单独记录。'))
+            if row.get('isolated'):note(warning,tr('部分留档 · 已隔离 {count} 个文件').format(count=row['isolated']))
+            else:note(warning,tr('源码留档被拦截。' if row.get('promptRecording') is False else '源码留档被拦截。提示词仍可能单独记录。'))
             action(warning,'查看拦截位置…',lambda:dashboard.privacy_panel(window,row,run,cli,tr))
         details,exports,settings=dashboard.sections(body,tr,active_tab)
         path=Path(row['root'])
@@ -484,8 +494,11 @@ def main():
             if not messagebox.askyesno(tr('导出独立报告'),tr('包含已留档的基线源码、补丁和事件。请先检查隐私与分享权限。')):return
             target=filedialog.askdirectory(parent=window,title=tr('选择本地导出目录'))
             if target:
-                path=run(cli,'--project',current.get(),'report','--standalone','--out',target).strip().splitlines()[-1]
-                messagebox.showinfo(tr('已导出'),str(Path(path).parent))
+                lines=run(cli,'--project',current.get(),'report','--standalone','--out',target).strip().splitlines()
+                message=str(Path(lines[-1]).parent)
+                if len(lines)>1 and local_module('replay').PARTIAL_WARNING in lines[:-1]:
+                    message=tr('报告仅含已留档的源码。部分文件可能缺失或保留旧版。')+'\n\n'+message
+                messagebox.showinfo(tr('已导出'),message)
         note(exports,tr('报告含所选源码与补丁，请在分享前检查。还原会新建目录，不会覆盖项目。'))
         export_row=line(exports)
         action(export_row,'导出独立报告',export,'Primary.TButton')
@@ -495,7 +508,21 @@ def main():
         replay_row=line(exports)
         action(replay_row,'按步骤还原…',lambda:replay('step'))
         action(replay_row,'从独立报告还原源码',replay)
-        note(settings,tr('项目')+'  ·  '+row['name'])
+        caption=tr('项目')+'  ·  '+row['name']
+        if not archived and 'promptRecording' in row:
+            enable=not row['promptRecording']
+            prompt_title=tr('开启提示词记录…' if enable else '关闭提示词记录…')
+            def toggle_prompts():
+                text=tr('从下一条提示词起生效。已有留档、工具事件和客户端的原始会话不受影响。')
+                text+='\n\n'+tr(dashboard.PROMPT_NOTICE)
+                if enable and row['sync']:text+='\n'+tr('本项目已开启私有同步，留档中的提示词也会同步。')
+                if messagebox.askyesno(prompt_title,row['name']+'\n\n'+text,parent=window,default='no'):
+                    run(cli,'--project',row['name'],'prompts','--on' if enable else '--off')
+                    manage()
+            header=line(settings,0)
+            ttk.Button(header,text=prompt_title,command=toggle_prompts,style='Inline.TButton',width=0).pack(side='right')
+            ttk.Label(header,text=caption,style='Meta.TLabel').pack(side='left',fill='x',expand=True,pady=(6,8))
+        else:note(settings,caption)
         project_actions=line(settings)
         if not archived and all((STORE/f).is_file() for f in ('cleanup.py','owner_check.py','segments.py')):
             action(project_actions,'管理本地记录…',lambda:cleanup_panel(window,tr,current.get(),code()))
@@ -534,25 +561,21 @@ def main():
         info=show('尚未选择文件夹')
         def update_count(event=None):
             if not selected:return
-            root,rows,identity=selected
+            root=selected[0]
             count=len(listing.curselection())
             unit=tr('项已选')
-            info.config(text=f'{root.name}  ·  {count}/{len(rows)} {unit}')
+            text=f'{count}/{len(picker.rows)} {unit}' if picker.rows or not picker.optional else tr('请在「更多文件类型」中选择后缀。')
+            info.config(text=f'{root.name}  ·  {text}')
         def browse():
             folder=filedialog.askdirectory(parent=window,mustexist=True)
             if not folder:return
-            selected.clear()
-            listing.delete(0,'end')
             root=Path(folder).resolve()
             stat=root.stat()
-            rows=choices(root)
-            info.config(text=str(root))
-            selected.extend([root,rows,[stat.st_dev,stat.st_ino]])
-            for item,directory in rows:
-                listing.insert('end','  '+item+('/' if directory else ''))
-            for i in recommended(rows):listing.selection_set(i)
-            update_count()
-            if not rows:messagebox.showinfo(tr('范围'),tr('没有找到可记录的源码，请重新选择。'))
+            optional={}
+            rows=choices(root,optional)
+            selected[:]=[root,[stat.st_dev,stat.st_ino]]
+            picker.load(rows,optional,recommended)
+            if not rows and not optional:messagebox.showinfo(tr('范围'),tr('没有找到可记录的源码，请重新选择。'))
         button('选择项目文件夹…',browse)
         box=ttk.Frame(frame)
         box.pack(fill='both',expand=True,pady=6)
@@ -566,6 +589,7 @@ def main():
         # Reserve room for confirmation and opt-ins before the scrollable list expands.
         options=ttk.Frame(frame)
         options.pack(fill='x',side='bottom',before=box,pady=(2,4))
+        picker=dashboard.CapturePicker(options,listing,tr,selection,update_count)
         def option(parent,flag,text,**layout):
             flags[flag]=tk.BooleanVar(value=flag=='autostart')
             control=ttk.Checkbutton(parent,text=tr(text),variable=flags[flag])
@@ -582,10 +606,11 @@ def main():
         flags.update(dashboard.client_choices(options,tr,catalog))
         def begin():
             if not listing.curselection():raise ValueError(tr('请至少选择一个源码目录或文件'))
-            root,rows,identity=selected
-            scope=[rows[i][0] for i in listing.curselection()]
-            opts=['--'+key for key,value in flags.items() if value.get()]
-            opts+=['--selection-check',selection.selection_stamp(root,[rows[i] for i in listing.curselection()],identity)]
+            root,identity=selected
+            picked=picker.picked()
+            scope=[item for item,_ in picked]
+            opts=['--'+key for key,value in flags.items() if value.get()]+picker.args()
+            opts+=['--selection-check',selection.selection_stamp(root,picked,identity)]
             if WIN and not shutil.which('git') and not (TOOLS/'MinGit/cmd/git.exe').exists():
                 if not messagebox.askyesno(tr('需要 Git'),tr('下载并校验 Git for Windows 提供的 MinGit（约 53 MB）？仅安装在你的用户目录。')):return
             start.config(state='disabled',text=tr('正在检查源码并创建本地基线…'))

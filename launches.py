@@ -2,7 +2,7 @@
 import hashlib,json,re,time,os
 from pathlib import Path
 
-def launch_key(command):
+def launch_key(command,r=None):
     """Accept only a single literal prompt-mode CLI launch. Never shell-evaluate input."""
     import shlex
     if not isinstance(command,str) or len(command)>16384:return None
@@ -10,12 +10,19 @@ def launch_key(command):
     except ValueError:return None
     if len(args)!=3 or Path(args[0]).name not in ('kimi','zcode') or args[1] not in ('-p','--prompt'):return None
     if len(args[2].strip())<10 or any(x in args[2] for x in ('$',chr(96))):return None
+    if r is not None:
+        policy=r.extension('prompt_policy')
+        if policy.disabled(r) or policy.refusal(args[2]):return None
+        text,reason=policy.candidate(r,args[2],veto='')
+        if reason!='stored' or not policy.screened(r,text,reason)[0]:return None
     return Path(args[0]).name,hashlib.sha256(args[2].strip().encode()).hexdigest()
 
 def note_launch(r,task,command,when=None):
-    pair=launch_key(command)
+    received=time.time_ns()//1_000_000
+    pair=launch_key(command,r)
     if not pair:return
     with r.lock('capture.lock'):
+        if not r.extension('prompt_policy').allowed_at(r,received) or r.relationship(task).get('share_blocked'):return
         path=r.HOME/'launches.json'
         now=time.time()
         rows=[row for row in r.read(path,[]) if now-row['at']<180]
@@ -30,7 +37,7 @@ def codex_launches(r,at):
         key=r.read(entry,{}).get('round')
         if not re.fullmatch('[a-f0-9]{10}',key or ''):continue
         link=r.read(r.HOME/'links'/(key+'.json'),{})
-        if link.get('agent')!='codex' or not link.get('rollout'):continue
+        if link.get('share_blocked') or link.get('agent')!='codex' or not link.get('rollout'):continue
         path=r.SESSIONS/link['rollout']
         if not path.is_relative_to(r.SESSIONS) or not path.name.endswith('-'+link['session']+'.jsonl'):continue
         try:

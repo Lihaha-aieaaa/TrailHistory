@@ -23,6 +23,9 @@ def run(r,tick=None):
     report=r.extension('report')
     protected=r.extension('file_guard').Observer(r)
     page=None;rendered=None;retry_page=0;revision=None
+    def keep_partial(items):
+        nonlocal blocked
+        blocked=items
     # Drain pending report and push work before releasing the process watch lock.
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as jobs, r.extension('watch_backend').open_watcher(r) as (register,wait,files):
         audit=beat=redact_at=0
@@ -55,7 +58,7 @@ def run(r,tick=None):
                         now=time.monotonic()
                         if blocked==items:
                             dirty_at=due=None
-                        elif blocked is not None or (observed is None and (r.HOME/'capture.issue').is_file()):
+                        elif blocked is not None or (r.HOME/'capture.issue').is_file():
                             # Includes a revert to the last committed tree. Clear the warning
                             # only after a successful capture, including a verified no-op.
                             if due is None:dirty_at=now;due=now+(2 if watching else 3.1)
@@ -91,13 +94,16 @@ def run(r,tick=None):
                         poll_at=now+poll_delay
                     if due is not None and now>=due:
                         interval=3
-                        if sources:sources.capture()
-                        else:r.snapshot('filesystem','local','change')
-                        observed=r.saved_inventory() or {}
+                        # Keep the full observed selection in memory for notifications.
+                        # files.json holds only the approved subset; never enumerate again here.
+                        blocked=None
+                        if sources:sources.capture(on_partial=keep_partial)
+                        else:r.snapshot('filesystem','local','change',on_partial=keep_partial)
+                        observed=blocked if blocked is not None else (r.saved_inventory() or {})
                         watching=register(observed)
                         now=time.monotonic()
                         audit=now+(60 if watching else 3)
-                        dirty_at=due=blocked=None
+                        dirty_at=due=None
                     with r.lock('capture.lock'):last=r.reconcile()
                     r.notice('watch')
                 except r.SourceBlocked as exc:

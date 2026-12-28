@@ -191,7 +191,9 @@ def opencode_hook(data,env):
         row.update(session_origin='subagent',parent_session=parent)
         if 'parentTurn' in data:row['_parent_turn']=identifier('parentTurn','msg')
     elif event=='start' and isinstance(data.get('prompt'),str):row['prompt']=data['prompt']
-    if event=='start' and 'parent' not in data:upstream(row,'opencode',env)
+    if event=='start' and 'parent' not in data:
+        if 'prompt' not in row:row['_prompt_omitted']=True
+        upstream(row,'opencode',env)
     if event=='launch':
         ticket=data.get('ticket')
         if not isinstance(ticket,str) or not re.fullmatch('[a-f0-9-]{36}',ticket):raise ValueError
@@ -322,6 +324,7 @@ def claude_hook(data,env):
         prompt=data.get('prompt')
         if isinstance(prompt,str) and not re.search(r'<(?:task-notification|system-reminder|teammate-message|local-command-[\w-]+)\b',prompt,re.I):
             row['prompt']=prompt
+        elif prompt:row['_prompt_omitted']=True
         # An inherited pair from more than one launcher cannot establish the direct parent.
         upstream(row,'claude',env)
     if event in ('PostToolUse','PostToolUseFailure'):

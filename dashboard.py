@@ -1,8 +1,73 @@
 """Desktop project controls. Only the CLI may change project state."""
 import json,queue,re,threading,time
 
-CLIENT_CONSENT='可选接入 · 记录所选客户端筛查后的提示词和工具事件'
+CLIENT_CONSENT='可选接入 · 记录所选客户端的工具事件。提示词按项目设置记录。'
 CLIENT_NOTE='Kimi 和 ZCode 仅从启用后读取本项目事件。'
+PROMPT_NOTICE='关闭提示词记录会暂停本项目的会话清洗和草稿发送。重新开启后，关闭期间收到的会话不会自动恢复为可分享。'
+
+def capture_rows(base,optional,extensions):
+    """Filter the initial top-level preview without probing the filesystem again."""
+    if not extensions:return base
+    return sorted(base+[(name,False) for name,suffix in optional.items() if suffix in extensions])
+
+def capture_args(prompts,extensions):
+    return ([] if prompts else ['--no-prompts'])+['--extension='+ext for ext in extensions]
+
+class CapturePicker:
+    """Shared by the installer and Add Project. Never auto-select an optional file."""
+    def __init__(self,parent,listing,tr,scope,changed=None,enabled=True):
+        import tkinter as tk
+        from tkinter import ttk
+        self.listing=listing
+        self.changed=changed
+        self.rows=[]
+        self.base=[]
+        self.optional={}
+        self.prompts=tk.BooleanVar(parent,value=True)
+        self.types={}
+        if not enabled:return
+        box=ttk.Frame(parent)
+        box.pack(fill='x',pady=(2,3))
+        bar=ttk.Frame(box)
+        bar.pack(fill='x')
+        notice=ttk.Label(box,text=tr(PROMPT_NOTICE),style='Small.TLabel',wraplength=540)
+        notice.original=PROMPT_NOTICE
+        def explain():
+            if self.prompts.get():notice.pack_forget()
+            else:notice.pack(anchor='w',padx=4,pady=(2,0))
+        check=ttk.Checkbutton(bar,text=tr('记录筛查后的提示词'),variable=self.prompts,command=explain)
+        check.original='记录筛查后的提示词'
+        check.pack(side='left',padx=(0,10))
+        button=ttk.Menubutton(bar,text=tr('更多文件类型'))
+        button.original='更多文件类型'
+        button.pack(side='left')
+        menu=tk.Menu(button,tearoff=False)
+        button.configure(menu=menu)
+        self.summary=ttk.Label(bar,style='Small.TLabel')
+        self.summary.pack(side='left',padx=5)
+        for suffix in scope.OPTIONAL_SUFFIXES:
+            flag=tk.BooleanVar(bar,value=False)
+            self.types[suffix]=flag
+            menu.add_checkbutton(label=suffix,variable=flag,command=self.refresh)
+    def extensions(self):
+        return [suffix for suffix,flag in self.types.items() if flag.get()]
+    def picked(self):
+        return [self.rows[i] for i in self.listing.curselection()]
+    def load(self,base,optional,recommended):
+        self.base,self.optional=base,optional
+        self.refresh([base[i] for i in recommended(base)])
+    def refresh(self,selected=None):
+        picked=set(self.picked() if selected is None else selected)
+        extensions=self.extensions()
+        if self.types:self.summary.configure(text='  '.join(extensions))
+        self.rows=capture_rows(self.base,self.optional,extensions)
+        self.listing.delete(0,'end')
+        for i,(name,folder) in enumerate(self.rows):
+            self.listing.insert('end',name+('/' if folder else ''))
+            if (name,folder) in picked:self.listing.selection_set(i)
+        if self.changed:self.changed()
+    def args(self):
+        return capture_args(self.prompts.get(),self.extensions())
 
 def client_choices(parent,tr,catalog,optional=True):
     """One opt-in layout for first install and subsequent projects."""
@@ -48,7 +113,9 @@ def clients_panel(parent,row,run,cli,tr,refresh,catalog):
         return win
     enabled=set(row['optionalClients'])
     seen=row.get('clientEvents',{})
-    note(tr('开关只决定此项目是否记录筛查后的提示词和工具事件。最近事件只表示曾收到数据，无法确认当前连接。'))
+    note(tr('开关决定此项目接收哪些客户端的事件。最近事件只表示曾收到数据，无法确认当前连接。'))
+    if 'promptRecording' in row:note(tr('提示词记录已开启' if row['promptRecording'] else '提示词记录已关闭'))
+    if row.get('promptRecording') is False:note(tr(PROMPT_NOTICE))
     if row['sync']:note(tr('本项目已开启私有同步，留档中的提示词也会同步。'))
     note(tr(CLIENT_NOTE))
     opts={}
@@ -269,7 +336,8 @@ def overview(parent,rows,current,states,tr,select):
     ttk.Label(headline,text=name,style='Name.TLabel').pack(side='left',fill='x',expand=True)
     change=row.get('lastChange')
     meta=tr('文件数')+'  '+str(row['files'])+'    ·    '+tr('私有同步' if row['sync'] else '仅本地')
-    if change and not row.get('captureBlocked'):meta+='    ·    '+tr('最近留档')+'  '+time.strftime('%m-%d %H:%M',time.localtime(change))
+    if row.get('promptRecording') is False:meta+='    ·    '+tr('提示词记录已关闭')
+    if change and (not row.get('captureBlocked') or row.get('isolated')):meta+='    ·    '+tr('最近留档')+'  '+time.strftime('%m-%d %H:%M',time.localtime(change))
     ttk.Label(body,text=meta,style='Meta.TLabel').pack(anchor='w',pady=(6,0))
     return controls,body
 
@@ -345,8 +413,14 @@ def privacy_panel(parent,row,run,cli,tr):
     states={'clear':'拦截已解除。','changed':'待保存的文件已变化，请刷新项目。','paused':'项目已暂停，未读取源码。',
             'blocked':'本次变动未入档','scanner':'外部扫描器已拦截，未保存匹配内容或位置。','unavailable':'无法安全核对'}
     kinds={'home':'本机路径','email':'电子邮件地址','phone':'电话号码','secret':'疑似凭据','binary':'编码或二进制数据',
-           'personal':'个人资料','account':'本机账户名','filename':'文件名含敏感内容'}
-    ttk.Label(box,text=tr(states[result['state']]),wraplength=500).pack(anchor='w')
+           'personal':'个人资料','account':'本机账户名','filename':'文件名含敏感内容','scanner':'Gitleaks'}
+    isolated=result.get('isolated',row.get('isolated',0))
+    text=tr(states[result['state']])
+    if isolated and result['state']=='blocked':
+        text=tr('部分留档 · 已隔离 {count} 个文件').format(count=isolated)
+    ttk.Label(box,text=text,wraplength=500).pack(anchor='w')
+    if isolated and result['state'] in ('blocked','scanner'):
+        ttk.Label(box,text=tr('已隔离文件的新内容未入档，历史版本仍保留。'),wraplength=500).pack(anchor='w',pady=4)
     if result['state']=='blocked':
         stats=tr('待保存 {pending} 个文件，已核对 {checked} 个新增或修改的文件。').format(**result)
         ttk.Label(box,text=stats,style='Small.TLabel',wraplength=500).pack(anchor='w',pady=5)
@@ -362,6 +436,23 @@ def privacy_panel(parent,row,run,cli,tr):
               wraplength=500,style='Small.TLabel').pack(anchor='w',pady=5)
     ttk.Button(box,text=tr('关闭'),command=win.destroy).pack(anchor='e')
     return win
+
+def step_numbers(ids):
+    sample=', '.join('#'+str(n) for n in ids[:12])
+    return '  '+sample+(' …' if len(ids)>12 else '') if ids else '  —'
+
+def capture_notes(data,tr):
+    """Preview numbers are archive positions. Verification numbers are local to the report."""
+    if data.get('capture')=='unknown':return tr('这个报告的留档完整性未知。')
+    if data.get('capture')!='partial':return ''
+    notes=[]
+    if data.get('base_capture')=='partial':notes.append(tr('基线仅部分留档'))
+    if data.get('partial_steps'):notes.append(tr('部分快照')+step_numbers(data['partial_steps']))
+    notes.append(tr('部分文件可能缺失或保留旧版。'))
+    if data.get('materialized'):
+        if data.get('selected_capture')=='partial':notes.append(tr('还原的是部分快照。'))
+        elif data.get('selected_capture')=='complete':notes.append(tr('还原的快照在留档范围内完整。'))
+    return '\n'.join(notes)
 
 def preview_panel(parent,row,run,cli,tr):
     """No file writes. Show project step numbers rather than leaking context across tasks."""
@@ -379,12 +470,11 @@ def preview_panel(parent,row,run,cli,tr):
         if not 0<=i<len(tasks):return
         details.configure(text='')
         data=json.loads(run(cli,'--project',row['name'],'report','--task',tasks[i]['id'],'--preview'))
-        def numbers(key):
-            ids=data[key]
-            sample=', '.join('#'+str(n) for n in ids[:12])
-            return '  '+sample+(' …' if len(ids)>12 else '') if ids else '  —'
-        lines=[tr(k)+numbers(v) for k,v in [('所选步骤','steps'),('隐藏步骤','hidden'),('省略补丁','omitted')]]
-        lines.append(tr('有缺口，无法独立重放。' if not data['standalone_possible'] else '范围连续，尚未实际重放。'))
+        lines=[tr(k)+step_numbers(data[v]) for k,v in [('所选步骤','steps'),('隐藏步骤','hidden'),('省略补丁','omitted')]]
+        if notes:=capture_notes(data,tr):lines.append(notes)
+        if not data['standalone_possible']:lines.append(tr('有缺口，无法独立重放。'))
+        elif data.get('capture')=='partial':lines.append(tr('步骤连续，仅可重放已留档的源码。尚未实际重放。'))
+        else:lines.append(tr('范围连续，尚未实际重放。'))
         details.configure(text='\n\n'.join(lines))
     if tasks:
         picker.current(len(tasks)-1)
@@ -400,8 +490,10 @@ def add_panel(parent,root,projects,choices,recommended,scope,run,cli,tr,select,c
     import tkinter as tk
     from tkinter import ttk,messagebox
     stat=root.stat()
-    rows=choices(root)
-    if not rows:raise ValueError(tr('没有找到可记录的源码，请重新选择。'))
+    supported='promptRecording' in projects.get('default',{})
+    optional={}
+    rows=choices(root,optional if supported else None)
+    if not rows and not optional:raise ValueError(tr('没有找到可记录的源码，请重新选择。'))
     win,box=modal(parent,tr('添加项目…'))
     ttk.Label(box,text=str(root),wraplength=480).pack(anchor='w',pady=4)
     ttk.Label(box,text=tr('项目短名（小写字母开头，最多 32 个字符）')).pack(anchor='w')
@@ -415,7 +507,8 @@ def add_panel(parent,root,projects,choices,recommended,scope,run,cli,tr,select,c
         number+=1
         proposal=f'{base}-{number}'
     name.insert(0,proposal)
-    ttk.Label(box,text=tr('仅记录所选内容。项目钩子需单独勾选，默认关闭。'),wraplength=500).pack(anchor='w',pady=4)
+    hint='仅记录所选内容。项目钩子需单独勾选，默认关闭。' if rows else '请在「更多文件类型」中选择后缀。'
+    ttk.Label(box,text=tr(hint),wraplength=500).pack(anchor='w',pady=4)
     area=ttk.Frame(box)
     area.pack(fill='both',expand=True)
     listing=tk.Listbox(area,selectmode='multiple',exportselection=False,height=7)
@@ -423,27 +516,29 @@ def add_panel(parent,root,projects,choices,recommended,scope,run,cli,tr,select,c
     listing.configure(yscrollcommand=scroll.set)
     scroll.pack(side='right',fill='y')
     listing.pack(side='left',fill='both',expand=True)
-    for item,directory in rows:listing.insert('end',item+('/' if directory else ''))
-    for i in recommended(rows):listing.selection_set(i)
+    picker=CapturePicker(box,listing,tr,scope,enabled=supported)
+    picker.load(rows,optional,recommended)
     opts=client_choices(box,tr,catalog,'optionalClients' in projects.get('default',{}))
     def submit():
         project=name.get().strip()
         if not re.fullmatch('[a-z][a-z0-9_-]{0,31}',project) or project in projects:
             raise ValueError(tr('请使用未占用的小写项目短名。'))
-        picked=[rows[i] for i in listing.curselection()]
+        picked=picker.picked()
         if not picked:raise ValueError(tr('请至少选择一个源码目录或文件'))
         flags=[k for k,v in opts.items() if v.get()]
         detail=project+'\n'+str(root)+'\n\n'+tr('记录范围')+' · '+str(len(picked))+'\n'
         detail+=', '.join(n+('/' if directory else '') for n,directory in picked[:12])
         if len(picked)>12:detail+=' …'
+        if picker.extensions():detail+='\n'+tr('更多文件类型')+' · '+', '.join(picker.extensions())
         detail+='\n'+tr('项目客户端')+' · '+(', '.join(flags) or '—')+'\n'+tr('仅本地')
+        if supported:detail+=' · '+tr('提示词记录已开启' if picker.prompts.get() else '提示词记录已关闭')
         if not messagebox.askyesno(tr('确认添加项目'),detail,parent=win,default='no'):return
         stamp=scope.selection_stamp(root,picked,[stat.st_dev,stat.st_ino])
         submit_button.configure(state='disabled')
         win.update_idletasks()
         try:
             run(cli,'projects','add',project,root,'--selection-check',stamp,*('--scope='+n for n,_ in picked),
-                *('--'+key for key in flags))
+                *('--'+key for key in flags),*picker.args())
         finally:submit_button.configure(state='normal')
         win.destroy()
         select(project)

@@ -1,0 +1,32 @@
+# 参与 TrailHistory 开发
+
+文档改进、可复现的问题和小范围修复都欢迎。提交前请阅读[许可条款](LICENSE)。可能泄露数据或绕过授权的问题请按[安全报告指引](SECURITY.md)私下反馈。
+
+## 第一次运行
+
+在可信的完整源码目录运行。准备 Python 3.10 或更新版本、支持 `git init -b` 的 Git 和支持 `dir` 的 [Gitleaks](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)，把三个命令加入 `PATH`。CI 使用 Python 3.13 和 Gitleaks 8.30.1。无需安装 TrailHistory、登录账号、配置模型或执行 `pip install`。
+
+```sh
+python3 -IB dev.py
+```
+
+Windows 可用 `py -3.13 -IB dev.py`。如提示缺少依赖，在同一终端核对 `git --version` 和 `gitleaks version`。
+
+默认快检核对发行信息、提示词隐私、质量报告和源码选择。涉及留档的测试使用临时账号目录、合成项目和本地 Git。请勿在源码目录创建真实的 `settings.json`。测试隔离不能防止恶意代码，运行外来分支前请先审阅改动。
+
+## 定位问题
+
+以质量报告为例，修改前先复现，修改后用同一条命令检查。可以指定模块、类或单个用例。
+
+```sh
+python3 -IB dev.py test_quality.Signals
+python3 -IB dev.py test_quality test_privacy
+```
+
+macOS 完整回归用 `python3 -IB test_suite.py`。改动客户端桥接、安装器或重放流程时，请参考[开发和许可](README.md#开发和许可)选择对应测试。拉取请求和向 `main` 推送会触发 Linux 快检。向 `feature/portable-runtime` 推送会触发三平台、六个方向的跨平台重放及其他完整检查。快检通过只说明所选用例通过。
+
+## 提交改动
+
+- 问题报告请写明系统、版本和构建号，给出最短的合成复现步骤、预期结果和实际结果。
+- 一次拉取请求解决一个问题，说明变更原因、影响范围、运行过的命令与结果，以及未测的平台或场景。修复缺陷时附上能复现的回归测试。
+- 不提交真实会话、提示词、私有源码、设置、凭据、留档或导出的报告。日志和截图请只保留经过核对的必要片段。

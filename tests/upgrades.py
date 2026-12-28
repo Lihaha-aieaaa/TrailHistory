@@ -166,8 +166,11 @@ def trial(src,prior,version,mode):
         wait(lambda:read(extra/'last.json')['head']!=second_head)
         rows=json.loads(cli('projects','list','--json'))
         assert all(row['counts'] is not None and not row['sync'] for row in rows)
+        assert all(row['promptRecording'] is True and row['extensions']==[] for row in rows)
         assert len(rows)==2 and not list(store.glob('*.issue')) and not list(extra.glob('*.issue'))
-        print(version,'to',target,mode,'kept code, prompts, hooks, project scopes, policy, pause and live capture',flush=True)
+        old_build=read(prior/'manifest.json').get('build',1)
+        print(version,'build',old_build,'to',target,'build',expected_build,mode,
+              'kept code, prompts, hooks, project scopes, policy, pause and live capture',flush=True)
     finally:
         cli('stop')
         run(store/'setup.py','uninstall')
@@ -183,7 +186,8 @@ def main(src,jobs):
                            ('1.0.0-rc.5','3f7efb635fb81b9f7a585d1bf340c1e49b6e5bf2'),
                            ('1.0.0-rc.5','1df102da22eda48247ebd5e574060049afba8a7b'),
                            ('1.0.0-rc.5','0ce9097e6824fdf706f7171924f101322d9e6358'),
-                           ('1.0.0-rc.5','e83e60546ca1efbef9f02523522786bb66ffc9d1')]
+                           ('1.0.0-rc.5','e83e60546ca1efbef9f02523522786bb66ffc9d1'),
+                           ('1.0.0-rc.5','43e308c29faf6b9cc2aa849676eeb3e5e566287f')]
     def check(entry):
         version,commit=entry
         with tempfile.TemporaryDirectory() as tmp:

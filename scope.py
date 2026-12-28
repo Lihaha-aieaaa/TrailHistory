@@ -1,6 +1,32 @@
 """One source selection for file discovery, hook routing and optional client readers."""
-import hashlib,json,os,stat,unicodedata
+import argparse,hashlib,json,os,stat,unicodedata
 from pathlib import Path
+
+OPTIONAL_SUFFIXES=('.java','.kt','.kts','.rb','.php','.sql','.md','.yaml','.yml')
+
+def extra_suffixes(cfg):
+    """Only new projects can opt in. A malformed policy must not expand scope."""
+    values=cfg.get('extensions',[])
+    if not isinstance(values,list) or any(item not in OPTIONAL_SUFFIXES for item in values):
+        raise ValueError('Invalid optional file extensions')
+    return frozenset(values)
+
+def add_options(parser):
+    parser.add_argument('--selection-check',help=argparse.SUPPRESS)
+    parser.add_argument('--scope',action='append',required=True,help='One top-level source folder or file. Repeatable.')
+    parser.add_argument('--exclude-file',action='append',help='Exclude an exact file under a selected folder, e.g. src/local.py')
+    parser.add_argument('--extension',dest='extensions',action='append',choices=OPTIONAL_SUFFIXES,
+                        help='Include this file type within the selected scope. Repeatable.')
+    parser.add_argument('--no-prompts',action='store_true',
+                        help='Skip prompt text and pause session redaction and draft sending. Sessions received while disabled stay excluded from sharing.')
+
+def configure(cfg,args):
+    if args.extensions:cfg['extensions']=sorted(extra_suffixes(vars(args)))
+    exclusions(cfg,args.exclude_file)
+
+def has_local_only_prompts(r):
+    """On first sync only, search reachable commit messages without returning their contents."""
+    return bool(r.git('log','-1','--format=%H','--fixed-strings','--grep=scope=local_only','main'))
 
 def selection_stamp(root,rows,identity=None):
     """Bind UI choices to the previewed project and entry types, not to file contents."""

@@ -118,6 +118,12 @@ def exercise(exe,base,server,codex=None):
     log=cmd(shutil.which('git'),'--git-dir='+str(store/'history.git'),'log','--format=%B','main')
     assert 'node --check exit=1' in log and 'node --check exit=0' in log and 'Retry the parser' in log,log
     assert 'The parser check has finished' not in log
+    # Inspect what the user sees for each source version, not just the log text.
+    rows=json.loads(cmd(*cli,'timeline','archive','--lang','en'))['rows']
+    assert len(rows)==3 and rows[0]['state_text'].endswith('1 check passed')
+    assert rows[1]['state_text'].endswith('1 check failed') and rows[2]['state_text'].endswith('No checks')
+    assert any('exit=1' in s['result'] for s in rows[1]['steps'])
+    assert any('exit=0' in s['result'] for s in rows[0]['steps'])
     def check_original(n):
         cmd(sys.executable,'-IB','-c',"""
 import sys,json

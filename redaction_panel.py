@@ -122,7 +122,7 @@ def document_tab(tabs,tr,filename,body,*,private=False):
     return jump
 
 
-def assistance(local,tr,api,reader_api,reader,report,index,summary,preview,show_line):
+def assistance(local,tr,api,reader_api,reader,report,index,summary,preview,show_line,*,batch,authorize):
     """Model replies can only populate this opt-in, unchecked list of local candidates."""
     import tkinter as tk
     from tkinter import ttk,messagebox,simpledialog
@@ -140,24 +140,144 @@ def assistance(local,tr,api,reader_api,reader,report,index,summary,preview,show_
         handoff.configure(text=tr('已复制复核摘要'))
         receive.configure(state='normal')
         state.set(tr('只粘贴本次返回的 JSON。没有自动调用模型。'))
+    def start_batch():
+        nonlocal packet
+        packet=None
+        receive.configure(state='disabled')
+        handoff.configure(text=tr('复制给模型的复核摘要'))
+        state.set('')
+        def approved(selected,content):
+            nonlocal packet
+            page.clipboard_clear()
+            page.clipboard_append(content)
+            packet=selected
+            receive.configure(state='normal')
+            state.set(tr('已复制所选文字。粘贴给信任的模型，再导入其 JSON。'))
+        batch_dialog(page,tr,batch,reader,summary,authorize,approved)
     def receive_reply():
-        raw=simpledialog.askstring(tr('导入模型建议'),tr('在此粘贴模型返回的 JSON。只接受本次摘要中的代号，不执行指令。'),parent=page)
+        if not packet:return
+        selected=packet['format']==batch.BATCH
+        hint=('请粘贴本批次的 mask-plan JSON。只接受行号和位置，不执行指令。' if selected else
+              '在此粘贴模型返回的 JSON。只接受本次摘要中的代号，不执行指令。')
+        raw=simpledialog.askstring(tr('导入模型建议'),tr(hint),parent=page)
         if raw is None:return
-        try:codes=api.parse(raw,packet)
+        try:
+            if selected:codes,choices=batch.parse(raw,packet)
+            else:codes,choices=api.parse(raw,packet),catalog
         except ValueError:
             messagebox.showerror(tr('导入模型建议'),tr('建议格式错误、已过期或包含未知代号。未修改。'),parent=page)
             return
         if not codes:
             state.set(tr('模型没有提议遮盖项目，仍需本人逐行确认。'))
             return
-        choose_advice(page,tr,codes,catalog,preview,show_line)
+        choose_advice(page,tr,codes,choices,preview,show_line)
     handoff=ttk.Button(row,text=tr('复制给模型的复核摘要'),style='Inline.TButton',width=0,command=copy)
     handoff.pack(side='left')
+    ttk.Button(row,text=tr('选几行给模型…'),style='Inline.TButton',width=0,command=start_batch).pack(side='left',padx=5)
     receive=ttk.Button(row,text=tr('导入模型建议'),state='disabled',style='Inline.TButton',width=0,command=receive_reply)
     receive.pack(side='left',padx=5)
     state=tk.StringVar(row,value=tr('代号和统计，最多 100 项。'))
-    ttk.Label(row,textvariable=state,style='Small.TLabel',wraplength=300).pack(side='left',padx=3)
+    ttk.Label(local,textvariable=state,style='Small.TLabel',wraplength=540).pack(anchor='w',pady=(0,3))
     if not catalog:handoff.configure(state='disabled')
+
+def batch_dialog(page,tr,batch,reader,summary,authorize,approved):
+    """A selection is ephemeral. Cancelling, typing or closing invalidates the preview."""
+    import queue,threading
+    import tkinter as tk
+    from tkinter import ttk
+    from tkinter.scrolledtext import ScrolledText
+    w=tk.Toplevel(page)
+    w.title(tr('只授权选中的清洗副本行'))
+    w.transient(page)
+    w.grab_set()
+    w.geometry(f'{min(816,w.winfo_screenwidth()-72)}x{min(610,w.winfo_screenheight()-98)}')
+    box=ttk.Frame(w,padding=14)
+    box.pack(fill='both',expand=True)
+    timer=None
+    selected=None
+    def cancel(_=None):
+        if timer is not None:w.after_cancel(timer)
+        w.destroy()
+        page.grab_set()
+    w.protocol('WM_DELETE_WINDOW',cancel)
+    w.bind('<Escape>',cancel)
+    ttk.Label(box,text=tr('输入清洗副本行号，逗号分隔。例如 2, 5。限 20 行、合计 16000 字。'),wraplength=540).pack(anchor='w')
+    row=ttk.Frame(box)
+    row.pack(fill='x',pady=6)
+    lines=tk.StringVar(w)
+    field=ttk.Entry(row,textvariable=lines,exportselection=False)
+    field.pack(side='left',fill='x',expand=True)
+    check=tk.BooleanVar(w,False)
+    notice=tk.StringVar(w)
+    footer=ttk.Frame(box)
+    footer.pack(side='bottom',fill='x',pady=(6,0))
+    ttk.Button(footer,text=tr('取消'),command=cancel).pack(side='left')
+    def invalidate(*_):
+        nonlocal selected
+        selected=None
+        check.set(False)
+        accept.configure(state='disabled')
+        copy.configure(state='disabled')
+        notice.set('')
+        text.configure(state='normal')
+        text.delete('1.0','end')
+        text.configure(state='disabled')
+    def view():
+        nonlocal selected
+        invalidate()
+        try:
+            packet=batch.selection(reader,lines.get(),summary)
+            content=batch.prompt(packet,tr)
+        except ValueError:
+            notice.set(tr('仅选用户、助手或工具的可见文字行，请检查行号和长度。'))
+            return
+        selected=packet,content
+        text.configure(state='normal')
+        # Keep long JSON rows responsive on macOS. Offset calculation uses unmodified text.
+        text.insert('end',content)
+        text.configure(state='disabled')
+        accept.configure(state='normal')
+    def commit():
+        nonlocal timer
+        if not selected or not check.get() or timer is not None:return
+        packet,content=selected
+        for control in (accept,field,preview,copy):control.configure(state='disabled')
+        notice.set(tr('正在核对授权与副本…'))
+        done=queue.SimpleQueue()
+        def verify():
+            try:done.put(authorize(packet) is True)
+            except Exception:done.put(False)
+        def poll():
+            nonlocal timer
+            if done.empty():
+                timer=w.after(60,poll)
+                return
+            timer=None
+            if done.get() and selected==(packet,content) and check.get():
+                cancel()
+                approved(packet,content)
+                return
+            invalidate()
+            field.configure(state='normal')
+            preview.configure(state='normal')
+            notice.set(tr('本次选择已失效，请重新核对。'))
+        threading.Thread(target=verify,daemon=True).start()
+        timer=w.after(60,poll)
+    preview=ttk.Button(row,text=tr('仅预览'),command=view)
+    preview.pack(side='right',padx=(8,0))
+    copy=ttk.Button(footer,text=tr('同意并复制本批次'),state='disabled',command=commit)
+    copy.pack(side='right')
+    ttk.Label(box,text=tr('下方是将复制的全部内容。清洗可能漏掉隐私，剪贴板可能同步到其他设备。粘贴给云端模型会把文字交给服务商。'),
+              wraplength=580,justify='left').pack(anchor='w',pady=(3,6))
+    accept=ttk.Checkbutton(box,variable=check,state='disabled',text=tr('我已逐行核对，同意仅复制这批文字给我选择的模型。'),
+                           command=lambda:copy.configure(state='normal' if selected and check.get() else 'disabled'))
+    accept.pack(side='bottom',anchor='w',pady=(3,0))
+    ttk.Label(box,textvariable=notice,wraplength=540).pack(side='bottom',anchor='w')
+    text=ScrolledText(box,width=56,height=8,wrap='char',exportselection=False,state='disabled')
+    text.pack(fill='both',expand=True)
+    lines.trace_add('write',invalidate)
+    field.focus_set()
+    return w
 
 def choose_advice(page,tr,codes,catalog,preview,show_line):
     import tkinter as tk

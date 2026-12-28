@@ -5,6 +5,46 @@ import cleanup,recorder as r,replay,report,share,test_recorder,versions
 from test_segments import interactive,old_reset
 
 class Analysis(unittest.TestCase):
+    def test_partial_capture_cannot_bind_checks_or_ci_to_a_version(self):
+        import timeline
+        from test_activity import step
+        partial=step(1,files=['M\tapp.py'],capture='partial')
+        check=step(1,action='test',result='pytest exit=0',capture='complete')
+        events=[partial,check,step(1,tree=2,files=['M\tapp.py']),check]
+        ci={partial['tree']:[dict(run_ref='b'*16,workflow='c'*16,attempt=1,result='success')]}
+        data=versions.analyze(events,{'codex'},ci)
+        first,other,restored=data['versions']
+        self.assertEqual(first['tests'][0]['result'],'unknown')
+        self.assertEqual(first['tests'][0]['exit_code'],0)
+        self.assertEqual(restored['tests'][0]['result'],'passed')
+        self.assertEqual(data['summary']['changes_without_result'],2)
+        self.assertEqual(data['actions'][partial['tree']][0]['versions'],[3])
+        _,strip=timeline.version_select(data)
+        self.assertIn('class="segment warn" data-select="1"',strip)
+        self.assertIn('class="segment ok" data-select="3"',strip)
+        with tempfile.TemporaryDirectory() as tmp:
+            versions.export(Path(tmp),data)
+            with (Path(tmp)/'versions.csv').open() as f:
+                rows=list(csv.DictReader(f))
+            self.assertEqual((rows[0]['passed'],rows[0]['unknown'],rows[0]['actions']),('0','1','0'))
+            self.assertEqual((rows[2]['passed'],rows[2]['actions']),('1','1'))
+
+    def test_version_counts_keep_delayed_and_concurrent_command_exits_separate(self):
+        import timeline
+        from test_activity import step
+        events=[step(1,action='test',result='pytest exit=0',files=['M\tx.py']),
+                step(2,'kimi',action='test',result='pytest exit=0')]
+        data=versions.analyze(events,{'codex','kimi'})
+        self.assertEqual(data['summary']['changes_without_result'],1)
+        self.assertIn('class="segment warn"',timeline.version_select(data)[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            versions.export(Path(tmp),data)
+            with (Path(tmp)/'versions.csv').open() as f:row,=csv.DictReader(f)
+            self.assertEqual((row['passed'],row['unknown']),('0','2'))
+            with (Path(tmp)/'checks.csv').open() as f:commands=list(csv.DictReader(f))
+            self.assertEqual([(c['exit_code'],c['evidence']) for c in commands],
+                             [('0','concurrent_change'),('0','delayed')])
+
     def test_adjacent_only(self):
         def event(tree,source,action,**kw):
             return dict(commit='a'*40,tree=tree*40,source=source,action=action,files=[],**kw)

@@ -1,10 +1,12 @@
 """Offline project history and optional per-step patches for local review."""
-import json,re,time,os,subprocess,tempfile,platform
+import json,re,time,os,subprocess,sys,tempfile,platform
 from pathlib import Path
 
-def history(r,*,local=False,timeline=False,links=None):
+def history(r,*,local=False,timeline=False,links=None,baseline=None):
     signals=r.extension('events')
     originals=r.extension('originals')
+    partial=r.extension('capture').partial
+    partial_commits=set()
     legacy={}
     corrections=r.cached(r.HOME/'verified-results.json',{})
     # The desktop view needs the initial tree and exact per-file identity, in the same log pass.
@@ -18,9 +20,14 @@ def history(r,*,local=False,timeline=False,links=None):
         header,_,changes=row.partition('\x1d')
         ids,tree,ts,subject=header.split('\t',3)
         sha,*parent=ids.split()
+        # Even a baseline omitted from the step list can be the first patch's parent.
+        capture='partial' if partial(subject) else 'complete'
+        if capture=='partial':partial_commits.add(sha)
         match=signals.TITLE.match(subject)
         if not match:continue
-        if match[1]=="baseline" and not timeline:continue
+        if match[1]=='baseline' and not timeline:
+            if baseline is not None:baseline.update(commit=sha,capture=capture)
+            continue
         source,turn,action=match.groups()
         details=subject[match.end():]
         blobs={};files=[]
@@ -39,13 +46,16 @@ def history(r,*,local=False,timeline=False,links=None):
             if parent and change in ('A','M','D'):files.append(change+'\t'+name)
         link=r.relationship(turn,cache=links)
         label=link.get('group','')
-        metadata=dict(commit=sha,parent=parent[0] if parent else None,tree=tree,
+        metadata=dict(commit=sha,parent=parent[0] if parent else None,tree=tree,capture=capture,
+                parent_capture=('partial' if parent[0] in partial_commits else 'complete') if parent else None,
                 utc=time.strftime('%Y-%m-%d %H:%M:%S',time.gmtime(int(ts))),
                 source=source,trigger=source,timestamp=int(ts),round=turn,session=r.fingerprint(link['session']) if link.get('session') else None,
                 mode=link.get('mode','unknown'),parent_session=r.fingerprint(link['parent']) if link.get('parent') else None,
                 call_id=link.get('call_id'),confidence=link.get('confidence'),candidate_parent_round=link.get('candidate_parent_round'),
                 candidate_parent_session=link.get('candidate_parent_session'),task=label,trace=link.get('trace'),edge=link.get('edge'),depth=link.get('depth',0),
                 parent_agent=link.get('parent_agent') or None,parent_round=link.get('parent_round') or None,action=action,files=files)
+        if local and isinstance(reason:=link.get('prompt_reason'),str) and reason in r.extension('prompt_policy').REASONS:
+            metadata['prompt_reason']=reason
         if timeline:metadata['blobs']=blobs
         if local and timeline and link.get('agent')==source and link.get('reported_model'):
             value=link['reported_model']
@@ -109,14 +119,16 @@ def baseline(r,path,obj):
     info=dict(export_host=dict(system=platform.system(),system_version=platform.release(),arch=platform.machine(),
               python=platform.python_version(),git=r.execute([r.GIT,'--version'])),
               format=replay.INVENTORY,source=source,runtime_verified=False,
+              capture=obj['capture'],base_capture=obj['base_capture'],partial_steps=obj['partial_steps'],
               baseline_locks=lockfiles('baseline'),final_locks=lockfiles('final'),
               omitted=['Untracked assets, private settings, installed dependencies and external services'],
               notice='Export host only. Runtime and test reproducibility are unverified.')
+    if obj['capture']=='partial':info['omitted'].append(replay.PARTIAL_WARNING)
     (path/'environment.json').write_text(json.dumps(info,indent=2)+'\n')
     (path/'replay.py').write_bytes(Path(__file__).with_name('replay.py').read_bytes())
     license_file=Path(__file__).with_name('LICENSE')
     if license_file.exists():(path/'LICENSE-TrailHistory').write_bytes(license_file.read_bytes())
-    obj.update(source_replay=True,notice='Contains tracked baseline sources and patches. No full conversations or runtime environment.')
+    obj.update(source_replay=True,notice='Contains the archived baseline and patches. No full conversations or runtime environment.')
 
 def export_parent(r,out):
     """Do not feed exported source and reports into a monitored working tree."""
@@ -145,7 +157,7 @@ def selection(r,events,group=None,task_id=None):
             rows.append(dict(e,patch_omitted='interleaved_file') if names & foreign else e)
         else:
             foreign.update(names)
-            rows.append(dict(commit=e['commit'],tree=e['tree'],parent=e['parent'],utc=e['utc'],
+            rows.append(dict(commit=e['commit'],tree=e['tree'],parent=e['parent'],utc=e['utc'],capture=e['capture'],
                         source='other',trigger='other',action='gap',round='local',session=None,parent_session=None,
                         task='',mode='unknown',files=[],unconfirmed=True,attribution='unknown'))
     return start,rows
@@ -157,9 +169,11 @@ def preview(r,group=None,task_id=None):
     def positions(key):return [n for n,e in enumerate(rows,start) if e.get(key)]
     hidden=positions('unconfirmed')
     omitted=positions('patch_omitted')
+    retained=not rows[0]['parent'] and start==1 and (r.HOME/'history.git/shallow').is_file()
+    coverage=r.extension('replay').coverage(rows,first=start,retained_start=retained)
     return dict(steps=[n for n,e in enumerate(rows,start) if not e.get('unconfirmed')],
                 hidden=hidden,omitted=omitted,standalone_possible=not (hidden or omitted) and
-                bool(rows[0]['parent'] or (start==1 and (r.HOME/'history.git/shallow').exists())))
+                bool(rows[0]['parent'] or retained),**coverage)
 
 def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=None):
     if group and not re.fullmatch('[a-zA-Z0-9_-]{1,24}',group):raise ValueError('invalid task')
@@ -170,7 +184,8 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
         r.extension('storage').guard(r)
         with r.lock('capture.lock'):
             actions=r.extension('actions')
-            events=history(r,local=auto)
+            initial={}
+            events=history(r,local=auto,baseline=initial)
             evidence=actions.evidence(r)
             revision=r.cached(r.HOME/'graph.json',{}).get('revision',0)
             if auto:head=r.reconcile()['head']
@@ -188,15 +203,18 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
         assessment=quality.assess(events,data,task_data)
         info=dict(build=running_build if auto and running_build else r.build_id(),analysis=data['summary'],
                   history_trimmed=(r.HOME/'trimmed.json').is_file())
+        replay=r.extension('replay')
         if auto:
             # Local hints are intentionally absent from the evidence model and all exports.
             try:r.extension('associations').decorate(r,events)
             except (OSError,ValueError,TypeError,RecursionError) as exc:r.notice('association',exc)
             with tempfile.TemporaryDirectory(dir=r.HOME) as tmp:
                 path=Path(tmp)
-                obj=dict(trailhistory_version=r.VERSION,steps=events,base=events[0]['parent'] if events else None,head=head,
-                         complete_range=not (r.HOME/'history.git/shallow').exists())
+                obj=dict(trailhistory_version=r.VERSION,steps=events,base=events[0]['parent'] if events else initial.get('commit'),head=head,
+                         complete_range=not (r.HOME/'history.git/shallow').exists() and not any(e.get('unconfirmed') for e in events))
                 obj.update(info)
+                if group:obj['first_archive_step']=first
+                obj.update(replay.coverage(events,initial=initial.get('capture')))
                 r.extension('timeline').document(path,obj,None,True,data,r.extension('languages'),task_data,assessment,r.extension('artwork').mark())
                 r.scan(path)
                 # Never resurrect a forgotten association or overwrite a newer
@@ -209,12 +227,14 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
         out.mkdir(mode=0o700,parents=True,exist_ok=True)
         prefix=('task-'+task_id if task_id else 'group-'+group if group else 'project')
         dest=out/(prefix+'-'+events[-1]['commit'][:10]+('-v10-'+info['build']+'-'+str(revision)+('-source' if standalone else '')))
-        replay=r.extension('replay')
-        if dest.exists() or replay.is_link(dest):
-            if standalone:replay.receipt(dest,executable=r.GIT,reuse=True)
-            else:replay.checked_files(dest,reuse=True,standalone=False)
+        def finish(result):
+            if result['capture']=='partial':print(replay.PARTIAL_WARNING,file=sys.stderr)
             print(dest/'index.html')
             return dest
+        if dest.exists() or replay.is_link(dest):
+            if standalone:return finish(replay.receipt(dest,executable=r.GIT,reuse=True))
+            replay.checked_files(dest,reuse=True,standalone=False)
+            return finish(replay.coverage(events))
         with tempfile.TemporaryDirectory(dir=out) as temp:
             path=Path(temp)/'review';path.mkdir()
             for n,e in enumerate(events,1):
@@ -239,10 +259,12 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
                 roots=(r.HOME/'history.git/shallow').read_text(encoding='ascii').splitlines()
                 if roots==[start] and not any(e.get('unconfirmed') for e in events):
                     obj.update(format=5,base=start,retained_start=True,complete_range=True)
+            obj.update(replay.coverage(events,retained_start=obj.get('retained_start',False)))
             versions.export(path,data)
             tasks.export(path,task_data)
             quality.export(path,assessment)
             if standalone:baseline(r,path,obj)
+            if obj['capture']=='partial':obj['notice']+=' '+replay.PARTIAL_WARNING
             (path/'timeline.json').write_text(json.dumps(obj,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
             r.extension('timeline').document(path,obj,group,False,data,r.extension('languages'),task_data,assessment,r.extension('artwork').mark())
             checks={f.name:replay.digest(f) for f in path.iterdir()}
@@ -250,5 +272,4 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
             if standalone:replay.verify(path,executable=r.GIT)
             r.scan(path)
             path.rename(dest)
-        print(dest/'index.html')
-        return dest
+        return finish(obj)

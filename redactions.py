@@ -182,7 +182,7 @@ def configure(r,mode,threshold,*,local_only=False):
             data.update(mode=mode,threshold=threshold)
 
 def eligible(link):
-    return (link.get('agent')=='codex' and link.get('closed') is True and
+    return (not link.get('share_blocked') and link.get('agent')=='codex' and link.get('closed') is True and
             link.get('edge')=='root' and link.get('confidence')=='independent' and
             link.get('mode') in ('cli','desktop/IDE') and not any(link.get(k) for k in
             ('retrospective','end_only','interrupted','parent','parent_round','parent_agent',
@@ -192,7 +192,7 @@ def eligible(link):
 
 def closed(r,link):
     # Called only for a recorded Stop. Coalesce all turns of a single session.
-    if not eligible(link) or not (r.HOME/STATE).is_file():return
+    if not eligible(link) or not (r.HOME/STATE).is_file() or r.extension('prompt_policy').disabled(r):return
     with edit(r) as data:
         if data['mode']=='off' or link['time']<=data['enabled'] or data.get('root_id')!=identity(r):return
         key=r.fingerprint(link['session'])
@@ -254,7 +254,7 @@ def tick(r):
     if not (r.HOME/STATE).is_file() or not r.scope.active(r):return
     # Even a manual job or the last item can lose its worker while the UI is closed.
     preview=status(r)
-    if preview['job'] or preview['mode']=='off' or not preview['pending']:return
+    if preview['job'] or preview['mode']=='off' or not preview['pending'] or r.extension('prompt_policy').disabled(r):return
     # Avoid a new child every minute during a long job in a different project.
     if not any(now()-v['time']>=QUIET for v in preview['pending'].values()):return
     try:
@@ -313,7 +313,7 @@ def auto_source(r,link,share,job):
     return path
 
 def active(r,data,job):
-    return (data['mode']!='off' and data.get('root_id')==identity(r) and
+    return (data['mode']!='off' and not r.extension('prompt_policy').disabled(r) and data.get('root_id')==identity(r) and
             job['enabled']==data['enabled'] and job['local_only']==data.get('local_only',False) and
             r.scope.active(r) and r.extension('adapters').enabled('codex',r.CFG))
 

@@ -6,6 +6,9 @@ def require(ok,msg):
     if not ok:raise ValueError(msg)
 
 SITE='https://commontraces.org'
+# An external edit may remove a refusal. Only rebind changed text when the
+# unedited copy already passed the same veto rules. No original text is cached.
+REFUSAL_POLICY='v1'
 WHEEL='https://files.pythonhosted.org/packages/83/86/24baa8da8e241627cf612fa4182d852348d737846094f16689a47ec04ab9/commontraces-0.4.9-py3-none-any.whl'
 SHA='a74959184b9e4175402de7b3dddba4ec9d8fe3bcafa5a5a13428f24df326e427'
 TOOLS=Path.home()/'.local/share/trail-history-tools'
@@ -156,13 +159,14 @@ def rows(r):
         if (r.accepts_directory(folder) and permitted(folder,cfg) and path.is_file()
                 and path.resolve()==path and path.is_relative_to(sessions)):yield row
 
-def current_round(r,sid,agent='codex'):
+def current_round(r,sid,agent='codex',*,sharing=False):
     marker=r.HOME/'current'/r.fingerprint(agent+'|'+sid)
     if not os.path.lexists(marker):return None
     with r.host.open_source(marker) as f:
         value=json.loads(f.read(4097))
         task=value.get('round') if isinstance(value,dict) else None
     require(isinstance(task,str) and re.fullmatch('[a-f0-9]{10}',task),'当前轮次无效')
+    if sharing:require(not value.get('share_blocked'),'会话已排除提示词记录或分享')
     return task
 
 def require_project(r):
@@ -170,7 +174,7 @@ def require_project(r):
     message='项目已归档或目录已改变，请重新核对项目。'
     try:_,_,cfg=r.extension('client_access').project_settings(r)
     except (OSError,ValueError,RecursionError):raise ValueError(message) from None
-    fields=('scope','scope_types','excluded_files','include_top','extra','demo','codex')
+    fields=('scope','scope_types','excluded_files','extensions','include_top','extra','demo','codex')
     require(all(cfg.get(k)==r.CFG.get(k) for k in fields) and cfg.get('root')==str(r.ROOT)
             and not r.CFG.get('archived') and not (r.BASE/'uninstalled').exists() and
             r.ROOT.resolve()==r.ROOT and r.ROOT.is_dir() and not r.host.linked(r.ROOT),message)
@@ -187,11 +191,13 @@ def require_closed(r,link):
     agent=link.get('agent')
     require(sources.available(r,link,cfg) and r.extension('adapters').enabled(agent,r.CFG) and isinstance(sid,str) and sid,
             '请选择有原始记录且已授权的会话。')
-    current=current_round(r,sid,agent)
+    current=current_round(r,sid,agent,sharing=True)
     if current:
         latest=r.relationship(current)
     else: # Older archives have no current cursor.
         latest=next((row for row in closed_sessions(r) if row['session']==sid and row['agent']==agent),{})
+    require(not (link.get('share_blocked') or latest.get('share_blocked') or
+            r.extension('prompt_policy').disabled(r)),'会话已排除提示词记录或分享')
     require(latest.get('round')==link.get('round') and latest.get('agent')==agent
             and latest.get('original')==link.get('original') and latest.get('rollout')==link.get('rollout')
             and latest.get('session')==sid and latest.get('closed') is True and not latest.get('retrospective'),
@@ -206,6 +212,8 @@ def closed_sessions(r,skipped=None):
     latest={}
     invalid=set()
     background=set()
+    withheld=set()
+    disabled=r.extension('prompt_policy').disabled(r)
     for path in (r.HOME/'links').glob('*.json'):
         row=r.relationship(path.stem,cache=cache)
         agent=row.get('agent')
@@ -214,6 +222,7 @@ def closed_sessions(r,skipped=None):
         stamp=row.get('time')
         if not isinstance(sid,str) or not sid or type(stamp)!=int or not 0<stamp<32503680000:continue
         key=agent,sid
+        if row.get('share_blocked'):withheld.add(key)
         if agent=='opencode' and row.get('background_task'):background.add(key)
         previous=latest.get(key,{})
         if previous.get('time')==stamp:
@@ -238,6 +247,7 @@ def closed_sessions(r,skipped=None):
         if key in background and not reason:reason='background'
         if key in invalid:reason='ambiguous'
         elif not row.get('closed') and reason!='index_only':reason='open'
+        if key in withheld or disabled:reason='withheld'
         if not reason:result.append(row)
         elif skipped is not None:
             counts=skipped.setdefault(agent,{})
@@ -246,6 +256,7 @@ def closed_sessions(r,skipped=None):
 
 def locate(r,link):
     require(not link.get('retrospective'),'补录仅作项目证据，不支持清洗整个原会话')
+    require(not link.get('share_blocked') and not r.extension('prompt_policy').disabled(r),'会话已排除提示词记录或分享')
     if link.get('agent')!='codex':
         require_closed(r,link)
         rules=cli('folders')
@@ -379,6 +390,9 @@ def validate(r,folder,source,*,link=None,mask=False,summary=None,index=None,term
         original=stream.read(limit+1)
     require(len(original)<=limit,'文本过大，无法整份复核')
     hashes[1]=hashlib.sha256(original).hexdigest()
+    if external and hashes[1]!=external['hashes'][1]:
+        require(external.get('refusal_policy')==REFUSAL_POLICY,
+                '旧副本未经当前拒绝规则核对，请重新清洗后再做外部遮盖。')
     if expected:
         require(hashes==expected,'复核文件已改变。若仅补充了遮盖，请选择「复核外部脱敏」或 --recheck。')
     result,revised,_=review_text(audit,original,data['unsure'],mask,terms,offset,structure)
@@ -467,6 +481,7 @@ def prepare(r,base,source,task,*,summary=None,index=None,progress=None,local_onl
         if sys.stdout is not None and not progress:print('仍有敏感内容，无法发送。请检查行号',summary['blocked'][:20],folder)
         return folder
     r.write(folder/'checks.json',dict(agent=agent,hashes=hashes,structure=summary.pop('structure'),generation=stamp,
+                              refusal_policy=REFUSAL_POLICY,
                               source=relative,
                               scope=scoped.relative_to(r.ROOT).as_posix()))
     if sys.stdout is not None and not progress:print('仅本机，整个会话。需逐行复核 trace.cleaned.jsonl 和 trace.review.json，疑点',unsure,folder)
@@ -643,6 +658,27 @@ def inspect_copy(r,link,folder,*,index=None,terms=(),shown=None,recheck=False,al
         if terms:state['local_masks']=state.get('local_masks',0)+len(terms)
         r.write(folder/'checks.json',dict(state,hashes=hashes))
     return summary
+
+def authorize_batch(r,link,folder,reader,shown,packet,*,consent=False):
+    """After opt-in, verify today's rules against this exact copy. No original read or send."""
+    error='本次选择已失效，请重新核对。'
+    require(consent is True and r.scope.active(r) and not attempted(folder),error)
+    tool=r.extension('review_batch')
+    lines=list(tool.index(packet))
+    require(packet==tool.make(reader,lines,review=packet['review'])
+            and hashlib.sha256(reader.body.encode()).hexdigest()==shown[0],error)
+    # A viewer may have opened an older receipt using older text rules. Reuse
+    # the normal read-only check once, only for an explicitly requested handoff.
+    def stamp():
+        _,clean,report=review_files(folder,None)
+        return [(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+                for s in map(r.host.regular_file,(clean,report))]
+    before=stamp()
+    summary=inspect_copy(r,link,folder,shown=shown)
+    receipt(r,folder,shown)
+    require(not attempted(folder) and r.scope.active(r) and
+            (summary['reviewed_sha256'],summary['report_sha256'])==shown and stamp()==before,error)
+    return True
 
 def recheck_local(r,link,folder,*,index=None):
     with r.host.locked(r.HOME/'push.lock',timeout=5):

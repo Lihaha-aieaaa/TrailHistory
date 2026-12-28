@@ -10,7 +10,7 @@ def collaboration_fixture(lang):
         summary='#2–4 · Antigravity → Codex CLI',state='current',state_text='Current',time='2026-07-12 14:36',
         detail='Check source and role',refs=[],parents=[],files=[f'M\tmodule-{i}.py' for i in range(36)],
         steps=[dict(step,n=2,id='a'),dict(step,n=3,id='b',context=''),dict(step,n=4,id='c',context=caption)],
-        hints={},lane=0,lines=[],boundary=False,files_truncated=False))
+        hints={},lane=0,lines=[],boundary=False,files_truncated=False,quality=['T01','T02']))
 
 def check_tree(entry,store,exe,primary,root,env,run):
     """Real project hooks, including a read-only sibling and a not-yet-observed child."""
@@ -65,6 +65,11 @@ def check_tree(entry,store,exe,primary,root,env,run):
             env['TRAIL_UI_PREVIEW']=str(Path(os.environ['TRAIL_PREVIEWS'])/('participants-'+lang+'.png'))
         result=run(entry,'--check-ui','--timeline')
         assert 'Graph archive' in result and 'ok true' in result,result
+        env.pop('TRAIL_UI_PREVIEW',None)
+        if os.environ.get('TRAIL_PREVIEWS'):
+            env['TRAIL_UI_PREVIEW']=str(Path(os.environ['TRAIL_PREVIEWS'])/('quality-'+lang+'.png'))
+        result=run(entry,'--check-ui','--timeline','--compact','--exercise-quality')
+        assert 'Session diagnostics OK' in result and 'ok true' in result,result
         env.pop('TRAIL_UI_PREVIEW',None)
         result=run(entry,'--check-ui','--timeline','--compact','--jump-agent')
         assert 'Graph agents' in result and 'ok true' in result,result

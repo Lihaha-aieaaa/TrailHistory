@@ -14,6 +14,7 @@ WORK={
     'edit':('编辑','Edit','編輯'),
     'shell':('执行命令','Command','執行指令'),
     'save':('记录变动','Captured changes','記錄變動'),
+    'receipt':('本轮执行回执','Turn execution receipt','本輪執行回條'),
     'passed':('✓ 验证通过','✓ Passed','✓ 驗證通過'),
     'failed':('✕ 验证失败','✕ Failed','✕ 驗證失敗'),
     'test':('验证未确认','Check unverified','驗證未確認'),
@@ -36,7 +37,7 @@ def coverage(patches,total):
     return 'patch' if patches==total else 'partial'
 
 def work(e,test):
-    if 'child_exit' in e:return 'failed' if e['child_exit'] else 'passed'
+    if 'child_exit' in e:return 'receipt'
     if test:
         return test['result'] if test['result'] in ('passed','failed') else 'test'
     if e['action']=='prompt':return 'start'

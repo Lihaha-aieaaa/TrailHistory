@@ -71,6 +71,7 @@ class ProjectTasks(unittest.TestCase):
         case.setUp()
         self.addCleanup(case.doCleanups)
         self.c=case
+    @patch.object(r,'REPO','')  # A request forbidding export stays in a local-only archive.
     def test_task_export_masks_unrelated_steps_and_is_read_only(self):
         for sid,topic in [('a','[任务:map]'),('b',''),('c','[任务:map]')]:
             r.record('codex',dict(cwd=str(r.ROOT),session_id=sid,turn_id=1,

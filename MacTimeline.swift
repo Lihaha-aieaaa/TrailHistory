@@ -7,6 +7,12 @@ private struct HistoryData: Decodable {
     let current: String
     let available, truncated: Bool
     let expires: Double?
+    let quality: [String:TracePanel]?
+}
+private struct TracePanel: Decodable {
+    struct Section: Decodable { let title, text:String }
+    let title:String
+    let sections:[Section]
 }
 struct HistoryStep: Decodable {
     let n: Int
@@ -20,11 +26,13 @@ struct HistoryNode: Decodable {
     let status, tags, role_text, status_text, rollup, check_tone: String?
     let intervals: [[Int]]?
     let participants: [Participant]?
+    let quality: [String]?
     let steps: [HistoryStep]
     let hints: [String:String]
     let lane: Int
     let lines: [[Int]]
     let boundary, files_truncated: Bool
+    var graphState:String { state_text+(boundary ? " ⋯":"") }
     var searchText: String {
         let words = [id,label,group,title,summary,state_text,time,detail] + refs + files
         let events = steps.map { "#\($0.n) \($0.source) \($0.id) \($0.info) \($0.action) \($0.result)" }
@@ -127,6 +135,8 @@ func routeColor(_ lane:Int) -> NSColor { routes[lane % routes.count] }
 // Draw only visible rows. Search can jump without discarding intermediate edges.
 private final class RouteList: NSView {
     var height:CGFloat { agents ? 86 : 74 }
+    private let small=NSFont.systemFont(ofSize:11.5,weight:.medium)
+    private var stateWidth:CGFloat=0
     let outline=AgentOutline()
     var toggle:((Int,Bool?)->Void)?
     var nodes = [HistoryNode]()
@@ -142,6 +152,12 @@ private final class RouteList: NSView {
     func populate(_ rows:[HistoryNode]) {
         nodes = rows
         widest = rows.reduce(0) { max($0,$1.lane) }
+        if !agents {
+            // Measure each distinct state once, including the pill's padding.
+            stateWidth=Set(rows.lazy.map(\.graphState)).reduce(CGFloat(0)) {
+                max($0,ceil(($1 as NSString).size(withAttributes:[.font:small]).width)+14)
+            }
+        }
         setFrameSize(NSSize(width:superview?.bounds.width ?? 440,height:CGFloat(rows.count)*height))
         needsDisplay = true
     }
@@ -204,10 +220,14 @@ private final class RouteList: NSView {
             outline.draw(nodes,start..<end,width,height,selected,matches)
             return
         }
-        let pitch = min(19,max(1,(width*0.36-36)/CGFloat(max(1,widest))))
-        func x(_ lane:Int)->CGFloat { 23+CGFloat(lane)*pitch }
-        let left = min(x(widest)+22,width*0.40)
+        // On a narrow graph, compress lanes only if the state and check counts
+        // would otherwise be clipped. A pinned base adds a diamond and a gap.
         let right = width-20
+        let labelLimit = max(45,right-stateWidth-(marked == nil ? 0:20))
+        let laneRoom = min(width*0.36-36,labelLimit-45)
+        let pitch = min(19,max(1,laneRoom/CGFloat(max(1,widest))))
+        func x(_ lane:Int)->CGFloat { 23+CGFloat(lane)*pitch }
+        let left = min(x(widest)+22,width*0.40,labelLimit)
         for i in start..<end {
             let y = CGFloat(i)*height
             if i==selected || matches.contains(i) {
@@ -255,7 +275,6 @@ private final class RouteList: NSView {
                 bg.setFill()
                 dot(2).fill()
             }
-            let small=NSFont.systemFont(ofSize:11.5,weight:.medium)
             let mono=NSFont.monospacedSystemFont(ofSize:12,weight:.semibold)
             let showSummary = !node.summary.isEmpty && !node.steps.isEmpty
             let header = y-(showSummary ? 21:12)
@@ -268,7 +287,7 @@ private final class RouteList: NSView {
             if trailing != right { text(time,trailing,header,right,small,secondary) }
             var pos=left
             if node.id==marked { pos=text("◆",pos,tags,right,small,color) }
-            pos=text(node.state_text+(node.boundary ? " ⋯":""),pos,tags,right,small,node.tone,
+            pos=text(node.graphState,pos,tags,right,small,node.tone,
                      !["continued","mainline"].contains(node.state))
             if !node.refs.isEmpty { pos=text(node.refs.joined(separator:"  ·  "),pos,tags,right-40,small,color,true) }
             if !node.group.isEmpty { pos=text(node.group,pos,tags,right,small,color,true) }
@@ -369,6 +388,10 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private let search=NSSearchField()
     private let modes=NSSegmentedControl()
     private let branch=NSPopUpButton()
+    private let qualityChoice=NSPopUpButton()
+    private var quality=[String:TracePanel]()
+    private var currentPanels=[TracePanel]()
+    private var qualityTitle:String { t("会话诊断","Session diagnostics","會話診斷") }
     private var refreshing=false
     private var ref=""
     private var mode="archive"
@@ -718,6 +741,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private func present(_ data:HistoryData,_ preserve:String?,silent:Bool=false) {
         let git=mode=="git"
         let rows=data.rows
+        quality=data.quality ?? [:]
         let top=list.contentView.bounds.minY
         let index=Int(top/graph.height)
         let anchor=graph.nodes.indices.contains(index) ? graph.nodes[index].id:nil
@@ -896,6 +920,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         let origin = !clearComparison && !diff.isHidden ? right.contentView.bounds.origin : .zero
         revision+=1
         clearContext()
+        currentPanels.removeAll()
         if clearComparison || (diffName==nil && !fromCompare) { activeComparison=nil }
         diffName=nil
         diff.isHidden=true;right.isHidden=false
@@ -952,6 +977,26 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private var failure:String {
         t("未能加载差异，请刷新重试。","Cannot load changes. Refresh and retry.","未能載入差異，請重新整理再試。")
     }
+    private func openQuality() {
+        guard !refreshing,!isClosing,mode=="archive",activeComparison==nil,let ids=selectionNode?.quality else { return }
+        currentPanels=ids.compactMap { quality[$0] }
+        guard !currentPanels.isEmpty else { return }
+        revision+=1
+        pin.isHidden=true;compare.isHidden=true;back.isHidden=false
+        title.stringValue=qualityTitle
+        title.toolTip=qualityTitle
+        qualityChoice.removeAllItems()
+        qualityChoice.addItems(withTitles:currentPanels.map { $0.title })
+        qualityChoice.setAccessibilityLabel(t("任务","Task","工作"))
+        qualityChoice.target=self
+        qualityChoice.action = #selector(changeQuality)
+        changeQuality()
+        canvas.needsLayout=true
+    }
+    @objc private func changeQuality() {
+        buildDetails()
+        right.contentView.scroll(to:.zero)
+    }
     private func buildDetails() {
         targetY=nil
         details.subviews.forEach { $0.removeFromSuperview() }
@@ -973,6 +1018,17 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             let height=ceil(field.cell!.cellSize(forBounds:NSRect(x:0,y:0,width:width,height:100000)).height)
             add(field,height+2,margin)
         }
+        if currentPanels.indices.contains(qualityChoice.indexOfSelectedItem) {
+            let panel=currentPanels[qualityChoice.indexOfSelectedItem]
+            if currentPanels.count>1 { add(qualityChoice,32,12) }
+            else { line(panel.title,13,secondary,true,12) }
+            for section in panel.sections {
+                line(section.title,14,routeColor(0),true,3)
+                line(section.text,13,ink,false,15)
+            }
+            details.setFrameSize(NSSize(width:width,height:y+10))
+            return
+        }
         if let comp=activeComparison,let base=reference {
             line(base.title+"  →  "+node.title,13,secondary,false,14)
             line(comp.notice,13,secondary,true)
@@ -981,6 +1037,11 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             if node.label != node.short { metadata.append(node.short) }
             if !node.group.isEmpty { metadata.append(node.group) }
             line(metadata.joined(separator:"    ·    "),12,secondary)
+            if mode=="archive",node.quality?.contains(where:{quality[$0] != nil})==true {
+                let button=Click(qualityTitle,symbol:"list.clipboard") { [weak self] in self?.openQuality() }
+                button.toolTip=t("只读留档与本机复核索引","Read-only history and local review index","唯讀留存與本機複核索引")
+                add(button,32,8)
+            }
             line(node.refs.joined(separator:"   /   "),13,routes[0],true)
             if mode=="archive",let people=node.participants,!people.isEmpty {
                 line(node.rollup ?? "",12,secondary,false,12)
@@ -1073,6 +1134,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         changeMode()
     }
     private func openFirst() {
+        guard currentPanels.isEmpty else { return }
         if tree,let i=selection,let item=selectionNode {
             if let step=item.steps.first(where:{$0.id==stepHits[i]}) ?? item.steps.first { openVersion(step) }
             return
@@ -1194,11 +1256,25 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         guard let fixture=ProcessInfo.processInfo.environment["TRAIL_UI_FIXTURE"],
               let node=try? JSONDecoder().decode(HistoryNode.self,from:Data(fixture.utf8)),
               let step=node.steps.last else { exit(1) }
+        for key in ["T01","T02"] {
+            view.quality[key]=TracePanel(title:key,sections:[.init(title:"Evidence",text:"Details for "+key)])
+        }
         view.graph.populate([node])
         view.lookups=[node.searchText]
         view.select(0)
         view.canvas.layoutSubtreeIfNeeded()
-        let buttons=view.details.subviews.compactMap{ $0 as? Click }
+        guard let quality=view.details.subviews.compactMap({ $0 as? Click }).first,quality.title==view.qualityTitle else { exit(1) }
+        quality.performAction()
+        guard view.qualityChoice.numberOfItems==2,view.qualityChoice.superview===view.details,
+              view.details.subviews.contains(where:{ ($0 as? NSTextField)?.stringValue=="Details for T01" }) else { exit(1) }
+        view.qualityChoice.selectItem(at:1)
+        view.changeQuality()
+        guard view.details.subviews.contains(where:{ ($0 as? NSTextField)?.stringValue=="Details for T02" }),
+              !view.details.subviews.contains(where:{ ($0 as? NSTextField)?.stringValue=="Details for T01" }),
+              !view.back.isHidden,uploads==0,pending.args.isEmpty,copies.isEmpty else { exit(1) }
+        view.back.performAction()
+        guard view.currentPanels.isEmpty,view.qualityChoice.superview==nil,view.back.isHidden else { exit(1) }
+        let buttons=Array(view.details.subviews.compactMap{ $0 as? Click }.dropFirst())
         guard buttons.count==3,let show=buttons.last,show.title==step.contextTitle,
               view.projectLabel.frame.width>120,view.modes.frame.maxX<view.refresh.frame.minX,
               !view.upload.isHidden,view.openReport.frame.maxX<view.upload.frame.minX,
@@ -1209,7 +1285,8 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         func answer(_ body:String,notice:String="",partial:Bool=false) {
             pending.finish(try? JSONSerialization.data(withJSONObject:["text":body,"notice":notice,"truncated":partial]))
         }
-        let sample="  + Fixture URL https://example.invalid/\n"+String(repeating:"界面 ",count:240)+"\n"
+        // Exercise scrolling at both the compact and the standard window size.
+        let sample="  + Fixture URL https://example.invalid/\n"+String(repeating:"界面 ",count:800)+"\n"
         buttons[1].performAction()
         guard protectionRequests==1,pending.args.isEmpty else { exit(1) }
         buttons[0].performAction()
@@ -1270,6 +1347,23 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         }
         if flags.contains("--check-empty") { finishCheck(graph.nodes.isEmpty);return }
         guard !graph.nodes.isEmpty else { finishCheck(false);return }
+        if flags.contains("--exercise-quality") {
+            guard let index=graph.nodes.firstIndex(where:{ $0.quality?.contains("T01")==true }) else { exit(1) }
+            select(index)
+            guard let button=details.subviews.compactMap({ $0 as? Click }).first,button.title==qualityTitle else { exit(1) }
+            button.performAction()
+            canvas.layoutSubtreeIfNeeded()
+            let fields=details.subviews.compactMap { $0 as? NSTextField }
+            let headings=[t("原始会话","Original session","原始對話"),t("调用关系","Call relationships","呼叫關係"),
+                          t("验证与复测","Checks and rechecks","驗證與複測"),t("离线重放","Offline replay","離線重播"),
+                          t("隐私复核","Privacy review","隱私複核")]
+            guard headings.allSatisfy({ fields.map(\.stringValue).contains($0) }),
+                  fields.allSatisfy({ $0.isSelectable && $0.frame.maxX<=right.contentSize.width+1 }),
+                  title.stringValue==qualityTitle,!back.isHidden,pin.isHidden,compare.isHidden else { exit(1) }
+            print("Session diagnostics OK")
+            finishCheck(true)
+            return
+        }
         if flags.contains("--jump-agent") {
             if tree {
                 finishCheck(expectedAgent != nil && selectionNode?.id==expectedAgent)

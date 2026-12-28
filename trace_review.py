@@ -10,8 +10,7 @@ EMAIL=r'(?<![a-z0-9_.+-])[a-z0-9_.+-]{1,64}@[a-z0-9.-]+\.[a-z]{2,}'
 PHONE=r'(?<![0-9])(?:\+?86[ -]?)?1[3-9][0-9][ -]?[0-9]{4}[ -]?[0-9]{4}(?![0-9])'
 MASK=re.compile(f'(?P<home>{HOME})|(?P<email>{EMAIL})|(?P<phone>{PHONE})',re.I)
 LINK=re.compile(r'https?://[^\s"<>]*[?#][^\s"<>]+',re.I)
-WITHHOLD=re.compile(r"(?:不要|请勿|禁止|别|不允许|不得|切勿|严禁|不能|不想|拒绝|请别|不)[^\n，。！？,.!?]{0,12}(?:分享|上传|记录|留档|公开)|do not (?:record|log|share|upload)|"
-                    r"密码|口令|验证码|住址|银行卡|护照|私人通信|心理咨询|"
+WITHHOLD=re.compile(r"密码|口令|验证码|住址|银行卡|护照|私人通信|心理咨询|"
                     r"\b(?:authorization|cookie|passphrase|token|pwd)\s*[:=]\s*\S|"
                     r"(?<!\w)\d{17}[\dX](?!\w)|[\x00-\x08\x0b-\x1f\x7f]",re.I)
 # Inspect credential-bearing URLs before masking an email-like suffix.
@@ -40,7 +39,7 @@ def account_rule():
 
 def unsafe(r,text,account=None):
     account=account or account_rule()
-    return bool((account and account.search(text)) or LINK.search(text) or WITHHOLD.search(text)
+    return bool((account and account.search(text)) or LINK.search(text) or WITHHOLD.search(text) or r.extension('prompt_policy').refusal(text)
                 or AUTH_TEXT.search(text) or r.BLOCK.search(text) or MASK.search(text))
 
 def unique(pairs):
@@ -117,7 +116,8 @@ class Review:
         if self.mask:
             if AUTH_TEXT.search(value):self.block()
             if not self.custom and TOKENS.search(value):self.block()
-            if self.custom and (LINK.search(value) or WITHHOLD.search(value)):self.block()
+            if self.custom and (LINK.search(value) or WITHHOLD.search(value)
+                    or self.r.extension('prompt_policy').refusal(value)):self.block()
             if self.custom:
                 # Existing aliases are part of the trace's structure.
                 pieces=[]

@@ -161,7 +161,8 @@ def submit(r,stream,cwd):
         if len(notes)>=LIMIT:raise ValueError('Step already has three notes')
         r.extension('storage').guard(r)
         generation=(r.HOME/'history.git').stat()
-    if not r.prompt_text('\n'.join(text.values())):raise ValueError('Rejected by local privacy check')
+    checked='\n'.join(text.values())
+    if r.prompt_text(checked)!=checked:raise ValueError('Rejected by local privacy check')
     with r.lock('capture.lock'):
         active()
         if (not os.path.samestat(generation,(r.HOME/'history.git').stat()) or

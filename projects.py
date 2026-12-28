@@ -20,6 +20,22 @@ def command_prefix(r):
 def entries(r):
     return r.read(r.HOME/'projects.json',{})
 
+def set_prompts(r,enabled):
+    """Serialize with event capture, without rewriting the project registry."""
+    marker=r.HOME/'prompts.disabled'
+    with r.lock('capture.lock'):
+        if enabled:
+            if not os.path.lexists(marker):return
+            # Do not backfill queued reader prompts received while recording was off.
+            r.write(r.HOME/'prompts.since',dict(ms=time.time_ns()//1_000_000))
+            marker.unlink()
+        elif not os.path.lexists(marker):marker.touch(mode=0o600,exist_ok=False)
+
+def prompts(r,args):
+    if args.on or args.off:set_prompts(r,args.on)
+    print('Prompt recording:', 'off' if os.path.lexists(r.HOME/'prompts.disabled') else 'on')
+    if args.off:print('Session redaction and draft sending paused for this project. Sessions received while disabled stay excluded from sharing.')
+
 def directory(r,name):
     if not re.fullmatch('[a-z][a-z0-9_-]{0,31}',name) or name=='default':
         raise ValueError('Use a unique lowercase project name (1–32 characters)')
@@ -74,11 +90,12 @@ def add(r,a):
             raise ValueError('Invalid top-level scope')
     cfg=dict(root=str(root),scope=sorted(set(a.scope)),scope_types=r.scope.selected(root,a.scope,a.selection_check),identity=[root.stat().st_dev,root.stat().st_ino],
              **r.extension('adapters').grants(a))
-    r.scope.exclusions(cfg,a.exclude_file)
+    r.scope.configure(cfg,a)
     with contextlib.ExitStack() as tx:
         store.mkdir(parents=True,mode=0o700)
         tx.callback(r.host.remove_tree,store)
         project=bind(r,a.name,cfg)
+        if a.no_prompts:set_prompts(project,False)
         r.extension('client_access').initial_readers(project,a)
         items=project.inventory()
         r.scope.validate_initial(project,items)
@@ -121,6 +138,13 @@ def overview(r,records):
             readers={}
             if health not in ('paused','archived'):health='attention'
         guard=r.extension('file_guard').summary(home)
+        blocked=os.path.lexists(home/'capture.issue')
+        isolated=display(home/'capture.issue').get('isolated') if blocked else None
+        if type(isolated) is not int or not 0<isolated<=sys.maxsize:isolated=0
+        try:extensions=sorted(r.scope.extra_suffixes(cfg))
+        except ValueError:
+            extensions=[]
+            damaged=True
         hooks,optional=adapters.selected(cfg,readers)
         seen={}
         summary=[]
@@ -141,7 +165,8 @@ def overview(r,records):
                          files=count,mode=beat.get('mode'),
                          counts=beat.get('counts'),updated=beat.get('time'),build=beat.get('build'),
                          sources=bool(readers),lastChange=changed,
-                         captureBlocked=(home/'capture.issue').is_file(),associated=(home/'association.json').is_file()))
+                         promptRecording=not os.path.lexists(home/'prompts.disabled'),extensions=extensions,
+                         captureBlocked=blocked,isolated=isolated,associated=(home/'association.json').is_file()))
     return rows
 
 def main(r,argv):
@@ -151,9 +176,7 @@ def main(r,argv):
     new=sub.add_parser('add')
     new.add_argument('name')
     new.add_argument('path')
-    new.add_argument('--selection-check',help=argparse.SUPPRESS)
-    new.add_argument('--scope',action='append',required=True)
-    new.add_argument('--exclude-file',action='append',help='Exclude an exact file under a selected folder, e.g. src/local.py')
+    r.scope.add_options(new)
     r.extension('adapters').add_flags(new)
     sub.add_parser('archive').add_argument('name')
     sub.add_parser('restore').add_argument('name')
@@ -296,13 +319,13 @@ def dispatch(r,args):
         name=select(r,Path.cwd())
         if not name:name='default'
     target=bind(r,name)
-    if (implicit and args and args[0] not in ('status','-h','--help') and args!=['clients']
+    if (implicit and args and args[0] not in ('status','-h','--help') and args not in (['clients'],['prompts'])
             and not target.accepts_directory(Path.cwd())):
         raise ValueError('Outside the selected folders. Use --project default or --project NAME.')
     if (target.HOME/'reset.json').exists():
         if args[:1]==['privacy']:raise ValueError('Local maintenance in progress')
         with target.lock('capture.lock'):pass
-    if target.CFG.get('archived') and args[:1] not in ([],['status'],['tree'],['collab'],['log'],['report'],['diff'],['analyze'],['tasks'],['quality'],['timeline']):
+    if target.CFG.get('archived') and args!=['prompts'] and args[:1] not in ([],['status'],['tree'],['collab'],['log'],['report'],['diff'],['analyze'],['tasks'],['quality'],['timeline']):
         raise ValueError('Archived project')
     if args[:1]==['watch-worker']:
         if name=='default' or len(args)!=2 or os.getppid()!=int(args[1]):return

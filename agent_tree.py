@@ -205,7 +205,8 @@ def build(r,t,*,key=None,latest=False,query=None):
     people=r.extension('participants')
     mark=revision(r.HOME)
     links={}
-    baseline,events,names,prompts,notes,error,analysis,groups=view.evidence(r,t,links)
+    baseline,events,names,prompts,notes,error,analysis,tasks=view.evidence(r,t,links)
+    groups=view.task_labels(tasks)
     now=time.time()
     by_step=step_rows(view,t,events,view.archive_layout(r,baseline,analysis),groups,names,notes,prompts)
     receipts=pending(r)

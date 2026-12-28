@@ -90,18 +90,20 @@ class Diagnose(unittest.TestCase):
             self.p.f.write_text('v=1\nx="'+self.home+'/some"\nkey="ok"')
             (r.ROOT/'other.py').write_text('safe')
             (self.p.f.parent/'mail.py').write_text('id="nobody'+'@example.invalid"')
-            marker=self.block()
+            self.assertTrue(r.snapshot('filesystem','local','change'))
+            self.assertEqual(r.git('show','main:other.py'),'safe')
+            marker=(r.HOME/'capture.issue').read_bytes()
             start=dict(r.COUNTS)
             before=r.head()
             with patch.object(r,'scan',side_effect=AssertionError),patch.object(r,'write',side_effect=AssertionError),\
                  patch.object(r,'git',side_effect=AssertionError),patch.object(r,'open_rollout',side_effect=AssertionError):
                 info=self.query(True)
             self.assertEqual(info['state'],'blocked')
-            self.assertEqual((info['pending'],info['checked']),(3,3))
+            self.assertEqual((info['pending'],info['checked'],info['isolated']),(2,2,2))
             self.assertEqual(info['findings'],[dict(file='pair-lab/mail.py',line=1,kind='email'),
                                                dict(file='pair-lab/maker.gd',line=2,kind='home')])
             self.assertEqual(r.COUNTS['inventories']-start['inventories'],1)
-            self.assertEqual(r.COUNTS['source_reads']-start['source_reads'],3)
+            self.assertEqual(r.COUNTS['source_reads']-start['source_reads'],2)
             self.assertEqual(marker,(r.HOME/'capture.issue').read_bytes())
             self.assertEqual(before,r.head())
             for word in [self.home,'nobody','ignore.py',str(r.ROOT),'some','other.py']:

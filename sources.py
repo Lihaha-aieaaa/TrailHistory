@@ -356,10 +356,10 @@ class Reader:
 
         return dirty
 
-    def capture(self):
+    def capture(self,*,on_partial=None):
         with self.r.lock('readers.lock'):
             self.refresh()
-            return self.r.snapshot('filesystem','local','change',trigger=self.trigger if self.active else None)
+            return self.r.snapshot('filesystem','local','change',trigger=self.trigger if self.active else None,on_partial=on_partial)
 
     def trigger(self,paths):
         # Consume hints only for the verified Git delta, including mixed batches.

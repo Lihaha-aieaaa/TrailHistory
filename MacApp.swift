@@ -99,6 +99,8 @@ struct Project: Decodable {
     let lastChange: Double?
     let associated: Bool?
     let captureBlocked: Bool?
+    let isolated: Int?
+    let promptRecording: Bool?
     var title: String { URL(fileURLWithPath: root).lastPathComponent }
     var paused: Bool { state == "paused" }
     var valid: Bool {
@@ -215,6 +217,9 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             return t("重点文件提醒 ","File alerts ","重點檔案提醒 ") + String(info.unread)
         }
         if project.captureBlocked == true && project.state == "attention" {
+            if let n = project.isolated, n > 0 {
+                return t("部分留档 · 已隔离 \(n) 个文件","Partial capture · \(n) isolated","部分留檔 · 已隔離 \(n) 個檔案")
+            }
             return t("源码留档被拦截","Source capture blocked","原始碼留檔遭攔截")
         }
         switch project.state {
@@ -547,6 +552,9 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let count = "\(project.files) " + t("个文件",project.files == 1 ? "file" : "files","個檔案")
         let extra = project.associated == true ? "    ·    " + t("已关联对话","Conversation linked","已關聯對話") : ""
         var detail = count
+        if project.promptRecording == false {
+            detail += "    ·    " + t("提示词记录已关闭","Prompt recording off","提示詞記錄已關閉")
+        }
         if project.captureBlocked == true && project.state == "attention" {
             detail += "    ·    " + t("请在项目设置中查看拦截位置","See project settings for affected lines","請在專案設定查看攔截位置")
         } else if let stamp = project.lastChange {

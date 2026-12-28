@@ -5,8 +5,8 @@ import subprocess, sys, tempfile, time
 import importlib.util
 from pathlib import Path
 
-VERSION='1.0.0-rc.5'
-RUNTIME=('recorder.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','milestones.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
+VERSION='1.0.0-rc.6'
+RUNTIME=('recorder.py','capture.py','prompt_policy.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','review_batch.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','milestones.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -20,6 +20,11 @@ def extension(name):
     spec.loader.exec_module(mod)
     _modules[name]=mod
     return mod
+
+# This stdin-only tool does not initialize a project, read preferences or load clients.
+if __name__=='__main__' and sys.argv[1:2]==['mask-tool']:
+    try:sys.exit(extension('review_batch').main(sys.argv[2:]))
+    except ValueError as error:raise SystemExit(str(error)) from None
 
 host=extension('host')
 scope=extension('scope')
@@ -35,6 +40,7 @@ URL='https://github.com/'+REPO+'.git' if REPO else 'local-only'
 SCANNER=Path(CFG['scanner'])
 GIT=CFG.get('git') or host.git_exe()
 SCOPE=set(CFG['scope'])
+EXTENSIONS=scope.extra_suffixes(CFG)
 EXTRA=set(CFG.get('extra',[]))
 SKIP={'addons','dist','build','node_modules','vendor','preview','cache','logs','archive','backups',
       'agent_memory','private','secrets','credentials','saves','screenshots','exports','tmp','temp'}
@@ -57,6 +63,7 @@ def allowed(rel):
     if p.parts[0] in SCOPE and repo_file(rel):return True
     if any(x.startswith('.') or x.lower() in SKIP or x.lower().endswith(('.app','.framework','.bundle')) for x in p.parts):return False
     if (len(p.parts)>1 or not CFG.get('include_top')) and p.parts[0] not in SCOPE:return False
+    if p.parts[0] in SCOPE and p.suffix.lower() in EXTENSIONS:return True
     if p.suffix=='.html':return p.name=='index.html' or rel in EXTRA or (len(p.parts)>1 and p.name.isascii())
     return p.suffix in SUFFIX or p.name in SPECIAL or rel in EXTRA or p.name.endswith(('.gd.uid','.gdshader.uid'))
 
@@ -133,6 +140,7 @@ def saved_inventory():
 class SourceBlocked(RuntimeError):
     """A deterministic privacy rejection. Retry only after the selection changes."""
     inventory=None
+    paths=None
 
 def rejection_key(items):
     # Never persist paths or source contents from a rejected batch.
@@ -147,7 +155,10 @@ def execute(argv,cwd=None,timeout=60,stdin=None,*,index=None):
     p=subprocess.run(argv,cwd=cwd or HOME,capture_output=True,input=stdin,env=env,timeout=timeout)
     if p.returncode:
         if p.returncode==23 and argv[0]==str(SCANNER) and '--exit-code=23' in argv:
-            raise SourceBlocked('Source scanner found a sensitive pattern')
+            error=SourceBlocked('Source scanner found a sensitive pattern')
+            if '--report-path=-' in argv:
+                error.paths=extension('capture').findings(p.stdout,Path(argv[-1]))
+            raise error
         err=p.stderr.decode(errors='replace').lower()
         info=[k for k in ('authentication','permission denied','not found','not permitted','could not resolve','failed to connect','rejected','denied','non-fast-forward','unable to access','shallow','timed out','403','401','404','certificate','lock','index','not a git') if k in err]
         raise RuntimeError(f'{Path(argv[0]).name} exit {p.returncode} '+','.join(info))
@@ -192,22 +203,14 @@ def read_selected(rel,st):
     COUNTS['source_bytes']+=len(b)
     return b
 
-def copy_checked(out,items,names=None):
-    account=account_rule()
-    for rel in (items if names is None else names):
-        st=items[rel]
-        b=read_selected(rel,st)
-        s=b.decode('utf-8')
-        if blocked_source(rel,s) or BLOCK.search(rel) or (account and (account.search(s) or account.search(rel))):
-            raise SourceBlocked('sensitive pattern in selected source')
-        dest=out/rel;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-        dest.write_bytes(b);dest.chmod(0o700 if st[3]&0o111 else 0o600)
-    if inventory()!=items:raise RuntimeError('unstable file set, retry')
-    COUNTS['source_scans']+=1
-    scan(out)
-
 def scan(out):
-    execute([str(SCANNER),'dir','--redact','--no-banner','--exit-code=23','--ignore-gitleaks-allow','--config',str(Path(__file__).resolve().with_name('gitleaks.toml')),str(out)],timeout=40)
+    # No rejected prompt text or transient prompt file on disk, even on a crash.
+    stream=isinstance(out,bytes)
+    args=[str(SCANNER),'stdin' if stream else 'dir','--redact','--no-banner','--exit-code=23',
+          '--ignore-gitleaks-allow','--config',str(Path(__file__).resolve().with_name('gitleaks.toml'))]
+    if not stream:args.extend(('--report-format=json','--report-path=-',str(out)))
+    result=execute(args,timeout=40,stdin=out if stream else None)
+    if not stream and result!='[]':raise RuntimeError('Unexpected scanner response')
 
 def git(*args,repo=None,stdin=None,timeout=60,index=None):
     return execute([GIT,'--git-dir='+str(repo or HOME/'history.git'),
@@ -243,7 +246,7 @@ def reconcile():
         tool,step=m.groups() if m else ('unknown','recovered')
         # The ref can advance before *either* derived file is written. A cursor
         # repair is not evidence that files.json describes that tree.
-        last=dict(head=target,time=int(stamp),tool=tool,step=step,count=None,recovered=True)
+        last=dict(head=target,time=int(stamp),tool=tool,step=step,count=None,recovered=True,partial=extension("capture").partial(title))
         write(HOME/'last.json',last)
     return last
 
@@ -258,20 +261,9 @@ SESSIONS=Path.home()/'.codex/sessions'
 def command_status(data):
     return extension('events').command_status(data,open_rollout)
 
-PRIVATE_PROMPT=re.compile(r'(?i)密码|口令|密钥|隐私|学号|身份证|心理课|手机号|私人|邮箱|验证码|住址|银行卡|护照|do not (?:record|log)|不要留档|别记录|不留档|\b(?:token|password|secret|cookie|authorization|ssh-rsa)\b|https?://\S*[?&#]|<[/!]?(?:system|developer|environment_context|app-context|image|attachment|instructions)\b|# AGENTS\.md|\[Image #|data:.*base64|\b\d{12,}\b|[\x00-\x08\x0b-\x1f\x7f]')
-
 def prompt_text(text):
-    if not isinstance(text,str) or not text.strip():return ''
-    text=text.replace('\r\n','\n').strip()
-    account=account_rule()
-    if (len(text)>8000 or PRIVATE_PROMPT.search(text) or BLOCK.search(text)
-        or (account and account.search(text))):return ''
-    try:
-        with tempfile.TemporaryDirectory(dir=HOME,prefix='prompt-') as tmp:
-            (Path(tmp)/'request.txt').write_text(text,encoding='utf-8')
-            scan(Path(tmp))
-    except (RuntimeError,OSError,subprocess.TimeoutExpired):return ''
-    return text
+    policy=extension('prompt_policy')
+    return policy.screened(context(),*policy.candidate(context(),text))[0]
 
 @contextlib.contextmanager
 def open_rollout(path,sid=None):
@@ -315,6 +307,7 @@ def record_model(kind,sid,task,model):
         return existing
 
 def round_link(kind,task,data,start):
+    received=time.time_ns()//1_000_000 if start else None
     sid=data.get('session_id','')
     if task=='local' or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',sid):return {}
     directory=HOME/'links'
@@ -338,37 +331,62 @@ def round_link(kind,task,data,start):
     mode,parent=adapters.identity(kind,data,lambda path:origin(path,sid))
     native=mode=='subagent'
     raw=data.get('prompt') if isinstance(data.get('prompt'),str) else ''
-    handoff=re.match(r'^\[接力[:：]([0-9a-f]{10})\]',raw.strip())
-    manual=handoff[1] if handoff else ('' if raw.strip().startswith('[接力') else None)
-    child=native or manual is not None
-    # Retry detection is confined to one client turn. Never persist a rejected prompt digest.
-    repeat=None
-    if start and not child and raw and data.get('turn_id') not in (None,'') and len(raw)<=8000:
-        repeat=hashlib.sha256(raw.encode()).hexdigest()
-        if existing.get('accepted_prompt')==repeat:return None
-    text=prompt_text(raw) if start and not child else ''
-    role,group=tags(text)
+    policy=extension('prompt_policy')
+    text,reason,repeat,blocked='',None,None,False
+    manual=None
+    child=native
+    upstream=data.get('_upstream',spec.launcher)
+    if upstream and (upstream not in adapters.CLIENTS or not adapters.enabled(upstream,CFG)):
+        upstream=''
+    calls=extension('calls')
+    # Only an explicit invocation ID suppresses a pending delegation. A shell
+    # or command candidate never displaces an ordinary independent prompt.
+    cid=(calls.identifier(upstream,data.get('_launcher'),data.get('_call'))
+         if start and not native and mode not in ('side','rewind') else '')
+    inherited=cid and calls.inherited(context(),cid,kind,sid,task)
+    if start:
+        result=policy.prepare(context(),raw,data,existing,native or (cid and not inherited) or raw.strip().startswith('[接力'))
+        if result is None:return None
+        text,reason,repeat,blocked=result
+        if reason=='child' and not native and (not cid or inherited):
+            handoff=re.match(r'^\[接力[:：]([0-9a-f]{10})\]',raw.strip())
+            manual=handoff[1] if handoff else ''
+            child=True
     launcher=adapters.harness_profile(kind,data.get('_profile'))
     if (start and not child and not existing and kind=='codex' and mode=='cli'
             and CFG.get('antigravity') and adapters.enabled('codex',CFG)):
         launcher=extension('process_origin').launcher()
     matched=''
-    if start and not child and spec.prompt_match and mode in ('kimi-cli','app-cli'):
+    if reason=='stored' and not blocked and spec.prompt_match and mode in ('kimi-cli','app-cli'):
         # Missing or malformed optional evidence must not block prompt capture.
-        try:matched=extension('launches').launch_parent(context(),kind,raw,data.get('event_ms'))
+        try:matched=extension('launches').launch_parent(context(),kind,text,data.get('event_ms'))
         except (OSError,ValueError,TypeError,KeyError,AttributeError) as exc:notice('launches',exc)
     with lock('capture.lock'):
         extension('storage').guard(context())
         directory.mkdir(mode=0o700,exist_ok=True)
         active.mkdir(mode=0o700,exist_ok=True)
         existing=relationship(task)
-        if existing and (not start or existing.get('parent_round') or existing.get('edge')=='unresolved'):return existing
-        if repeat and existing.get('accepted_prompt')==repeat:return None
-        upstream=data.get('_upstream',spec.launcher)
-        # An inherited environment may outlive a bridge opt-out. Do not
-        # consult its current turn or save a pending cross-client identifier.
-        if upstream and (upstream not in adapters.CLIENTS or not adapters.enabled(upstream,CFG)):
-            upstream=''
+        if inherited:
+            # A conflicting receipt may have invalidated the edge while the scanner ran.
+            if calls.inherited(context(),cid,kind,sid,task):cid=upstream=''
+            else:text,reason,repeat,matched,manual,child='','child',None,'',None,False
+        if start and reason!='disabled' and not policy.allowed_at(context(),received):
+            text,reason,repeat,blocked,matched,manual,child='','disabled',None,True,'',None,native
+        if repeat and existing.get('accepted_prompt')==repeat and (not blocked or existing.get('share_blocked')):return None
+        if existing and (not start or existing.get('parent_round') or existing.get('edge')=='unresolved'):
+            if blocked and not existing.get('share_blocked'):
+                existing['share_blocked']=True
+                write(path,dict(read(path),share_blocked=True))
+                policy.restrict_session(context(),existing)
+            return existing
+        if blocked and text and not REPO and HOME==BASE:
+            # A hook may have started before first-time remote binding.
+            if extension('client_access').project_settings(context())[2].get('repo'):
+                text,reason,repeat,matched='','opt_out',None,''
+        role,group=tags(text)
+        cursor=active/fingerprint(kind+'|'+sid)
+        # A whole original includes previous turns. Keep only a sticky veto on
+        # the existing project/session cursor, never the text that triggered it.
         native_round=data.get('_native_round')
         if kind=='opencode' and native:
             # A session ID alone never pins a task to a parent turn, even on the first observed round.
@@ -377,6 +395,9 @@ def round_link(kind,task,data,start):
         relation=extension('lineage').resolve(HOME,kind,sid,task,mode,parent,manual,data.get('_launcher'),
                                              matched,group,not (raw and not text),upstream,native_round)
         link=dict(agent=kind,session=sid,role=role,round=task,time=int(time.time()),**relation)
+        blocked=bool(blocked or existing.get('share_blocked') or link.get('share_blocked'))
+        if blocked:link['share_blocked']=True
+        if reason:link['prompt_reason']=reason
         if not existing and data.get('hook_event_name') in ('Stop','Interrupt'):link['end_only']=True
         prior=existing.get('reported_model')
         if model or prior:link['reported_model']='multiple' if model and prior and model!=prior else model or prior
@@ -385,11 +406,7 @@ def round_link(kind,task,data,start):
         if launcher:link['local_launcher']=launcher
         edge=link['edge']
         link.update(extension('originals').reference(context(),kind,data))
-        calls=extension('calls')
-        cid=''
-        if start and not child and mode not in ('side','rewind'):
-            cid=calls.identifier(upstream,data.get('_launcher'),data.get('_call'))
-            if cid:link['pending_call']=cid
+        if cid:link['pending_call']=cid
         write(path,link)
         if kind=='codex' and edge=='unresolved' and data.get('agent_id'):
             calls.observe(context(),'spawn:'+sid,'child',task)
@@ -399,23 +416,27 @@ def round_link(kind,task,data,start):
             calls.observe(context(),cid,'child',task,launcher=data.get('_launcher'))
             link=relationship(task)
             edge=link['edge']
-            if edge=='call':child=True;text=''
-        if not link.get('end_only'):write(active/fingerprint(kind+'|'+sid),{'round':task})
-        if text or (child and not existing):
+            if edge=='call':child=True
+            blocked=blocked or link.get('share_blocked',False)
+        if not link.get('end_only'):
+            write(cursor,dict(round=task,share_blocked=True) if blocked else dict(round=task))
+        if text or ((child or cid) and not existing):
             previous=reconcile()
             base=previous['head']
-            action='prompt' if text else ('delegation-pending' if edge=='unresolved' else 'subagent')
-            message=f'[{kind} {task}] {action} {link_label(link)}\n\n{text}\n'
+            action='prompt' if text else ('delegation-pending' if edge=='unresolved' or (cid and not child) else 'subagent')
+            limit=' scope=local_only' if blocked and text and not REPO else ''
+            partial=extension('capture').suffix(context(),previous)
+            message=f'[{kind} {task}] {action} {link_label(link)}{limit}{partial}\n\n{text}\n'
             commit=git('commit-tree',base+'^{tree}','-p',base,stdin=message.encode())
             git('update-ref','refs/heads/main',commit,base)
-            last=dict(head=commit,tool=kind,step=action,count=0,time=int(time.time()))
+            last=dict(head=commit,tool=kind,step=action,count=0,time=int(time.time()),partial=bool(partial))
             if previous.get('recovered'):last['recovered']=True
             write(HOME/'last.json',last)
-            if repeat and text:
+            if text and repeat:
                 link['accepted_prompt']=repeat
                 write(path,link)
         if start and not child:
-            write(HOME/'prompt.json',dict(time=int(time.time()),task=task,stored=bool(text)))
+            write(HOME/'prompt.json',dict(time=int(time.time()),task=task,stored=bool(text),reason=reason))
     return link
 
 def relationship(task,cache=None):
@@ -452,31 +473,7 @@ def event(kind,data):
 def valid_test_path(path):
     return allowed(path) and not BLOCK.search(path) and (ROOT/path).is_file()
 
-def paths_input(names):
-    return b''.join(name.encode('utf-8')+b'\0' for name in names)
-
-def changed_tree(base,now,delta,removed):
-    # An empty index can yield a virtual tree ID without writing the object.
-    # Persist the baseline so fsck, transport and offline clones can resolve it.
-    if not base and not now:return git('mktree',stdin=b''),[]
-    with tempfile.TemporaryDirectory(dir=HOME,prefix='scan-') as tmp:
-        # The disposable index is outside the source stage. A power loss cannot
-        # strand a shared index.lock, and a live Git client's lock is never removed.
-        stage=Path(tmp)/'files'
-        stage.mkdir(mode=0o700)
-        def stage_git(*args,stdin=None):
-            return git('--work-tree='+str(stage),*args,stdin=stdin,index=Path(tmp)/'index')
-        if delta:copy_checked(stage,now,delta)
-        stage_git('read-tree',base or '--empty')
-        if removed:stage_git('update-index','--force-remove','-z','--stdin',stdin=paths_input(sorted(removed)))
-        if delta:
-            stage_git('--literal-pathspecs','add','-f','--pathspec-from-file=-','--pathspec-file-nul',stdin=paths_input(delta))
-        tree=stage_git('write-tree')
-    paths=list(now) if not base else [p for p in git('diff','--no-renames','--name-only','-z',base,tree).split('\x00') if p]
-    if not all(allowed(p) for p in paths):raise RuntimeError('unexpected staged path')
-    return tree,paths
-
-def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=None,trigger=None):
+def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=None,trigger=None,on_partial=None):
     with lock('capture.lock'):
         path=HOME/'history.git'
         if not path.exists():
@@ -486,10 +483,11 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
         if host.linked(inventory_path):raise ValueError('Linked inventory')
         warning=HOME/'capture.issue'
         rejected=os.path.lexists(warning)
-        key=None
+        capture=extension('capture')
+        marker={}
         if rejected:
             host.regular_file(warning)
-            key=cached(warning,{}).get('rejected')
+            marker=cached(warning,{})
             if metadata_only:raise SourceBlocked('source review pending')
         if metadata_only:
             if not inventory_path.is_file():raise RuntimeError('missing inventory')
@@ -497,6 +495,8 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
         else:prev=saved_inventory()
         last=reconcile() if prev is not None or kind!='baseline' else {}
         base=last.get('head')
+        if metadata_only and last.get('partial'):raise SourceBlocked('source review pending')
+        key=marker.get('rejected')
         damaged=rejected and not (isinstance(key,str) and re.fullmatch('[0-9a-f]{64}',key))
         repair=bool(base and (prev is None or last.get('recovered') or damaged))
         if repair:
@@ -510,7 +510,7 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
         if initial is not None and (base or kind!='baseline'):raise ValueError('Unexpected initial inventory')
         if prev is None:prev={}
         now=prev if metadata_only else (initial if initial is not None else inventory())
-        if rejected and not damaged and key==rejection_key(now):
+        if rejected and not repair and not damaged and key==rejection_key(now):
             # All workers and hooks share this check while holding capture.lock.
             # A passing test must not be attached to a stale, pre-rejection tree.
             err=SourceBlocked('sensitive pattern in selected source')
@@ -521,33 +521,55 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
         if len(removed)>max(5,len(prev)//12):raise RuntimeError('large removal requires review')
         # A selected but still empty source directory needs one baseline tree.
         refresh=bool(delta or removed) or initial is not None or repair
-        if rejected and not metadata_only and not refresh:notice('capture')
-        if not refresh and action!='test':return
+        recovered=last.get('partial') and not metadata_only
+        if not refresh and action!='test' and not recovered:
+            if rejected:notice('capture')
+            return
         extension('storage').guard(context())
+        held=set()
         if refresh:
-            try:tree,paths=changed_tree(base,now,delta,removed)
+            if rejected and not repair:held=capture.known(context(),marker,now,delta)
+            try:tree,paths=capture.tree(context(),base,now,delta,removed,held)
             except SourceBlocked as exc:
                 exc.inventory=now
                 with contextlib.suppress(OSError):
-                    write(HOME/'capture.issue',dict(time=int(time.time()),problem=str(exc),rejected=rejection_key(now)))
+                    write(warning,capture.warning(context(),now,problem=str(exc)))
                 raise
-            if rejected:notice('capture')
-            if base and not paths and action!='test':
-                write(inventory_path,now)
+            accepted=capture.inventory(prev,now,held)
+            if held:
+                issue=capture.warning(context(),now,held)
+                # Never install a skip key before the safe peer changes are committed.
+                if paths:write(warning,dict(time=issue['time'],problem='capture in progress'))
+                else:
+                    if base and prev!=accepted:write(inventory_path,accepted)
+                    if last.pop('recovered',None):write(HOME/'last.json',last)
+                    write(warning,issue)
+                    exc=SourceBlocked(issue['problem'])
+                    exc.inventory=now
+                    raise exc
+            if base and not paths and action!='test' and not recovered:
+                write(inventory_path,accepted)
                 if last.pop('recovered',None):write(HOME/'last.json',last)
+                if rejected:notice('capture')
                 return
-            if trigger:
+            if trigger and paths:
                 event_info=trigger(paths)
                 if event_info:kind,task,action,details,label=event_info
         else:
-            # A check with no source changes needs only a commit referencing the existing tree.
+            # A test or a resolved partial snapshot can reference the existing tree.
             tree,paths=base+'^{tree}',[]
+        if held and action=='test':
+            # A test of the working tree did not verify this subset.
+            action,details='change',''
+        if recovered and not paths and action!='test':
+            kind,task,action,details,label='filesystem','local','checkpoint','',''
         if paths and action in ('stop','start'):action='checkpoint'
         examples=', '.join(paths[:2])[:100]
         title=f'[{kind} {task}] {action} '+(details if action=='test' else examples)
         if paths and base:label=(label+' attribution=unknown').strip()
         if len(paths)>2:title+=f' (+{len(paths)-2})'
         if label:title+=' | '+label
+        if held:title+=capture.PARTIAL
         text=title+'\n\n'+details+'\n'
         account=account_rule()
         # Generated client/action names can coincide with a login such as
@@ -560,8 +582,12 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
             raise RuntimeError('unsafe metadata')
         commit=git('commit-tree',tree,*(['-p',base] if base else []),stdin=text.encode())
         git('update-ref','refs/heads/main',commit,base or '0'*40)
-        if refresh:write(inventory_path,now)
-        write(HOME/'last.json',dict(head=commit,tool=kind,step=action,count=len(paths),time=int(time.time())))
+        if refresh:write(inventory_path,accepted)
+        write(HOME/'last.json',dict(head=commit,tool=kind,step=action,count=len(paths),time=int(time.time()),partial=bool(held)))
+        if held:
+            write(warning,issue)
+            if on_partial:on_partial(now)
+        elif rejected:notice('capture')
         COUNTS['snapshots']+=1
         return commit
 
@@ -721,6 +747,12 @@ def main():
 def command(argv):
     if len(argv)==2 and argv[0]=='redaction-worker':return extension('redactions').run(context(),argv[1])
     if argv[:1] in (['adapters'],['ingest']):return extension('protocol').main(context(),argv)
+    if argv[:1]==['prompts']:
+        parser=argparse.ArgumentParser(prog='prompts',allow_abbrev=False,description='Set local prompt recording for one project.')
+        switch=parser.add_mutually_exclusive_group()
+        switch.add_argument('--on',action='store_true')
+        switch.add_argument('--off',action='store_true')
+        return extension('projects').prompts(context(),parser.parse_args(argv[1:]))
     if argv[:1]==['clients']:return extension('client_access').clients(context(),argv[1:])
     if argv[:1]==['milestone']:return extension('milestones').main(context(),argv[1:])
     if argv[:1]==['tree']:return extension('agent_tree').main(context(),argv[1:])
@@ -737,12 +769,14 @@ def command(argv):
                '  privacy --review REVIEW_ID    用已有复核代号查整份无图副本和验证缺口\n'
                '  privacy --plan                查目录规则与会话范围，不读取原始会话\n'
                '  privacy --step N              查指定步骤的文件名特征，不显示真实名称\n'
+               '  privacy --prompts --step N    只查已选留档提示词的风险类别，不显示正文\n'
+               '  mask-tool schema              独立工具的 JSON 约定和示例，不读取项目\n'
                '  tree --find "#20–26 子代理 验证"   按实际步骤和调用关系检索\n'
                '  timeline context --step N     仅限本人在本机查看留存的提示词和模型说明')
-    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','privacy','storage','analyze','cleanup','actions','tasks','quality','originals','adapters','ingest','associations','timeline','milestone'])
+    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','prompts','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','privacy','storage','analyze','cleanup','actions','tasks','quality','originals','adapters','ingest','associations','timeline','milestone'])
     parser.add_argument('sha',nargs='?')
     parser.add_argument('--out')
-    parser.add_argument('--standalone',action='store_true',help='include all tracked baseline sources for offline verification')
+    parser.add_argument('--standalone',action='store_true',help='include archived baseline sources and patches for offline verification')
     parser.add_argument('--commontraces',action='store_true',help='look up Codex numbers for registered sessions only')
     parser.add_argument('--preview',action='store_true',help='inspect report coverage without writing a package')
     parser.add_argument('--task',help='report only the selected task ID from tasks')

@@ -99,6 +99,7 @@ def test(src):
             rows[0]['steps'][0]['context']='Not a recording'
         elif rows:
             rows[0].update(lines=[[0,0,0],[0,1,1]],refs=['main'])
+            rows[0]['quality']=['T01','T02']
             rows[1].update(lane=1,lines=[[0,0,0],[1,0,1]],refs=['fix-branch'])
             rows[1]['steps'][0].update(context='',info='Prompt from #17')
             steps=rows[1500-17]['steps']
@@ -111,7 +112,10 @@ def test(src):
             rows[1500-18]['participants']=[dict(person,id='expired-id')]
             steps[0].update(context='查看提示词',source=person['title'])
             steps.append(dict(steps[0],n=3033,id=replies['step'],source='Kimi',context='提示词与改动说明'))
-        return dict(rows=rows,refs=['main','fix-branch','-topic'],current='main',available=True,truncated=False)
+        panels={key:dict(title=key,sections=[dict(title='Evidence',text='Details for '+key)])
+                for key in ('T01','T02')}
+        return dict(rows=rows,refs=['main','fix-branch','-topic'],current='main',available=True,truncated=False,
+                    quality=panels if args[0]=='archive' else {})
     def wait(view,until=lambda:True):
         deadline=time.monotonic()+8
         while True:
@@ -172,6 +176,22 @@ def test(src):
             traces.assert_called_once_with()
             assert len(view.rows)==1500 and view.selected==0
             assert not view.context_buttons and not clipboard.mock_calls
+            quality,=view.quality_buttons
+            assert view.tr('会话诊断') in quality.cget('text')
+            quality.invoke()
+            root.update()
+            assert view.context.get('1.0','end').strip().endswith('Details for T01')
+            assert view.quality_choice.winfo_ismapped() and not view.changes.winfo_ismapped()
+            view.quality_choice.current(1)
+            view.quality_choice.event_generate('<<ComboboxSelected>>')
+            root.update()
+            assert view.context.get('1.0','end').strip().endswith('Details for T02')
+            assert 'Details for T01' not in view.context.get('1.0','end')
+            assert view.context['state']=='disabled' and view.context.tag_ranges('section')
+            view.back.invoke()
+            root.update()
+            assert not view.context.get('1.0','end-1c') and not view.quality_choice.winfo_ismapped()
+            assert calls==[('archive',)] and len(traces.mock_calls)==1 and not clipboard.mock_calls
             assert view.guide_button.winfo_width()>=view.guide_button.winfo_reqwidth()
             assert view.agents_button.winfo_width()>=view.agents_button.winfo_reqwidth()
             assert view.project.winfo_width()>40
@@ -180,6 +200,7 @@ def test(src):
             view.graph.event_generate('<Button-1>',x=18,y=int(view.height*1.5))
             root.update()
             assert view.selected==1
+            assert not view.quality_buttons
             assert not view.context_buttons and not view.participant_buttons
             assert 'pytest exit=1' in view.info.get('1.0','end')
             for keypress in ('#17','#3033'):

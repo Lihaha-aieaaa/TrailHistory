@@ -123,6 +123,16 @@ class OpenCode(unittest.TestCase):
         self.assertFalse(r.scope.accepts(r,outside))
         for paths in ([],['model.js']*129,[None]):
             with self.assertRaises(ValueError):self.event('tool',tool='apply_patch',paths=paths)
+    def test_unexamined_user_input_does_not_allow_whole_session_sharing(self):
+        for schema in (1,2):
+            sid='ses_absent'+str(schema)
+            r.record('opencode',self.event(sid=sid,schema=schema))
+            r.record('opencode',self.event('stop',sid=sid,schema=schema,reply=True))
+            r.record('opencode',self.event(sid=sid,turn='msg_next',schema=schema,prompt='Check the parser.'))
+            r.record('opencode',self.event('stop',sid=sid,turn='msg_next',schema=schema,reply=True))
+        skipped={}
+        self.assertFalse(r.extension('share').closed_sessions(r,skipped))
+        self.assertEqual(skipped['opencode'],dict(withheld=2))
     def test_v2_actual_rows_and_synthetic_background_are_distinct(self):
         path=self.org.roots(r)['opencode']
         path.parent.mkdir(parents=True)
@@ -148,7 +158,7 @@ class OpenCode(unittest.TestCase):
                             ('msg_003',1,dict(type='text',text='Parser passed.'))]:
                 db.execute("INSERT INTO session_part VALUES (?,?,?,?,?,?)",(self.sid,mid,i,p['type'],p.get('id'),json.dumps(p)))
             db.commit()
-        r.record('opencode',self.event(schema=2))
+        r.record('opencode',self.event(schema=2,prompt='Check the parser.'))
         r.record('opencode',self.event('stop',schema=2,reply=True))
         link,=r.extension('share').closed_sessions(r)
         self.assertEqual(self.adapter.resolve(r,link,r.accepts_directory),path)
@@ -169,7 +179,7 @@ class OpenCode(unittest.TestCase):
                     db.commit()
                 with self.assertRaises(ValueError):read()
         for turn in ('msg_005','msg_006'):
-            r.record('opencode',self.event(turn=turn,schema=2))
+            r.record('opencode',self.event(turn=turn,schema=2,prompt='Check again.'))
             r.record('opencode',self.event('stop',turn=turn,schema=2,reply=True,background=turn=='msg_005'))
             skipped={}
             self.assertFalse(r.extension('share').closed_sessions(r,skipped))
