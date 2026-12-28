@@ -41,7 +41,8 @@ def trial(root):
         if mac:cmd(sys.executable,'-IB',Path(__file__).resolve(),label,*args)
         else:cmd(sys.executable,'-IB',src/'setup.py',*args)
     def cli(*args):cmd(sys.executable,'-IB',store/'recorder.py',*args)
-    spec=importlib.util.spec_from_file_location('platform_host',src/'host.py')
+    # The NixOS VM links only setup.py into the isolated test workspace.
+    spec=importlib.util.spec_from_file_location('platform_host',(src/'setup.py').resolve().with_name('host.py'))
     host=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(host)
     def read(name):

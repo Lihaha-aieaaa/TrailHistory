@@ -35,6 +35,19 @@ class Scanner(unittest.TestCase):
                 self.assertEqual((folder/name).read_bytes(),b'fixture')
 
 class QuickChecks(unittest.TestCase):
+    def test_public_collaboration_templates_do_not_veto_the_task(self):
+        import prompt_policy
+        readme=(ROOT/'README.md').read_text(encoding='utf-8')
+        linked=next(block.split('```',1)[0] for block in readme.split('```text\n')[1:]
+                    if 'AGENT_GUIDE.md' in block.split('```',1)[0])
+        offline=next(line for line in readme.splitlines() if line.startswith('> ') and 'timeline guide' in line)
+        guide=(ROOT/'AGENT_GUIDE.md').read_text(encoding='utf-8')
+        for name,text in (('linked',linked),('offline',offline),('guide',guide)):
+            with self.subTest(name=name):
+                self.assertEqual(prompt_policy.refusal(text),'')
+                self.assertEqual(prompt_policy.refusal(text+'\n请勿记录本轮'),'record')
+                self.assertEqual(prompt_policy.refusal(text+'\n不要上传'),'share')
+
     def test_final_summary_cannot_hide_a_previous_worker_failure(self):
         import test_suite
         from types import SimpleNamespace
