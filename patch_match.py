@@ -1,4 +1,4 @@
-"""Read one selected Codex log, only tool inputs in the time windows of local patches."""
+"""Read one selected Codex log, matching only tool inputs inside patch windows."""
 import bisect,datetime,json,os,re
 from pathlib import Path
 
@@ -54,7 +54,7 @@ def seek_time(f,lo,hi,lower):
         else:hi=mid
     f.seek(lo)
 
-def command(line):
+def command(line,turns=None):
     # Do not decode messages, tool results, reasoning or images.
     header=line[:256]
     if b'"response_item"' not in header or not re.search(rb'"type":\s*"(?:custom_tool_call|function_call)"',header):return
@@ -68,23 +68,27 @@ def command(line):
             data=json.loads(args['arguments'])
             text=data.get('cmd') or data.get('command') or data.get('patch') or data.get('code')
         else:return
-        if isinstance(text,str) and 80<=len(text)<=ROW_LIMIT:return text
+        if isinstance(text,str) and 80<=len(text)<=ROW_LIMIT:
+            return (text,turns.call(args)) if turns else text
     except (KeyError,ValueError,AttributeError,TypeError,RecursionError):return
 
-def calls(f,offset,end,windows):
+def calls(f,offset,end,windows,turns=None):
     """Yield only complete, in-window calls. Preserve an incomplete trailing record."""
     for lower,upper in windows:
         seek_time(f,offset,end,lower)
+        if turns:turns.seek(f)
         while f.tell()<end:
             start=f.tell()
-            prefix=f.readline(min(256,end-start))
+            prefix=f.readline(min(512 if turns else 256,end-start))
             if not prefix:raise ValueError('Session truncated')
             stamp=timestamp(prefix)
             if stamp is not None and stamp>=upper:
                 f.seek(start)
                 break
-            wanted=(stamp is not None and stamp>=lower and b'"response_item"' in prefix
-                    and re.search(rb'"type":\s*"(?:custom_tool_call|function_call)"',prefix))
+            inspect=turns if turns and start>=turns.floor and stamp is not None and stamp>=turns.lower else None
+            context=inspect and inspect.header(prefix)
+            wanted=context or (start>=offset and stamp is not None and stamp>=lower and b'"response_item"' in prefix[:256]
+                    and re.search(rb'"type":\s*"(?:custom_tool_call|function_call)"',prefix[:256]))
             line=prefix
             while not line.endswith(b'\n'):
                 if f.tell()>=end:
@@ -95,10 +99,14 @@ def calls(f,offset,end,windows):
                 if not wanted or len(line)+len(tail)>ROW_LIMIT:
                     line=tail;wanted=False
                 else:line+=tail
-            if wanted:
-                text=command(line)
-                if text:yield stamp,text
+            if wanted and context:inspect.context(line)
+            elif wanted:
+                value=command(line,inspect)
+                if value:
+                    text,ref=value if inspect else (value,None)
+                    yield stamp,text,ref
         offset=f.tell()
+        if turns:turns.floor=max(turns.floor,offset)
 
 def patches(r,after,head):
     if not HASH.fullmatch(head) or (after and not HASH.fullmatch(after)):raise ValueError('Invalid range')
@@ -164,31 +172,39 @@ def literal_matches(text,files,root):
 def overlap(text,files,root):
     return any(matching_files(text,files,root))
 
-def match(r,cfg,head):
+def match(r,cfg,head,*,keys=None):
     rows=sorted(patches(r,cfg['after'],head))
     cutoff=cfg['since']
-    if cfg['after']:cutoff=max(cutoff,r.read(r.HOME/'resumed.json',{}).get('since',0)/1000)
+    resumed=r.read(r.HOME/'resumed.json',{}).get('since',0)/1000
+    if cfg['after']:cutoff=max(cutoff,resumed)
     times=[];items=[];windows=[]
     for stamp,sha,files in rows:
+        if keys is not None:
+            files={n:v for n,v in files.items() if r.extension('associations').file_key(sha,n) in keys}
         if not files or stamp+1<=cutoff:continue
         times.append(stamp);items.append((sha,files))
         lower=max(stamp-WINDOW,cutoff)
         if windows and windows[-1][1]>=lower:windows[-1][1]=stamp+1
         else:windows.append([lower,stamp+1])
     offset=cfg['offset']
-    if not windows:return [],offset,len(rows)
+    if not windows:return [],offset,len(rows),{}
     rel=r.extension('originals').relative_path(cfg['file'])
     if not rel or not re.fullmatch('[a-f0-9]{12}',cfg['alias']):raise ValueError('Invalid binding')
-    matches=set()
+    matches={}
     with r.open_rollout(r.SESSIONS/rel) as f:
         st=os.fstat(f.fileno())
         if ([st.st_dev,st.st_ino]!=cfg['identity'] or not 0<=offset<=st.st_size or st.st_size<cfg['size']):
             raise ValueError('Session replaced or truncated')
-        for stamp,text in calls(f,offset,st.st_size,windows):
+        turns=r.extension('turn_evidence').Turns(r,f,cfg,max(cutoff,resumed)) if cfg.get('models') is True else None
+        for stamp,text,ref in calls(f,offset,st.st_size,windows,turns):
             start=bisect.bisect_left(times,int(stamp))
             stop=bisect.bisect_right(times,stamp+WINDOW)
             for sha,files in items[start:stop]:
-                matches.update((sha,name) for name in matching_files(text,files,r.ROOT))
+                for name in matching_files(text,files,r.ROOT):
+                    key=(sha,name)
+                    matches[key]=ref if key not in matches else None
         offset=f.tell()
-    return [(sha,'codex',cfg['alias'],'patch',name,cfg.get('role',''),'')
-            for sha,files in items for name in files if (sha,name) in matches],offset,len(rows)
+    result=[(sha,'codex',cfg['alias'],'patch',name,cfg.get('role',''),'')
+            for sha,files in items for name in files if (sha,name) in matches]
+    models={k:value for k,ref in matches.items() if (value:=turns.resolve(ref))} if turns else {}
+    return result,offset,len(rows),models

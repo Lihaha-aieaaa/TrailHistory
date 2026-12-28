@@ -79,13 +79,17 @@ def note_label(note,t,names):
 def model_label(value,t):
     if not value:return t('未报告型号','Model not reported','未回報型號')
     if value=='multiple':return t('本轮出现多个模型','Multiple models in this turn','本輪有多個模型')
+    if value=='filtered':return t('型号已过滤','Model ID filtered','型號已過濾')
+    if value=='partial':return t('本轮部分型号已过滤','Some model IDs filtered','本輪部分型號已過濾')
     return value
 
 def candidate_label(c,t,names):
     label=client(c['client'],c.get('role'),c.get('launcher'),t,names)
     if c.get('user_thread') and c.get('role')=='desktop/IDE':
         label+=' · '+t('主会话','Main session','主對話')
-    if c.get('model'):label+=' · '+model_label(c['model'],t)
+    if c.get('model'):
+        label+=' · '+model_label(c['model'],t)
+        if c.get('model_candidate'):label+=t('（候选）',' (candidate)','（候選）')
     return label
 
 def attribution(e,t,names,turn_role):
@@ -171,9 +175,17 @@ def step(n,e,tests,group,t,names,notes,prompt,*,in_tree=False,turn_role=None):
     if e.get('prompt_detail'):info.append(e['prompt_detail'])
     if e.get('capture_detail'):info.append(e['capture_detail'])
     action='request' if e['source']=='request' else e['action']
-    if not in_tree and (model:=e.get('reported_model')):
+    exact=e.get('step_model')
+    turn=e.get('reported_model')
+    if (model:=exact or turn) and (not in_tree or turn in ('multiple','partial')):
         source+=' · '+model_label(model,t)
-        info.append(t('客户端报告的模型选择，未核实服务端实际使用的型号。','Client-reported model selection. Backend unverified.','用戶端回報的模型選擇，未核實伺服器實際使用的型號。'))
+        if model in ('filtered','partial'):
+            info.append(t('客户端提供了未识别的型号，未保存原名。','Unrecognized model ID discarded.','用戶端提供了未識別的型號，未儲存原名。'))
+        elif model=='multiple':
+            info.append(t('本步没有独立型号回执。','No model ID for this step.','本步沒有獨立型號回條。'))
+        elif exact:info.append(t('本步上报，未核实服务端型号。','Reported on this step. Backend unverified.','本步回報，未核實伺服器型號。'))
+        else:info.append(t('本轮上报，本步未单独确认。','Reported for the turn, not this step.','本輪回報，本步未單獨確認。'))
+        if exact and turn in ('multiple','partial'):info.append(model_label(turn,t))
     if group:info.append(group)
     if not in_tree and e.get('session'):info.append(e['session'])
     if not in_tree:

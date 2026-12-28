@@ -167,6 +167,7 @@ def step_rows(view,t,events,layout,groups,names,notes,prompts):
                 step['action']=t('启动','Start','啟動')
             test=checks.get(n)
             tags=[group,ACTIONS.get(e['action'],''),state,*view.STATES[state]]
+            if e.get('step_model'):tags.append(view.model_label(e['step_model'],t))
             if 'child_exit' in e:
                 tags.append(VERDICT['failed' if e['child_exit'] else 'passed'])
             else:step['result']=''
@@ -191,7 +192,7 @@ def step_rows(view,t,events,layout,groups,names,notes,prompts):
     return by_step
 
 def model_relation(model,parent):
-    if not model or not parent or 'multiple' in (model,parent):return 'unknown'
+    if any(not v or v in ('multiple','filtered','partial') for v in (model,parent)):return 'unknown'
     return 'same' if model==parent else 'different'
 
 def counts_text(counts,t):
@@ -239,8 +240,7 @@ def build(r,t,*,key=None,latest=False,query=None):
     models={k:events[v['steps'][0]-1].get('reported_model') for k,v in nodes.items() if v['steps']}
     for k,node in nodes.items():
         if 'observed' in node:
-            value=links[k].get('reported_model')
-            if value=='multiple' or r.extension('adapters').model(value):models[k]=value
+            models[k]=r.extension('adapters').turn_model(links[k])
     for k,node in nodes.items():
         nums=node['steps']
         edge=node['edge']
@@ -320,7 +320,11 @@ def build(r,t,*,key=None,latest=False,query=None):
         if link.get('reply_observed') is True:
             detail.append(t('已观察到回复。','Reply observed.','已觀察到回覆。'))
         if link.get('end_only'):detail.append(t('只收到本轮的结束事件。','End event only.','僅收到本輪結束事件。'))
-        if model:detail.append(t('型号由客户端报告。','Client-reported model.','型號由用戶端回報。'))
+        if model in ('filtered','partial'):
+            detail.append(t('未识别的型号或部署别名已丢弃。','Unrecognized model IDs or aliases discarded.','未識別的型號或部署別名已捨棄。'))
+        elif model:detail.append(t('型号由客户端报告。','Client-reported model.','型號由用戶端回報。'))
+        if model in ('multiple','partial'):
+            detail.append(t('请按步骤查看型号，未上报的步骤不推断。','See model IDs by step. Missing reports stay unassigned.','請按步驟查看型號，未回報的步驟不推斷。'))
         if changed and edge!='related':detail.append(t('变更可能含并发写入。','Concurrent edits possible.','變更可能含並行寫入。'))
         # File coverage belongs to each step. The aggregate badge must not
         # make a path-only step match a combined query such as "#12 patch".

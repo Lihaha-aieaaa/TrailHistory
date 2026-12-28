@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 VERSION='1.0.0-rc.6'
-RUNTIME=('recorder.py','capture.py','prompt_policy.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','review_batch.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','process_origin.py','launcher.py','artwork.py','milestones.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
+RUNTIME=('recorder.py','capture.py','prompt_policy.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','review_batch.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','turn_evidence.py','process_origin.py','launcher.py','artwork.py','milestones.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -295,15 +295,17 @@ def tags(text):
 def record_model(kind,sid,task,model):
     # Late model evidence may enrich an existing link only. Maintain the raw
     # record, not an expanded lineage lookup that could persist inferred fields.
+    adapters=extension('adapters')
+    if model not in ('multiple','filtered') and not adapters.model(model):return
     path=HOME/'links'/(task+'.json')
     with lock('capture.lock'):
         existing=relationship(task)
         if not existing or existing.get('agent')!=kind or existing.get('session')!=sid:return
-        if existing.get('reported_model') not in (model,'multiple'):
+        if adapters.model_change(existing,model):
             current=read(path)
-            current['reported_model']='multiple' if current.get('reported_model') else model
+            adapters.merge_model(current,model)
             write(path,current)
-            existing['reported_model']=current['reported_model']
+            adapters.merge_model(existing,model)
         return existing
 
 def round_link(kind,task,data,start):
@@ -314,11 +316,13 @@ def round_link(kind,task,data,start):
     active=HOME/'current'
     path=directory/(task+'.json')
     existing=relationship(task)
-    model=extension('adapters').model(data.get('_model'))
-    if existing and (not start or existing.get('accepted_prompt')):
+    adapters=extension('adapters')
+    model=adapters.observation(data)
+    if existing:
+        if existing.get('agent')!=kind or existing.get('session')!=sid:return None
         # A model may first appear on PostToolUse or change within one turn.
         # Keep this fact local. No extra writes for unchanged model IDs.
-        if model and existing.get('reported_model') not in (model,'multiple'):
+        if adapters.model_change(existing,model):
             existing=record_model(kind,sid,task,model)
             if not existing:return None
         if not start:return existing
@@ -326,7 +330,6 @@ def round_link(kind,task,data,start):
     if ((start or not existing) and data.get('turn_id') not in (None,'') and (HOME/'trimmed.json').exists()
             and extension('segments').dismissed(context(),kind,task)):
         return None
-    adapters=extension('adapters')
     spec=adapters.CLIENTS[kind]
     mode,parent=adapters.identity(kind,data,lambda path:origin(path,sid))
     native=mode=='subagent'
@@ -399,10 +402,9 @@ def round_link(kind,task,data,start):
         if blocked:link['share_blocked']=True
         if reason:link['prompt_reason']=reason
         if not existing and data.get('hook_event_name') in ('Stop','Interrupt'):link['end_only']=True
-        prior=existing.get('reported_model')
-        if model or prior:link['reported_model']='multiple' if model and prior and model!=prior else model or prior
-        for field in ('bridge_gap','attempts','attempts_truncated'):
+        for field in ('reported_model','model_filtered','model_steps','bridge_gap','attempts','attempts_truncated'):
             if field in existing:link[field]=existing[field]
+        adapters.merge_model(link,model)
         if launcher:link['local_launcher']=launcher
         edge=link['edge']
         link.update(extension('originals').reference(context(),kind,data))
@@ -432,9 +434,9 @@ def round_link(kind,task,data,start):
             last=dict(head=commit,tool=kind,step=action,count=0,time=int(time.time()),partial=bool(partial))
             if previous.get('recovered'):last['recovered']=True
             write(HOME/'last.json',last)
-            if text and repeat:
-                link['accepted_prompt']=repeat
-                write(path,link)
+            if text and repeat:link['accepted_prompt']=repeat
+            if model:adapters.remember_step(link,commit,model)
+            if model or (text and repeat):write(path,link)
         if start and not child:
             write(HOME/'prompt.json',dict(time=int(time.time()),task=task,stored=bool(text),reason=reason))
     return link
@@ -473,7 +475,15 @@ def event(kind,data):
 def valid_test_path(path):
     return allowed(path) and not BLOCK.search(path) and (ROOT/path).is_file()
 
-def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=None,trigger=None,on_partial=None):
+def remember_model_step(kind,task,commit,selection):
+    """Caller holds capture.lock. Use raw state so late hooks retain concurrent facts."""
+    if not selection or not re.fullmatch('[0-9a-f]{10}',task):return
+    path=HOME/'links'/(task+'.json')
+    current=extension('lineage').cursor(path)
+    if current.get('agent')==kind and current.get('round')==task:
+        if extension('adapters').remember_step(current,commit,selection):write(path,current)
+
+def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=None,trigger=None,on_partial=None,selection=''):
     with lock('capture.lock'):
         path=HOME/'history.git'
         if not path.exists():
@@ -589,6 +599,7 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
             if on_partial:on_partial(now)
         elif rejected:notice('capture')
         COUNTS['snapshots']+=1
+        if selection:remember_model_step(kind,task,commit,selection)
         return commit
 
 def private():
@@ -655,14 +666,19 @@ def record(kind,data,metadata_only=False):
                 str(data.get('tool_name','')).lower() in ('read','read_file','glob','grep','list_dir','list_files','view_image')):
             # Most reads need no work. A native child may only ever read:
             # register its first scoped turn without scanning or snapshotting files.
-            if kind=='codex' and data.get('agent_id') and data.get('_shared_session'):
-                sid=data['session_id']
-                if sid==extension('adapters').child_key(data['_shared_session'],data['agent_id']):
-                    task=turn_key(kind,sid,data.get('turn_id',''))
-                    existing=relationship(task)
-                    if not existing:round_link(kind,task,data,True)
-                    elif (model:=extension('adapters').model(data.get('_model'))) and existing.get('reported_model') not in (model,'multiple'):
-                        record_model(kind,sid,task,model)
+            adapters=extension('adapters')
+            sid=data.get('session_id')
+            model=adapters.observation(data)
+            child=(kind=='codex' and data.get('agent_id') and data.get('_shared_session')
+                   and sid==adapters.child_key(data['_shared_session'],data['agent_id']))
+            if (child or model) and isinstance(sid,str) and sid:
+                task=data.get('_round') if kind in ('gemini','antigravity') else None
+                if not task and data.get('turn_id') not in (None,''):task=turn_key(kind,sid,data['turn_id'])
+                if not task and child:task=turn_key(kind,sid,'')
+                if not task:return
+                existing=relationship(task)
+                if not existing and child:round_link(kind,task,data,True)
+                elif existing and adapters.model_change(existing,model):record_model(kind,sid,task,model)
             return
         e=event(kind,data)
         link=round_link(kind,e[1],data,e[2]=='start')
@@ -719,7 +735,7 @@ def record(kind,data,metadata_only=False):
             elif e[2]=='edit':return (*e,link_label(link)) if link else None
         elif e[2]=='start':snapshot('filesystem','local','change')
         else:
-            fresh=snapshot(*e,label=link_label(link))
+            fresh=snapshot(*e,label=link_label(link),selection=extension('adapters').observation(data) if link else '')
             if not fresh and e[2]=='edit':
                 try:extension('associations').hook(context(),kind,data,turn=e[1])
                 except Exception as exc:notice('association',exc)

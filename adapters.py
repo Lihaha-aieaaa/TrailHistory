@@ -93,6 +93,67 @@ def model(value):
     if isinstance(value,str) and len(value)<=48 and MODEL.fullmatch(value):return value
     return ''
 
+# Input normalization only. Stored values, user-written notes and display
+# data still pass through the exact allowlist above.
+NAMESPACES={'openai':('gpt-','o1','o3','o4'),'anthropic':('claude-',),
+            'google':('gemini-',),'models':('gemini-',),'deepseek':('deepseek-',),
+            'moonshotai':('kimi-',),'zai':('glm-',)}
+
+def selection(raw):
+    if isinstance(raw,dict):
+        ids=[raw[k] for k in ('id','modelID','modelId','model_id') if k in raw]
+        if not ids or any(v!=ids[0] for v in ids):return ''
+        raw=ids[0]
+    if not isinstance(raw,str) or not raw.isascii() or len(raw)>64:return ''
+    value=raw.lower()
+    if '/' in value:
+        namespace,_,value=value.partition('/')
+        if not value.startswith(NAMESPACES.get(namespace,())):return ''
+    return model(value)
+
+def model_field(row,raw):
+    if value:=selection(raw):row['_model']=value
+    elif raw is not None and raw!='':row['_model_filtered']=True
+
+def observation(row):
+    return model(row.get('_model')) or ('filtered' if row.get('_model_filtered') is True else '')
+
+def model_change(link,value):
+    if not value:return False
+    if value=='filtered':return link.get('model_filtered') is not True
+    return link.get('reported_model') not in (value,'multiple')
+
+def merge_model(link,value):
+    if value=='filtered':link['model_filtered']=True
+    elif value=='multiple' or model(value):
+        prior=link.get('reported_model')
+        link['reported_model']='multiple' if prior and prior!=value else value
+
+def turn_model(link):
+    value=link.get('reported_model')
+    if value!='multiple':value=model(value)
+    if link.get('model_filtered') is True:return 'partial' if value else 'filtered'
+    return value
+
+def step_model(link,commit):
+    values=link.get('model_steps')
+    value=values.get(commit) if isinstance(values,dict) else None
+    return value if value in ('filtered','multiple') else model(value)
+
+def remember_step(link,commit,value):
+    # Store no deployment names, paths, prompts or response data. The drawer
+    # can always fall back to the turn-level summary for an older receipt.
+    if value!='filtered' and not model(value):return
+    steps=link.get('model_steps')
+    if not isinstance(steps,dict):steps={}
+    if commit in steps:
+        if steps[commit] in (value,'multiple'):return
+        value='multiple'
+    elif len(steps)>=256:return
+    steps[commit]=value
+    link['model_steps']=steps
+    return True
+
 def codex_origin(meta):
     """Interpret a validated session header consistently across hooks and bindings."""
     src=meta.get('source')
@@ -220,7 +281,7 @@ def opencode_hook(data,env):
     if (not any(env.get(key) for key in ('OPENCODE_DB','OPENCODE_DATABASE','OPENCODE_DATA_DIR')) and
             (not env.get('XDG_DATA_HOME') or Path(env['XDG_DATA_HOME'])==Path.home()/'.local/share')):
         row['_default_db']=True
-    if value:=model(data.get('model')):row['_model']=value
+    model_field(row,data.get('model'))
     if event=='stop' and data.get('reply') is True:row['_reply_observed']=True
     if event=='tool':
         kind=data.get('tool')
@@ -276,9 +337,7 @@ def hook(kind,data,env):
             elif data.get('agent_type'):
                 raise ValueError('Missing agent identity')
     if row.get('hook_event_name')=='PostToolUse' and tool_failed(data):row['_failed']=True
-    if kind in ('codex','claude','deepseek','antigravity'):
-        value=model(data.get('modelName' if kind=='antigravity' else 'model'))
-        if value:row['_model']=value
+    model_field(row,data.get('modelName' if kind=='antigravity' else 'model'))
     return row
 
 def identity(kind,data,origin):

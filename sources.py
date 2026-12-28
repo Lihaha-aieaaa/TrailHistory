@@ -81,11 +81,13 @@ def kimi(base,r,state,emit,mode,cache,classify):
                         # Kimi sends the turn as both an integer and a string.
                         # Ignore request bodies, aliases and events for other agents.
                         turn=e.get('turnId')
-                        selected=r.extension('adapters').model(e.get('model'))
-                        if (selected and o.get('agentId')==aid and turn not in (None,'')
+                        if (o.get('agentId')==aid and turn not in (None,'')
                                 and str(turn)==str(cursor.get('turn')) and 'turn' in cursor):
-                            prior=models.get(str(turn))
-                            models[str(turn)]='multiple' if prior and selected!=prior else selected
+                            catalog=r.extension('adapters')
+                            event={}
+                            catalog.model_field(event,e.get('model'))
+                            if value:=catalog.observation(event):
+                                catalog.merge_model(models.setdefault(str(turn),{}),value)
                         continue
                     call=e.get('toolCallId')
                     if not call:continue
@@ -110,9 +112,11 @@ def kimi(base,r,state,emit,mode,cache,classify):
                         code=r.extension('adapters').exit_value(res)
                         send(turn,'test' if command else 'activity',command=command,code=code,
                              output=res.get('output',''),file=file,tool_error=res.get('isError'),event_ms=o.get('time'),
-                             selected=models.get(str(turn)))
-            for turn,model in models.items():
-                r.record_model('kimi',session,r.turn_key('kimi',session,turn),model)
+                             selected=r.extension('adapters').model(models.get(str(turn),{}).get('reported_model')))
+            for turn,summary in models.items():
+                task=r.turn_key('kimi',session,turn)
+                if summary.get('model_filtered'):r.record_model('kimi',session,task,'filtered')
+                if value:=summary.get('reported_model'):r.record_model('kimi',session,task,value)
             if len(cursor.get('pending',{}))>64:cursor['pending']={}
 
     for k in state.get('files',{}).keys()-live:del state['files'][k]
@@ -313,7 +317,7 @@ class Reader:
                 if not re.fullmatch('[A-Za-z0-9_-]{1,100}',str(sid)):return
                 data=r.extension('adapters').pulled(r.ROOT,sid,turn,kind,mode,parent,prompt,
                     command if isinstance(command,list) else classify(command),code,output,event_ms,tool_error)
-                if model:=r.extension('adapters').model(selected):data['_model']=model
+                r.extension('adapters').model_field(data,selected)
                 if original:data['_original']=original
                 if kind=='activity' and file and r.allowed(file):
                     if (not tool_error and (code is None or type(code) is int and code==0)

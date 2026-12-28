@@ -93,10 +93,12 @@ def roster(turns,notes,t,names,model_label,client,check_labels):
                 turn=turns.get(key)
                 tag=key if turn and turn['source']==source else ''
                 kind=turn['role'] if tag else 'unknown'
-                title=identity(source,e.get('mode'),e.get('local_launcher'),e.get('reported_model'))
+                title=identity(source,e.get('mode'),e.get('local_launcher'),e.get('step_model') or e.get('reported_model'))
                 evidence=t('工具触发，可能合并其他改动','Tool trigger. Edits may overlap.','工具觸發，可能合併其他改動') if e['files'] else ''
                 if e.get('edge')=='unresolved':evidence=t('上级未核实','Parent unverified','上層未核實')
                 elif e.get('confidence')=='inferred':evidence=t('仅有候选上级','Possible parent only','僅有候選上層')
+                if e.get('step_model') and e.get('reported_model') in ('multiple','partial'):
+                    evidence=' · '.join(filter(None,(t('本步上报','Step report','本步回報'),evidence)))
                 test=tests.get(n)
                 detail=', '.join(check_labels(test['command'])) if test else files_hint(paths,t)
                 if 'child_exit' in e:detail=e['child_command']+' exit='+str(e['child_exit'])
@@ -117,8 +119,8 @@ def roster(turns,notes,t,names,model_label,client,check_labels):
                 if hint.get('bound') and not hint.get('model'):
                     title=client(hint['client'],hint.get('role'),hint.get('launcher'),t,names)
                 else:title=identity(hint['client'],hint.get('role'),hint.get('launcher'),hint.get('model'))
-                groups[hint['session'],kind,title,hint['evidence']].append(name)
-            for (session,kind,title,why),matched in groups.items():
+                groups[hint['session'],kind,title,hint['evidence'],hint.get('model_candidate')].append(name)
+            for (session,kind,title,why,candidate),matched in groups.items():
                 proof=coverage(len(matched) if why=='patch' else 0,len(paths))
                 if why=='patch':
                     match=t('补丁匹配','Patch match','補丁相符')
@@ -127,6 +129,7 @@ def roster(turns,notes,t,names,model_label,client,check_labels):
                     match=t('仅路径候选','Path only','僅路徑候選')
                     basis=t('未核对内容','Content not verified','未核對內容')
                 evidence=match+f" {len(matched)}/{len(paths)} · "+basis
+                if candidate:evidence+=' · '+t('本轮候选型号','Candidate model for turn','本輪候選型號')
                 add(n,'candidate',title,evidence,'save',separate=session,label=t(*LABELS[kind]),
                     detail=files_hint(matched,t),proof=proof)
             for claim in claims:

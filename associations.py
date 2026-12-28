@@ -29,7 +29,7 @@ def token(r,agent,sid):
 def file_key(sha,name):
     return sha+':'+hashlib.sha256(name.encode()).hexdigest()[:16]
 
-def record(r,changes,turn=None):
+def record(r,changes,turn=None,*,models=None):
     """Caller holds capture.lock. A competing hint invalidates only the same file."""
     if not changes:return
     links=local(r,INDEX)
@@ -41,15 +41,21 @@ def record(r,changes,turn=None):
         if agent=='codex' and role in ('cli','subagent','desktop/IDE'):
             candidate['role']=role
             if role=='cli' and origin=='antigravity':candidate['launcher']=origin
+        if agent=='codex' and why=='patch' and models:
+            if value:=r.extension('adapters').model(models.get((sha,name))):candidate['patch_model']=value
         if turn and re.fullmatch('[0-9a-f]{10}',turn):candidate['turn']=turn
         if key not in links:links[key]=candidate
         elif links[key] and (links[key]['session']!=sid or links[key]['client']!=agent):links[key]=None
         elif links[key] and EVIDENCE.index(why)<EVIDENCE.index(links[key]['evidence']):links[key]=candidate
+        elif links[key] and why=='patch' and models is not None:
+            links[key]={k:v for k,v in links[key].items() if k!='patch_model'}
+            if 'patch_model' in candidate:links[key]['patch_model']=candidate['patch_model']
         elif links[key] and turn and links[key].get('turn') and links[key]['turn']!=turn:
             links[key]={k:v for k,v in links[key].items() if k!='turn'}
     if before!=links:
         r.write(r.HOME/INDEX,dict(list(links.items())[-LIMIT:]))
         r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
+    return links
 
 def decorate(r,events,*,desktop=False):
     if not (r.HOME/INDEX).exists():return
@@ -83,12 +89,16 @@ def decorate(r,events,*,desktop=False):
                     info.setdefault('role',binding['role'])
                 if binding.get('user_thread') is True and info.get('role')=='desktop/IDE':
                     info['user_thread']=True
+                if binding.get('models') is True and info['evidence']=='patch':
+                    if choice:=r.extension('adapters').model(ref.get('patch_model')):
+                        info.update(model=choice,model_candidate=True)
             if desktop and isinstance(ref.get('turn'),str) and re.fullmatch('[0-9a-f]{10}',ref['turn']):
                 link=r.relationship(ref['turn'],cache=turns)
                 if link.get('agent')==info['client'] and token(r,info['client'],link.get('session'))==info['session']:
                     info['role']=link.get('mode')
-                    choice=link.get('reported_model')
-                    if choice=='multiple' or r.extension('adapters').model(choice):info['model']=choice
+                    catalog=r.extension('adapters')
+                    choice=catalog.step_model(link,e['commit']) or catalog.turn_model(link)
+                    if choice:info['model']=choice
             hints[name]=info
         if not hints:continue
         if len(e['files'])>1:e['candidate_files']=hints
@@ -100,7 +110,10 @@ def decorate(r,events,*,desktop=False):
 
 def status(r):
     data=local(r,INDEX)
-    return dict(linked=(r.HOME/BINDING).is_file(),checked=local(r,BINDING).get('checked',0),
+    binding=local(r,BINDING)
+    return dict(linked=bool(binding),checked=binding.get('checked',0),models=binding.get('models') is True,
+                model_files=sum(1 for v in data.values() if v and binding.get('models') is True
+                                and v.get('session')==binding.get('alias') and r.extension('adapters').model(v.get('patch_model'))),
                 candidates=len({k[:40] for k,v in data.items() if v}),
                 conflicts=len({k[:40] for k,v in data.items() if v is None}))
 
@@ -201,9 +214,13 @@ def hook(r,agent,event,*,outer=False,turn=None):
         if len(names)!=1 or not r.allowed(names[0]):return
         changed=r.ROOT/names[0]
         if (why=='file' and changed!=file) or (why=='directory' and changed.parent!=file):return
-        record(r,[(sha,agent,sid,why,names[0],'','')],turn=None if outer else turn)
+        links=record(r,[(sha,agent,sid,why,names[0],'','')],turn=None if outer else turn)
+        if (not outer and turn and why=='file' and not event.get('_failed')
+                and (links.get(file_key(sha,names[0])) or {}).get('turn')==turn):
+            value=r.extension('adapters').observation(event)
+            if value:r.remember_model_step(agent,turn,sha,value)
 
-def bind(r,path,history=False):
+def bind(r,path,history=False,*,models=False):
     if not r.scope.active(r) or not r.extension('adapters').enabled('codex',r.CFG):raise ValueError('Codex unavailable')
     session=r.extension('patch_match')
     with r.lock('capture.lock'):
@@ -211,6 +228,7 @@ def bind(r,path,history=False):
         if not r.scope.active(r):raise ValueError('Project inactive')
         info=session.describe(r,Path(path))
         info.update(after=None if history else r.head(),offset=0 if history else info['size'],since=0 if history else time.time())
+        if models:info.update(models=True,model_since=info['since'],model_offset=info['offset'])
         r.write(r.HOME/BINDING,info)
     if history:
         try:refresh(r)
@@ -219,6 +237,51 @@ def bind(r,path,history=False):
                 if local(r,BINDING)==info:(r.HOME/BINDING).unlink(missing_ok=True)
             raise
     return status(r)
+
+def replace_model_hints(r,alias,allowed):
+    """A disabled binding may still have stale rows after a crash. Never revive them."""
+    rows=local(r,INDEX)
+    changed=False
+    for key,ref in rows.items():
+        if not ref:continue
+        value=allowed.get(key) if ref.get('session')==alias and ref.get('evidence')=='patch' else None
+        if value==ref.get('patch_model'):continue
+        changed=True
+        if value:ref['patch_model']=value
+        else:ref.pop('patch_model',None)
+    if changed:r.write(r.HOME/INDEX,rows)
+
+def models(r,enable,history=False):
+    """Change consent for one pinned session. No Git writes or new associations."""
+    with r.lock('readers.lock'):
+        with r.lock('capture.lock'):
+            cfg=local(r,BINDING)
+            if not cfg:raise ValueError('No linked session')
+            if not enable:
+                r.write(r.HOME/BINDING,{k:v for k,v in cfg.items() if k not in ('models','model_since','model_offset')})
+                replace_model_hints(r,cfg['alias'],{})
+                r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
+                return
+            if not r.scope.active(r) or not r.extension('adapters').enabled('codex',r.CFG):raise ValueError('Codex unavailable')
+            if cfg.get('models') is True and not history:return
+            rel=r.extension('originals').relative_path(cfg.get('file'))
+            if not rel:raise ValueError('Invalid binding')
+            existing={k for k,v in local(r,INDEX).items() if v and v.get('client')=='codex'
+                      and v.get('evidence')=='patch' and v.get('session')==cfg['alias']} if history else set()
+            head=r.head() if existing else None
+        matcher=r.extension('patch_match')
+        meta=matcher.describe(r,r.SESSIONS/rel,cfg)
+        updated=dict(cfg,models=True,model_since=cfg['since'] if history else time.time(),
+                     model_offset=0 if history else meta['size'])
+        evidence={}
+        if existing:
+            # Respect the original start time. Only enrich existing patch hints.
+            _,_,_,evidence=matcher.match(r,dict(updated,after=None,offset=0),head,keys=existing)
+        with r.lock('capture.lock'):
+            if not r.scope.active(r) or local(r,BINDING)!=cfg:raise ValueError('Binding changed')
+            replace_model_hints(r,cfg['alias'],{file_key(sha,name):value for (sha,name),value in evidence.items()})
+            r.write(r.HOME/BINDING,updated)
+            r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
 
 def refresh(r):
     if not (r.HOME/BINDING).is_file() or not r.scope.active(r) or not r.extension('adapters').enabled('codex',r.CFG):return
@@ -240,13 +303,13 @@ def refresh(r):
             if not rel:raise ValueError('Invalid binding')
             meta=matcher.describe(r,r.SESSIONS/rel,cfg)
             updated=dict(cfg,role=meta['role'],user_thread=meta['user_thread'])
-        matches=[]
+        matches=[];evidence=None
         if cfg.get('after')!=head:
-            matches,offset,checked=matcher.match(r,updated,head)
+            matches,offset,checked,evidence=matcher.match(r,updated,head)
             updated=dict(updated,after=head,offset=offset,checked=cfg.get('checked',0)+checked)
         with r.lock('capture.lock'):
             if not r.scope.active(r) or local(r,BINDING)!=cfg:return
-            record(r,matches)
+            record(r,matches,models=evidence)
             r.write(r.HOME/BINDING,updated)
 
 def main(r,argv):
@@ -255,11 +318,16 @@ def main(r,argv):
     mode.add_argument('--link',type=Path)
     mode.add_argument('--forget',action='store_true')
     mode.add_argument('--refresh',action='store_true')
+    mode.add_argument('--enable-models',action='store_true')
+    mode.add_argument('--disable-models',action='store_true')
+    parser.add_argument('--models',action='store_true',help='Also match model metadata in the selected Codex session')
     parser.add_argument('--history',action='store_true')
     parser.add_argument('--list',action='store_true')
     args=parser.parse_args(argv)
-    if args.history and not args.link:parser.error('--history requires --link')
-    if args.link:bind(r,args.link,args.history)
+    if args.history and not (args.link or args.enable_models):parser.error('--history requires --link or --enable-models')
+    if args.models and not args.link:parser.error('--models requires --link')
+    if args.link:bind(r,args.link,args.history,models=args.models)
+    if args.enable_models or args.disable_models:models(r,args.enable_models,args.history)
     if args.forget:forget(r)
     if args.refresh:refresh(r)
     result=status(r)

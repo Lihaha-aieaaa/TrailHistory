@@ -55,6 +55,36 @@ class Segments(unittest.TestCase):
     def apply(self,lo,hi,op='trim',state=None):
         return cleanup.apply(r,state or cleanup.preview(r),op,lo,hi,self.window,'zh')
 
+    def test_kept_model_steps_follow_rewritten_shas_only(self):
+        row=dict(cwd=str(r.ROOT),session_id='mixed',turn_id=1,hook_event_name='PostToolUse',tool_name='Bash',
+                 tool_input=dict(command='pytest'),tool_response=dict(exit_code=0))
+        for model in ('gpt-5','deepseek-flash','gpt-5.4'):
+            r.record('codex',r.extension('adapters').hook('codex',dict(row,model=model),{}))
+        key=r.turn_key('codex','mixed',1)
+        previous=r.relationship(key)['model_steps']
+        self.assertEqual(len(previous),3)
+        self.apply(6,6)
+        kept=r.relationship(key)['model_steps']
+        self.assertEqual(len(kept),2)
+        self.assertFalse(previous.keys() & kept.keys())
+        self.assertEqual([e.get('step_model') for e in report.history(r,local=True,timeline=True)[-2:]],['gpt-5','gpt-5.4'])
+        self.assertNotIn('deepseek-flash',str(r.relationship(key)))
+        self.assertNotIn('gpt-5',str(report.history(r)))
+
+    def test_removed_receipt_is_not_still_the_model_of_an_unlabelled_step(self):
+        row=dict(cwd=str(r.ROOT),session_id='mixed',turn_id=1,hook_event_name='PostToolUse',tool_name='Bash',
+                 tool_input=dict(command='pytest'),tool_response=dict(exit_code=0))
+        for fields in (dict(model='gpt-5'),{},dict(model='custom-name')):
+            r.record('codex',r.extension('adapters').hook('codex',dict(row,**fields),{}))
+        key=r.turn_key('codex','mixed',1)
+        self.apply(7,7)
+        self.assertFalse(r.relationship(key).get('model_filtered'))
+        self.assertEqual(r.relationship(key)['reported_model'],'gpt-5')
+        self.apply(5,5)
+        self.assertFalse(r.relationship(key).get('reported_model'))
+        self.assertFalse(r.relationship(key).get('model_steps'))
+        self.assertNotIn('gpt-5',str(report.history(r,local=True,timeline=True)))
+
     def test_do_not_trim_during_a_live_local_review_worker(self):
         state=cleanup.preview(r)
         with r.extension('redactions').worker_lock(r):

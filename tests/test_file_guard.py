@@ -459,6 +459,16 @@ class Protection(unittest.TestCase):
         self.assertNotIn('codex_session',str(rows))
         for text in ('run '+change,change.replace(first,'../file'),change[:-5],{'file_path':first,'patch':change}):
             self.assertFalse(r.extension('associations').edit_targets(dict(hook,tool_input=text)))
+    def test_filtered_edit_does_not_inherit_previous_public_model(self):
+        self.add()
+        a=r.extension('adapters')
+        base=dict(session_id='trial',turn_id='t',cwd=str(r.ROOT))
+        r.record('codex',a.hook('codex',dict(base,hook_event_name='UserPromptSubmit',prompt='edit',model='gpt-5.4'),{}))
+        self.file.write_bytes(b'changed')
+        event=dict(base,hook_event_name='PostToolUse',tool_name='edit',model='not-for-index',tool_input=dict(path=str(self.file)))
+        self.guard.receipt(r,'codex',a.hook('codex',event,{}))
+        self.assertFalse(self.item()['events'][0]['model'])
+        self.assertNotIn('not-for-index',str(self.item()))
     def test_harness_no_shell_exit_and_antigravity_failure(self):
         self.add()
         self.file.write_bytes(b'from harness')

@@ -135,7 +135,7 @@ def rebuild(r,stage,base,rows,lo,hi,*,synced):
     _metadata(r,stage,rows,mapping,last.sha,stamp)
     return last.sha
 
-def _retained_links(r,stage,removed,prompts):
+def _retained_links(r,stage,removed,prompts,mapping,changed):
     """Prune only removed turns. Detached descendants keep their own identities."""
     links=r.HOME/'links'
     current=r.HOME/'current'
@@ -188,6 +188,15 @@ def _retained_links(r,stage,removed,prompts):
     latest=r.read(r.HOME/'prompt.json',{})
     if latest.get('task') in retained and latest['task'] not in prompts:r.write(stage/'prompt.json',latest)
     for key,row in retained.items():
+        if key in changed:
+            row.pop('reported_model',None)
+            row.pop('model_filtered',None)
+        steps=row.pop('model_steps',None)
+        if isinstance(steps,dict):
+            kept={mapping[sha]:value for sha,value in steps.items() if sha in mapping}
+            if kept:row['model_steps']=kept
+            if key in changed:
+                for value in kept.values():r.extension('adapters').merge_model(row,value)
         if blocked and session_key(row) in blocked:row['share_blocked']=True
         if row.get('pending_call') not in calls:row.pop('pending_call',None)
         if (row.get('agent'),row.get('session')) in incomplete:row.pop('closed',None)
@@ -217,7 +226,7 @@ def _metadata(r,stage,rows,mapping,head,stamp):
     dropped=[row for row in rows if row.sha not in mapping]
     prompts={row.turn for row in dropped if row.action=='prompt'}
     removed={row.turn for row in dropped}-retained if mapping else None
-    _retained_links(r,stage,removed,prompts)
+    _retained_links(r,stage,removed,prompts,mapping,{row.turn for row in dropped}&retained)
     # Stable turn IDs suppress retried prompts, even after a further trim.
     # No session paths, raw round IDs, prompt text or prompt hashes.
     old=r.read(r.HOME/'trimmed.json',{})

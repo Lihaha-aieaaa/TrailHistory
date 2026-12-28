@@ -176,7 +176,7 @@ class Apps(unittest.TestCase):
         reader,db,now=self.zcode_database()
         # During a real ZCode turn the tool finishes before turn_usage exists.
         # Only the completed turn can confirm a user message, even after restart.
-        data=dict(role='user',modelSelection=dict(modelId='glm-5.1'),anchor=dict(turnId='slow',origin='realUser'),
+        data=dict(role='user',modelSelection=dict(modelId='zai/GLM-5.1'),anchor=dict(turnId='slow',origin='realUser'),
                   contextSnapshot=dict(envInfo=dict(cwd=str(r.ROOT))),
                   metadata=dict(conversationInputIntent=dict(kind='sendText',text='Long CLI turn')))
         db.execute('insert into message values(?,?,?)',('msg','z',json.dumps(data)))
@@ -262,7 +262,9 @@ class Apps(unittest.TestCase):
         with patch.object(r,'snapshot',side_effect=AssertionError),patch.object(r,'inventory',side_effect=AssertionError):
             append(selection('private-alias'),selection(turn='other'),selection(agent='other'))
             self.assertNotIn('reported_model',r.relationship(key))
-            append(selection())
+            self.assertTrue(r.relationship(key).get('model_filtered'))
+            self.assertNotIn('private-alias',str(r.relationship(key)))
+            append(selection({'modelID':'moonshotai/Kimi-K2.6','providerID':'private-alias'}))
             self.assertEqual(r.relationship(key).get('reported_model'),'kimi-k2.6')
             append(selection('kimi-k2.7-code'))
             self.assertEqual(r.relationship(key).get('reported_model'),'multiple')

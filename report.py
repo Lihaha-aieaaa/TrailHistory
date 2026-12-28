@@ -57,9 +57,10 @@ def history(r,*,local=False,timeline=False,links=None,baseline=None):
         if local and isinstance(reason:=link.get('prompt_reason'),str) and reason in r.extension('prompt_policy').REASONS:
             metadata['prompt_reason']=reason
         if timeline:metadata['blobs']=blobs
-        if local and timeline and link.get('agent')==source and link.get('reported_model'):
-            value=link['reported_model']
-            if value=='multiple' or r.extension('adapters').model(value):metadata['reported_model']=value
+        if local and timeline and link.get('agent')==source:
+            catalog=r.extension('adapters')
+            if value:=catalog.turn_model(link):metadata['reported_model']=value
+            if value:=catalog.step_model(link,sha):metadata['step_model']=value
         if local and timeline and source=='deepseek' and link.get('agent')==source:
             profile=r.extension('adapters').harness_profile(source,link.get('local_launcher'))
             if profile:metadata['local_launcher']=profile

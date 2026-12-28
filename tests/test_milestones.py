@@ -242,7 +242,12 @@ class Collaboration(unittest.TestCase):
         self.send(model='gpt-5.4')
         rows=self.call('archive','--lang','en')['rows']
         self.assertIn('Multiple models',str(rows))
-        self.assertNotIn('gpt-5',str(rows))
+        # A switch invalidates the turn-wide model, not the two direct receipts.
+        self.assertIn('gpt-5.3-codex',rows[0]['steps'][0]['source'])
+        self.assertNotIn('gpt-5.4',rows[0]['steps'][0]['source'])
+        self.assertIn('gpt-5.4',rows[1]['steps'][0]['source'])
+        self.assertNotIn('gpt-5',str(report.history(r)))
+        self.assertNotIn('gpt-5',r.git('log','--format=%B'))
     def test_pause_stale_and_blocked_writes(self):
         target=self.change()
         note=r.extension('milestones')

@@ -387,7 +387,7 @@ def receipt(r,kind,data,*,outer=False):
         kind_role=r.extension('lineage').role(link)
         role={'child':'subagent','main':'main'}.get(kind_role,'unknown')
         if data.get('session_origin')=='subagent' or data.get('agent_id'):role='subagent'
-        model=catalog.model(data.get('_model')) or catalog.model(link.get('reported_model'))
+        model=catalog.model(catalog.observation(data) or catalog.turn_model(link))
         hint=dict(evidence='target',client=catalog.names().get(kind,''),model=model,role=role,round=task)
         dirty=False
         for key,row in hits:

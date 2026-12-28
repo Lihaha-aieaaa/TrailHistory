@@ -34,6 +34,171 @@ class AssociationTests(unittest.TestCase):
     def change(self):
         self.file.write_text(self.a+'\n'+self.b+'\n')
         return r.snapshot('filesystem','local','change')
+    def context(self,turn='trial-turn',model='gpt-6.3-astra',directory=None,age=4):
+        self.append('event_msg',dict(type='task_started',turn_id=turn),age)
+        self.append('turn_context',dict(turn_id=turn,cwd=str(directory or self.root),model=model,
+                    developer_instructions='not-for-the-index'),age)
+    def receipt(self,turn='trial-turn',call='sample-001',thread=None):
+        self.append('event_msg',dict(type='item_completed',thread_id=thread or self.sid,turn_id=turn,
+            item=dict(type='CommandExecution',id=call,output='not-for-the-index')),age=.2)
+    def hint(self,desktop=True):
+        rows=r.extension('report').history(r)
+        self.lineage.decorate(r,rows,desktop=desktop)
+        return rows[-1]['candidate_session']
+    def test_same_turn_model_requires_consent_and_is_local_to_matched_files(self):
+        self.context(age=130)
+        self.append('response_item',dict(type='message',role='user',content='not-for-the-index'),age=5)
+        self.tool()
+        self.receipt()
+        sha=self.change()
+        self.lineage.bind(r,self.path,history=True)
+        self.assertNotIn('model',self.hint())
+        self.assertNotIn('gpt-6.3-astra',str(r.read(r.HOME/'candidates.json')))
+        self.lineage.forget(r)
+        with patch.object(r,'inventory',side_effect=AssertionError):
+            info=self.lineage.bind(r,self.path,history=True,models=True)
+        self.assertTrue(info['models'])
+        self.assertEqual(self.hint().get('model'),'gpt-6.3-astra')
+        self.assertNotIn('model',self.hint(desktop=False))
+        with patch.object(r,'open_rollout',side_effect=AssertionError):
+            self.lineage.refresh(r)
+            view=r.extension('version_view')
+            data=view.archive(r,view.tr('zh'))['rows'][0]
+            self.assertIn('gpt-6.3-astra',data['participants'][0]['title'])
+            self.assertIn('候选',data['participants'][0]['evidence'])
+            self.assertFalse((r.HOME/'links').exists())
+            self.assertEqual(r.head(),sha)
+            self.assertNotIn('gpt-6.3-astra',r.git('log','--format=%B'))
+            self.assertNotIn('gpt-6.3-astra',str(r.extension('report').history(r)))
+        for name in ('association.json','candidates.json'):
+            raw=(r.HOME/name).read_text()
+            for token in ('not-for-the-index','trial-turn','sample-001',self.a):
+                self.assertNotIn(token,raw)
+        with patch.object(r,'open_rollout',side_effect=AssertionError):
+            self.lineage.models(r,False)
+            self.assertNotIn('model',self.hint())
+            self.assertNotIn('gpt-6.3-astra',str(r.read(r.HOME/'candidates.json')))
+            self.assertFalse(self.lineage.status(r)['models'])
+        self.lineage.models(r,True,history=True)
+        self.assertEqual(self.hint().get('model'),'gpt-6.3-astra')
+    def test_model_context_cannot_jump_turn_or_read_private_alias(self):
+        self.context(age=12)
+        self.append('event_msg',dict(type='task_complete',turn_id='trial-turn'),age=9)
+        self.context('next','private-tenant-label',age=7)
+        self.tool()
+        self.receipt('next')
+        self.change()
+        self.lineage.bind(r,self.path,history=True,models=True)
+        self.assertNotIn('model',self.hint())
+        for name in ('association.json','candidates.json'):
+            self.assertNotIn('private-tenant-label',str(r.read(r.HOME/name)))
+            self.assertNotIn('gpt-6.3-astra',str(r.read(r.HOME/name)))
+    def test_conflicting_turn_receipts_do_not_label_a_patch(self):
+        self.context(age=9)
+        self.tool()
+        self.receipt()
+        self.receipt('other')
+        self.change()
+        self.lineage.bind(r,self.path,history=True,models=True)
+        self.assertNotIn('model',self.hint())
+    def test_wrong_thread_and_stale_turn_cannot_reuse_model(self):
+        self.context(age=6)
+        self.tool()
+        self.receipt(thread='other')
+        self.change()
+        self.lineage.bind(r,self.path,history=True,models=True)
+        self.assertNotIn('model',self.hint())
+        self.lineage.forget(r)
+        self.logs_init()
+        self.context(age=6)
+        self.append('event_msg',dict(type='task_complete',turn_id='trial-turn'),age=5)
+        self.append('event_msg',dict(type='task_started',turn_id='later'),age=4)
+        self.append('response_item',dict(type='custom_tool_call',name='exec',input=self.call,
+                                        call_id='sample-001',turn_id='trial-turn'),age=1)
+        self.receipt()
+        self.lineage.bind(r,self.path,history=True,models=True)
+        self.assertNotIn('model',self.hint())
+    def test_model_history_respects_pause_boundary_and_cannot_read_old_bodies(self):
+        self.lineage.bind(r,self.path)
+        r.command(['pause'])
+        self.context(age=0)
+        time.sleep(.01)
+        r.command(['resume'])
+        self.tool(age=0)
+        self.change()
+        self.lineage.refresh(r)
+        self.lineage.models(r,True,history=True)
+        self.assertNotIn('model',self.hint())
+    def test_task_started_with_different_context_cannot_label_a_patch(self):
+        self.append('event_msg',dict(type='task_started',turn_id='different-turn'),age=5)
+        self.append('turn_context',dict(turn_id='trial-turn',cwd=str(self.root),model='gpt-5'),age=4)
+        self.tool()
+        self.receipt()
+        self.change()
+        self.lineage.bind(r,self.path,history=True,models=True)
+        self.assertNotIn('model',self.hint())
+    def test_ordinal_and_attribution_in_real_cli_envelope(self):
+        stamp=datetime.datetime.fromtimestamp(time.time()-5,datetime.timezone.utc).isoformat()
+        with self.path.open('ab') as f:
+            start=dict(type='task_started',turn_attribution=dict(turn_id='same',turn_trigger='user'),turn_id='same')
+            f.write(json.dumps(dict(timestamp=stamp,ordinal=1,type='event_msg',payload=start)).encode()+b'\n')
+        self.append('turn_context',dict(turn_id='same',cwd=str(self.root),model='gpt-5'),age=4)
+        self.tool()
+        self.receipt(turn='same')
+        self.change()
+        self.lineage.bind(r,self.path,history=True,models=True)
+        self.assertEqual(self.hint().get('model'),'gpt-5')
+    def test_interrupted_opt_out_cannot_restore_old_model_on_future_only_enable(self):
+        self.context()
+        self.tool()
+        self.change()
+        self.lineage.bind(r,self.path,history=True,models=True)
+        self.assertIn('model',self.hint())
+        write=r.write
+        def crash(path,*args):
+            if path.name=='candidates.json':raise OSError('simulated interruption')
+            return write(path,*args)
+        with patch.object(r,'write',side_effect=crash),self.assertRaises(OSError):
+            self.lineage.models(r,False)
+        self.assertNotIn('model',self.hint())
+        self.lineage.models(r,True)
+        self.assertNotIn('model',self.hint())
+        self.assertNotIn('patch_model',(r.HOME/'candidates.json').read_text())
+    def test_repeated_patch_model_update_is_persisted_once(self):
+        sha=self.change()
+        item=(sha,'codex','a'*12,'patch','model.js','cli','')
+        self.lineage.record(r,[item])
+        key=self.lineage.file_key(sha,'model.js')
+        self.lineage.record(r,[item],models={(sha,'model.js'):'gpt-5'})
+        self.assertEqual(r.read(r.HOME/'candidates.json')[key]['patch_model'],'gpt-5')
+        with patch.object(r,'write',side_effect=AssertionError):
+            self.lineage.record(r,[item],models={(sha,'model.js'):'gpt-5'})
+        self.lineage.record(r,[item],models={})
+        self.assertNotIn('patch_model',r.read(r.HOME/'candidates.json')[key])
+    def test_structural_brackets_may_supply_a_candidate_but_never_outside_scope(self):
+        self.context(age=180)
+        self.tool()
+        self.change()
+        self.lineage.bind(r,self.path,history=True,models=True)
+        self.assertEqual(self.hint().get('model'),'gpt-6.3-astra')
+        self.lineage.forget(r)
+        self.logs_init()
+        self.context(directory=self.root/'different')
+        self.tool()
+        self.receipt()
+        self.lineage.bind(r,self.path,history=True,models=True)
+        self.assertNotIn('model',self.hint())
+    def test_model_retrospective_never_uses_preconsent_or_paused_context(self):
+        self.context()
+        self.lineage.bind(r,self.path)
+        self.lineage.models(r,True)
+        self.tool(age=0)
+        self.change()
+        self.lineage.refresh(r)
+        self.assertNotIn('model',self.hint())
+        (r.HOME/'paused').touch()
+        with patch.object(r,'open_rollout',side_effect=AssertionError),self.assertRaises(ValueError):
+            self.lineage.models(r,True,history=True)
     def test_editor_literal_substitutions_are_scoped_and_never_executed(self):
         matcher=r.extension('patch_match')
         a=self.a.replace('firstChoice','`firstChoice`')
@@ -120,6 +285,7 @@ class AssociationTests(unittest.TestCase):
         self.assertEqual(hint(),dict(client='codex',session=alias,evidence='file'))
         stored=r.read(r.HOME/'candidates.json')[self.lineage.file_key(sha,self.file.name)]
         self.assertNotIn('turn',stored)
+        self.assertNotIn(sha,r.relationship(r.turn_key('codex',self.sid,'two')).get('model_steps',{}))
         with patch.object(r,'write',side_effect=AssertionError):
             self.lineage.record(r,[(sha,'codex',alias,'file',self.file.name,'','')],
                                 turn=r.turn_key('codex',self.sid,'one'))

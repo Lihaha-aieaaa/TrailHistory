@@ -650,24 +650,39 @@ def association_panel(parent,row,run,cli,tr):
     state=query()
     win,box=modal(parent,tr('跨目录关联…'))
     ttk.Label(box,text=row['name']+'  ·  '+row['root'],wraplength=480).pack(anchor='w')
-    ttk.Label(box,text=tr('只比对选定 Codex 对话在项目改动前的工具输入和源码补丁。仅在本机显示候选，不导入提示词，不确认作者，不上传。'),
+    ttk.Label(box,text=tr('只关联选定的 Codex 对话，默认比对工具输入和源码补丁。候选仅在本机显示，不导入提示词，不确认作者，不上传。'),
               wraplength=480).pack(anchor='w',pady=10)
     history=tk.BooleanVar(value=False)
+    models=tk.BooleanVar(value=False)
     status=tk.StringVar()
     ttk.Label(box,textvariable=status,wraplength=480).pack(anchor='w',pady=6)
+    opt=ttk.Checkbutton(box,text=tr('同时核对本轮型号'),variable=models)
+    opt.pack(anchor='w',pady=4)
+    ttk.Label(box,text=tr('允许读取所选对话的轮次元数据和工具回执编号。仅为补丁匹配的文件保留候选型号，关闭后清除。'),
+              wraplength=480).pack(anchor='w')
     previous=ttk.Checkbutton(box,text=tr('同时核对已有快照（最多 4096 条）'),variable=history)
     previous.pack(anchor='w',pady=4)
     def show(result):
         linked=result.get('linked')
-        status.set(tr('已关联一个对话' if linked else '未选择对话')+'  ·  '+tr('核对 {checked} 条，候选 {candidates} 条，冲突 {conflicts} 条').format(**result))
-        for control in (choose,previous):control.configure(state='disabled' if linked or 'codex' not in row['hooks'] or row['state']=='paused' else 'normal')
+        state.update(result)
+        models.set(bool(result.get('models')))
+        history.set(False)
+        line=tr('已关联一个对话' if linked else '未选择对话')+'  ·  '+tr('核对 {checked} 条，候选 {candidates} 条，冲突 {conflicts} 条').format(**result)
+        if models.get():line+='\n'+tr('有候选型号的文件变动 {count} 条').format(count=result.get('model_files',0))
+        status.set(line)
+        active='codex' in row['hooks'] and row['state']!='paused'
+        choose.configure(state='normal' if active and not linked else 'disabled')
+        opt.configure(state='normal' if active or models.get() else 'disabled')
         clear.configure(state='normal' if linked or result.get('candidates') or result.get('conflicts') else 'disabled')
-    def link():
-        filename=filedialog.askopenfilename(parent=win,title=tr('选择一个 Codex 对话文件'),initialdir=str(Path.home()/'.codex/sessions'),
-                                            filetypes=[('Codex JSONL','*.jsonl')])
-        if not filename:return
-        args=['--link',filename]
-        if history.get():args.append('--history')
+        changes()
+    def changes():
+        linked=state.get('linked')
+        updating=linked and models.get()!=bool(state.get('models'))
+        previous.configure(state='normal' if (not linked or (updating and models.get())) and
+                           'codex' in row['hooks'] and row['state']!='paused' else 'disabled')
+        save.configure(state='normal' if updating else 'disabled')
+    def submit(args):
+        if history.get() and args[0] in ('--link','--enable-models'):args.append('--history')
         results=queue.Queue()
         def work():
             try:results.put(query(*args))
@@ -676,20 +691,24 @@ def association_panel(parent,row,run,cli,tr):
             if not win.winfo_exists():return
             try:result=results.get_nowait()
             except queue.Empty:return win.after(120,poll)
-            win.protocol('WM_DELETE_WINDOW',win.destroy)
-            show(result or query())
+            show(result or state)
             if result is None:messagebox.showerror('TrailHistory',tr('无法核对。请检查选定对话、项目目录和来源设置。'),parent=win)
-        for control in (previous,choose,clear):control.configure(state='disabled')
-        win.protocol('WM_DELETE_WINDOW',lambda:status.set(tr('请等待当前操作完成。')))
+        for control in (previous,opt,choose,clear,save):control.configure(state='disabled')
         status.set(tr('正在核对…'))
         threading.Thread(target=work,daemon=True).start()
         win.after(120,poll)
+    def link():
+        filename=filedialog.askopenfilename(parent=win,title=tr('选择一个 Codex 对话文件'),initialdir=str(Path.home()/'.codex/sessions'),
+                                            filetypes=[('Codex JSONL','*.jsonl')])
+        if filename:submit(['--link',filename]+(['--models'] if models.get() else []))
     def forget():
         if messagebox.askyesno(tr('断开并清除候选'),tr('仅删除此项目的对话关联和候选索引。保留原始对话和 Git 历史。'),parent=win,default='no'):
-            history.set(False)
-            show(query('--forget'))
+            submit(['--forget'])
+    opt.configure(command=changes)
     choose=ttk.Button(box,text=tr('选择一个 Codex 对话文件'),command=link)
     choose.pack(fill='x',pady=4)
+    save=ttk.Button(box,text=tr('应用型号设置'),command=lambda:submit(['--enable-models' if models.get() else '--disable-models']))
+    save.pack(fill='x',pady=4)
     clear=ttk.Button(box,text=tr('断开并清除候选'),command=forget)
     clear.pack(fill='x',pady=4)
     if 'codex' not in row['hooks'] or row['state']=='paused':
