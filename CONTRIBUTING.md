@@ -33,7 +33,7 @@ macOS 完整回归用 `python3 -IB test_suite.py`。改动客户端桥接、安�
 python3 -IB dev.py test_discussion test_discussion_clients test_trace_sources
 ```
 
-如已安装可信的客户端，可在 POSIX 终端用下列脚本实测。只指定要验证的入口即可。脚本会启动真实 CLI，使用临时账号目录、合成项目和回环模型服务。无需提供账号密钥。ZCode 要用应用随附的脚本和配套配置，Node 需在 PATH 中。
+如已安装可信的客户端，可在 POSIX 终端用下列脚本实测。只指定要验证的入口即可。脚本会启动真实 CLI，使用临时账号目录、合成项目和回环模型服务。无需提供账号密钥。ZCode 要用应用随附的脚本和配套配置，Node 需在 PATH 中。Harness 安装本地插件包时也会调用 pnpm，运行前可用 `pnpm --version` 核对。Linux CI 使用 Node 24.22.3、pnpm 11.25.0 和 DSH 0.4.0-rc.2。
 
 ```sh
 python3 -IB tests/other_clients.py --dsh "$(command -v dsh)"

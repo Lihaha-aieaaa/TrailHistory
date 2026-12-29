@@ -18,6 +18,7 @@ def check(condition, message):
 
 
 def install_plugin(run, exe, directory, home):
+    check(shutil.which('pnpm'), 'Harness needs pnpm on PATH even for offline plugin installation')
     profile = home / '.dsh/profiles/headless'
     package = profile / 'package.json'
     plugin = ROOT / 'plugins/deepseek'

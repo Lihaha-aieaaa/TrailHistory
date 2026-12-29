@@ -109,8 +109,12 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 5
         run: |
-          npm install --prefix "$RUNNER_TEMP/dsh" --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@0.4.0-rc.2
-          dsh="$RUNNER_TEMP/dsh/node_modules/.bin/dsh"
+          # Harness invokes pnpm even for an offline, local plugin archive.
+          npm install --prefix "$RUNNER_TEMP/dsh" --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@0.4.0-rc.2 pnpm@11.25.0
+          bin="$RUNNER_TEMP/dsh/node_modules/.bin"
+          export PATH="$bin:$PATH"
+          pnpm --version
+          dsh="$bin/dsh"
           python -IB tests/harness.py "$dsh"
           python -IB tests/other_clients.py --dsh "$dsh"
   portable-mac:
