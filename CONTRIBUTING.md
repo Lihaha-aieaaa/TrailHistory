@@ -25,6 +25,24 @@ python3 -IB dev.py test_quality test_privacy
 
 macOS 完整回归用 `python3 -IB test_suite.py`。改动客户端桥接、安装器或重放流程时，请参考[开发和许可](README.md#开发和许可)选择对应测试。拉取请求和向 `main` 推送会触发 Linux 快检。向 `feature/portable-runtime` 推送会触发三平台、六个方向的跨平台重放及其他完整检查。快检通过只说明所选用例通过。
 
+### 原始讨论与客户端
+
+先用合成原件核对读取范围、校验摘要和撤权。涉及共享解析器时一并回归投稿转换。
+
+```sh
+python3 -IB dev.py test_discussion test_discussion_clients test_trace_sources
+```
+
+如已安装可信的客户端，可在 POSIX 终端用下列脚本实测。只指定要验证的入口即可。脚本会启动真实 CLI，使用临时账号目录、合成项目和回环模型服务。无需提供账号密钥。ZCode 要用应用随附的脚本和配套配置，Node 需在 PATH 中。
+
+```sh
+python3 -IB tests/other_clients.py --dsh "$(command -v dsh)"
+python3 -IB tests/other_clients.py --kimi "$(command -v kimi)"
+python3 -IB tests/other_clients.py --zcode-cli /path/to/Resources/glm/zcode.cjs
+```
+
+定位失败时，先分清原件是否可用、轮次是否唯一、项目是否仍有权限。记录失败用例名、客户端版本和复现所需的合成字段。桌面操作和迁移用例见 `tests/timeline_desktop.py` 与 `tests/upgrades.py --desktop`，会占用前台，宜在独立桌面运行。Actions 里作业零步取消时先核对运行器注释。由此跳过的重放方向仍待验收。
+
 ## 提交改动
 
 - 问题报告请写明系统、版本和构建号，给出最短的合成复现步骤、预期结果和实际结果。

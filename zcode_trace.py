@@ -31,13 +31,19 @@ def select(r,link,db,indexed,digest_only):
     return turns,messages
 
 def project(r,link,log,cwd,unique):
-    turns,messages=log
     yield dict(type='session',harness='zcode',cwd=str(cwd))
+    last=None
+    for last,msg in messages(log,cwd,unique):
+        yield dict(type='message',message=msg)
+    require(last is not None and r.turn_key('zcode',link['session'],last)==link['round'])
+
+def messages(log,cwd,unique):
+    turns,items=log
     current=None
     done=True
     user=None
     calls=set()
-    for mid,(raw,parts) in messages.items():
+    for mid,(raw,parts) in items.items():
         msg=json.loads(raw,object_pairs_hook=unique)
         anchor=msg['anchor']
         turn=anchor['turnId']
@@ -69,14 +75,14 @@ def project(r,link,log,cwd,unique):
             require(done and anchor['origin']=='realUser' and turns.pop(turn)==mid and intent['kind']=='sendText'
                     and msg['contextSnapshot']['envInfo']['cwd']==str(cwd) and content.strip() and intent['text']==content)
             current,user,done=turn,mid,False
-            yield dict(type='message',message=dict(role='user',content=content))
+            yield current,dict(role='user',content=content)
         else:
             require(not done and msg['role']=='assistant' and turn==current and msg['parentID']==user
                     and msg['path']['cwd']==str(cwd) and not msg.get('error')
                     and msg['finish']==('tool-calls' if tools else 'stop') and (tools or content.strip()))
             reply=dict(role='assistant',content=content)
             if tools:reply['toolCalls']=tools
-            yield dict(type='message',message=reply)
-            yield from outputs
+            yield current,reply
+            for row in outputs:yield current,row['message']
             done=not tools
-    require(done and not turns and r.turn_key('zcode',link['session'],current)==link['round'])
+    require(done and not turns)

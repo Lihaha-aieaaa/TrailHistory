@@ -17,6 +17,20 @@ def check(condition, message):
         raise SystemExit(message)
 
 
+def install_plugin(run, exe, directory, home):
+    profile = home / '.dsh/profiles/headless'
+    package = profile / 'package.json'
+    plugin = ROOT / 'plugins/deepseek'
+    name = json.loads((plugin / 'package.json').read_bytes())['name']
+    archive = directory / 'bridge.tgz'
+    with tarfile.open(archive, 'w:gz') as tar:
+        for entry in ('package.json', 'index.mjs', 'cordis.patch.yml', 'locale', 'LICENSE', 'README.md'):
+            tar.add(plugin / entry, arcname='package/' + entry)
+    run(exe, 'plugin', '--profile', 'headless', 'add', archive, '--offline', '--ignore-scripts')
+    check(name in json.loads(package.read_bytes())['dsh']['profile']['bundles'], 'Plugin not enabled')
+    return profile, name
+
+
 def exercise(exe, directory, scanner, double):
     home, project = directory / 'home', directory / 'sample'
     home.mkdir()
@@ -41,16 +55,8 @@ def exercise(exe, directory, scanner, double):
     run(sys.executable, '-IB', ROOT / 'setup.py', 'install', project, '--scope', 'src',
         '--scanner', scanner, '--deepseek', '--no-start')
     store = home / '.local/share/trail-history'
-    profile = home / '.dsh/profiles/headless'
+    profile, name = install_plugin(run, exe, directory, home)
     package = profile / 'package.json'
-    plugin = ROOT / 'plugins/deepseek'
-    name = json.loads((plugin / 'package.json').read_bytes())['name']
-    archive = directory / 'bridge.tgz'
-    with tarfile.open(archive, 'w:gz') as tar:
-        for entry in ('package.json', 'index.mjs', 'cordis.patch.yml', 'locale', 'LICENSE', 'README.md'):
-            tar.add(plugin / entry, arcname='package/' + entry)
-    run(exe, 'plugin', '--profile', 'headless', 'add', archive, '--offline', '--ignore-scripts')
-    check(name in json.loads(package.read_bytes())['dsh']['profile']['bundles'], 'Plugin not enabled')
     # Exercise both installation paths in one Cordis host. Never let the
     # normal task runner send this test to a provider or to the desktop.
     probe = shutil.copyfile(ROOT / 'tests/harness.mjs', directory / 'probe.mjs')

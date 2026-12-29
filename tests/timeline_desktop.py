@@ -122,6 +122,26 @@ def exercise_discussion(src,root,wait,locale):
     win.jump_button.invoke()
     jump.assert_called_once_with(data.steps[412])
     if win.winfo_exists():win.destroy()
+    for key,title in [('claude','Claude Code'),('gemini','Gemini CLI')]:
+        model.client,model.title=key,title
+        items[0].steps=() if key=='gemini' else (411,)
+        items[1].steps=items[0].steps
+        model.preview.reset_mock()
+        win=module.open_panel(root,'Example',t,lambda:model,jump)
+        win.attributes('-alpha',0)
+        win.geometry('680x490')
+        wait(win)
+        assert title in win.heading.cget('text') and not model.preview.called
+        assert not win.radius.winfo_ismapped() and not win.cross_check.winfo_ismapped()
+        assert win.read_button.winfo_ismapped() and not win.earlier.winfo_ismapped()
+        win.read_button.invoke()
+        wait(win)
+        assert win.messages.size()==2 and module.stamp(model.time,'%H:%M') not in win.messages.get(0)
+        assert bool(win.jump_button.winfo_ismapped())==(key!='gemini')
+        assert 'Codex' not in win.heading.cget('text')
+        assert win.save_button.winfo_rootx()+win.save_button.winfo_width()<=win.winfo_rootx()+win.winfo_width()
+        win.destroy()
+    model.client,model.title='codex','Codex'
     blocked=threading.Event()
     def read(**kw):
         blocked.wait(3)

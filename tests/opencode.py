@@ -134,13 +134,30 @@ link,=r.extension('share').closed_sessions(r)
 path=sources.resolve(r,link,r.accepts_directory)
 _,sha,body=sources.read(r,link,path,r.accepts_directory)
 messages=[json.loads(line)['message'] for line in body.splitlines()[1:]]
+questions=[x['content'] for x in messages if x['role']=='user']
 assert sum(row['role']=='user' for row in messages)==int(sys.argv[2])
 assert sum(row['role']=='tool' for row in messages)==int(sys.argv[2])
 assert b'Check the parser in demo.js' in body and b'Retry the parser' in body
 assert b'fixture-not-for-export' not in body and b'reasoningContent' not in body
 assert not r.extension('redactions').eligible(link)
+_,history=r.extension('segments').history(r)
+steps=[step for step in history if step.source=='opencode' and step.action=='prompt']
+assert len(steps)==int(sys.argv[2])
+# OpenCode 1.19 wraps multi-word terminal arguments in quotes. Preserve
+# the stored prompt byte-for-byte, including intentional punctuation.
+assert 'Check the parser in demo.js' in questions[0] and 'Retry the parser' in questions[1]
+for step,prompt in zip(steps[:2],questions[:2]):
+    discussion=r.extension('discussion').Discussion(r,step.sha)
+    shown=discussion.preview(approved=True)
+    assert [(m.role,m.text) for m in shown.rows]==[('user',prompt),('assistant','The parser check has finished.')]
+    assert shown.steps[discussion.number]==step.sha
+    assert all(sha in {x.sha for x in history if x.turn==step.turn} for sha in shown.steps.values())
+    discussion.pin(shown,0,1,approved=True)
+    assert discussion.preview(approved=True,saved=True).rows==shown.rows
+    discussion.forget()
 """,store,str(n))
     check_original(2)
+    print('OpenCode earlier and retried discussion turns matched their own steps',flush=True)
     rows=run(4,'task','Delegate a final parser check to an independent helper.',sid)
     child,=[x for x in rows if x.get('mode')=='subagent']
     third,=[x for x in rows if x['session']==sid and x['round'] not in (first['round'],second['round'])]

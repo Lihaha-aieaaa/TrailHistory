@@ -5,9 +5,15 @@ def require(ok):
     if not ok:raise ValueError('Kimi Code 会话不完整或工作区无法核对。')
 
 def project(r,link,rows,workspace,cwd):
+    yield dict(type='session',harness='kimi-code',cwd=str(cwd))
+    last=None
+    for last,msg in messages(link,rows,workspace,cwd):
+        yield dict(type='message',message=msg)
+    require(last is not None and r.turn_key('kimi',link['session'],last)==link['round'])
+
+def messages(link,rows,workspace,cwd):
     meta=next(rows)
     require(meta.get('type')=='metadata' and meta.get('protocol_version')=='1.5')
-    yield dict(type='session',harness='kimi-code',cwd=str(cwd))
     bound=False
     turn=None
     step=None
@@ -28,10 +34,9 @@ def project(r,link,rows,workspace,cwd):
             parts=row['input']
             text=parts if isinstance(parts,str) else '\n'.join(p['text'] for p in parts if p['type']=='text')
             require(text.strip())
-            yield dict(type='message',message=dict(role='user',content=text))
+            yield turn,dict(role='user',content=text)
         elif kind=='turn.ended':
             require(turn is not None and str(row['turnId'])==turn and step is None)
-            last=turn
             turn=None
             complete+=1
         elif kind=='context.append_loop_event':
@@ -60,8 +65,7 @@ def project(r,link,rows,workspace,cwd):
             elif what=='step.end':
                 msg=dict(role='assistant',content=''.join(text_parts))
                 if calls:msg['toolCalls']=calls
-                if calls or msg['content'].strip():yield dict(type='message',message=msg)
-                for result in outputs:yield dict(type='message',message=result)
+                if calls or msg['content'].strip():yield turn,msg
+                for result in outputs:yield turn,result
                 step=None
-    require(bound and complete and turn is None and step is None
-            and r.turn_key('kimi',link['session'],last)==link['round'])
+    require(bound and complete and turn is None and step is None)

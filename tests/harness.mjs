@@ -29,7 +29,7 @@ export function apply(ctx) {
     async function check(command, code) {
       const batch = await ctx.tools.execute({
         agent, calls: [{type: "tool-call", id: "call-" + randomUUID(), name: "bash",
-                         arguments: JSON.stringify({command})}],
+                         arguments: JSON.stringify({command, description: "Check the temporary project"})}],
         signal: AbortSignal.timeout(15000),
       });
       assert.equal(batch.results[0].result.value?.exitCode, code);

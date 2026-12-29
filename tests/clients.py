@@ -156,6 +156,15 @@ clients=set()
 for link in r.extension('share').closed_sessions(r):
     kind=link['agent']
     if kind=='codex':continue
+    step=next(row for row in rows if row.source==kind and row.turn==link['round'])
+    viewer=r.extension('discussion').Discussion(r,step.sha)
+    shown=viewer.preview(approved=True)
+    answer='finished' if kind=='claude' else 'fixture done'
+    assert [(row.role,row.text) for row in shown.rows]==[('user','Verify '+kind.title()+' fixture'),('assistant',answer)]
+    assert all(viewer.number in row.steps for row in shown.rows) if kind=='claude' else not shown.steps
+    viewer.pin(shown,1,1,approved=True)
+    assert viewer.preview(approved=True,saved=True).rows==shown.rows[1:]
+    viewer.forget()
     path=adapter.resolve(r,link,r.accepts_directory)
     _,_,body=adapter.read(r,link,path,r.accepts_directory)
     assert ('Verify '+kind.title()+' fixture').encode() in body and b'placeholder' not in body
@@ -163,6 +172,7 @@ for link in r.extension('share').closed_sessions(r):
     clients.add(kind)
 assert clients=={'claude','gemini'},clients
 """,store)
+    print('Verified Codex, Claude Code and Gemini CLI discussion previews and pointers')
     print('Three clients matched session and project, Claude and Gemini manual conversion OK. Model IDs:',reported)
 
 if __name__=='__main__':

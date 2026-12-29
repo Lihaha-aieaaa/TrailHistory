@@ -28,7 +28,7 @@ def open_panel(parent,project,t,load,jump):
     minutes=tk.StringVar(win,'10')
     header=ttk.Frame(win,padding=(16,10,16,4))
     header.grid(row=0,column=0,sticky='ew')
-    heading=ttk.Label(header,text=title,style='Section.TLabel')
+    heading=win.heading=ttk.Label(header,text=title,style='Section.TLabel')
     heading.pack(anchor='w')
     warning=ttk.Label(header,style='Small.TLabel',justify='left',wraplength=640,
         text=t('原文可能含私人信息。只读当前会话的选定时段，不清洗、不上传。时间接近不能证明作者。',
@@ -88,6 +88,10 @@ def open_panel(parent,project,t,load,jump):
     def selected():
         indices=items.curselection()
         return indices if indices and indices[-1]-indices[0]+1==len(indices) else ()
+    def timed():
+        return getattr(reader,'client','codex')=='codex'
+    def caption_for(line,fmt):
+        return label(line)+('  ·  '+stamp(line.time,fmt) if timed() else '')
     def controls():
         ready=reader is not None and not win.busy
         allowed=ready and (reader.kind!='parent' or cross.get())
@@ -115,13 +119,13 @@ def open_panel(parent,project,t,load,jump):
         else:
             i=items.index('active')
             line=page.rows[i if i in subset else subset[0]]
-            text=label(line)+'  ·  '+stamp(line.time,'%H:%M:%S')
+            text=caption_for(line,'%H:%M:%S')
             if len(subset)>1:
                 text=t(f'已选 {len(subset)} 条消息',f'{len(subset)} selected',f'已選 {len(subset)} 則訊息')
                 if not selected():text=t('请连续选择','Select a continuous range','請連續選擇')
             caption.configure(text=text)
             if len(subset)==1:show(line.text)
-            else:show('\n\n'.join(f'{label(page.rows[n])}  ·  {stamp(page.rows[n].time)}\n{page.rows[n].text}' for n in subset))
+            else:show('\n\n'.join(f'{caption_for(page.rows[n],"%m-%d %H:%M")}\n{page.rows[n].text}' for n in subset))
         controls()
     def label(line):
         if line.role=='user':return t('提问','User','提問')
@@ -133,17 +137,22 @@ def open_panel(parent,project,t,load,jump):
         for x in result.rows:
             marker='  #'+str(x.steps[0]) if x.steps else ''
             brief=' '.join(visible(x.text[:100]).split())[:64]
-            items.insert('end',f'{stamp(x.time,"%H:%M")}  {label(x)}{marker}   {brief}')
+            prefix=stamp(x.time,'%H:%M')+'  ' if timed() else ''
+            items.insert('end',f'{prefix}{label(x)}{marker}   {brief}')
         count=len(result.rows)
         if count:
             i=min(range(count),key=lambda i:(reader.number not in result.rows[i].steps,
-                  result.rows[i].role!='user',abs(result.rows[i].time-reader.time)))
+                  result.rows[i].role!='user',abs(result.rows[i].time-reader.time) if timed() else 0))
             items.selection_set(i)
             items.activate(i)
             items.see(i)
             pick()
             status.set(t(f'{count} 条 · # 表示同轮步骤，其他消息仅供对照。',f'{count} messages · # marks same-turn steps. Others are context only.',
                          f'{count} 則 · # 表示同輪步驟，其他訊息僅供對照。'))
+            if not timed() and reader.client=='gemini':
+                status.set(t('提问与已留档原文唯一匹配。Gemini CLI 未提供轮次编号，仅供对照。',
+                             'One matching prompt. Gemini CLI supplies no turn ID. Use as context only.',
+                             '提問與已留檔原文唯一相符。Gemini CLI 未提供輪次編號，僅供對照。'))
         else:status.set(t('没有可显示的问答。可尝试扩大时段或查看更早的提问。','No visible exchange. Widen the window or go back to the question.',
                           '沒有可顯示的問答。可嘗試擴大時段或查看更早的提問。'))
         if result.skipped:
@@ -170,7 +179,14 @@ def open_panel(parent,project,t,load,jump):
             if kind=='ok':finish(result)
             else:
                 clear()
-                if kind=='Wide':
+                if kind in ('Wide','SourceLimit') and not timed():
+                    status.set(t('原件或本轮文字过大。请在原客户端查看。','Session or turn too large. Open it in the original client.',
+                                 '原件或本輪文字過大。請在原用戶端查看。'))
+                elif kind=='Ambiguous':
+                    status.set(t('无法唯一核对这轮问答。请在原客户端检查重复提问、分支或消息变更。',
+                                 'Cannot identify this exchange. Check repeated prompts, branches or edited messages in the client.',
+                                 '無法唯一核對這輪問答。請在原用戶端檢查重複提問、分支或訊息變更。'))
+                elif kind=='Wide':
                     status.set(t('时段内数据过多，请缩短时段。没有保存。','Too much data. Choose a shorter window. Nothing saved.',
                                  '時段內資料過多，請縮短時段。沒有儲存。'))
                 else:status.set(t('原会话、授权或关联已变化。请检查设置并重新打开。','Session, access or link changed. Check settings and reopen.',
@@ -179,6 +195,11 @@ def open_panel(parent,project,t,load,jump):
         threading.Thread(target=work,daemon=True).start()
         poll_id=win.after(20,poll)
     def locate():
+        if not timed():
+            note=(t('唯一提问匹配 · 仅供对照','Unique prompt · context only','唯一提問相符 · 僅供對照') if reader.client=='gemini'
+                  else t('按原生轮次定位','Match by turn ID','按原生輪次定位'))
+            interval.configure(text=note)
+            return
         text=stamp(reader.time+60*(shift-int(minutes.get())))+'  –  '+stamp(reader.time+60*(shift+int(minutes.get())))
         interval.configure(text=text)
     def preview(delta=0,pinned=False):
@@ -221,9 +242,20 @@ def open_panel(parent,project,t,load,jump):
     def ready(value):
         nonlocal reader
         reader=value
-        heading.configure(text=f'Codex  ·  #{reader.number}  ·  '+stamp(reader.time,'%Y-%m-%d %H:%M'))
+        heading.configure(text=getattr(reader,'title','Codex')+f'  ·  #{reader.number}  ·  '+stamp(reader.time,'%Y-%m-%d %H:%M'))
+        if not timed():
+            for widget in (range_box,earlier,later):widget.pack_forget()
+            if reader.client=='gemini':
+                for widget in (choice,back):widget.pack_forget()
+            warning.configure(text=t('将核对本机会话，只显示所选问答。上方时间为留档时间。原文可能含隐私，不清洗、不上传。',
+                                     'Checks one local session. Only the selected exchange is shown. Time above is the archive time. Raw text may be private. No upload.',
+                                     '將核對本機對話，只顯示所選問答。上方時間為留檔時間。原文可能含隱私，不清洗、不上傳。'))
         if reader.kind=='parent':check.pack(side='left')
         locate()
+        if not timed():
+            status.set(t('请核对项目、客户端和步骤后再读取。','Check the project, client and step before reading.',
+                         '請核對專案、用戶端和步驟後再讀取。'))
+            return
         status.set(t('请确认查看范围后再读取。','Review the time window before reading.','請確認查看範圍後再讀取。'))
     def reset(event=None):
         nonlocal shift
@@ -238,20 +270,22 @@ def open_panel(parent,project,t,load,jump):
             done.set()
             if poll_id is not None:win.after_cancel(poll_id)
             page=reader=None
-    ttk.Label(bar,text=t('前后各','±','前後各')).pack(side='left')
-    radius=ttk.Combobox(bar,values=(1,5,10,30,60),width=3,textvariable=minutes,state='readonly')
+    range_box=ttk.Frame(bar)
+    range_box.pack(side='left')
+    ttk.Label(range_box,text=t('前后各','±','前後各')).pack(side='left')
+    radius=win.radius=ttk.Combobox(range_box,values=(1,5,10,30,60),width=3,textvariable=minutes,state='readonly')
     radius.pack(side='left',padx=5)
     radius.bind('<<ComboboxSelected>>',reset)
-    ttk.Label(bar,text=t('分钟','min','分鐘')).pack(side='left',padx=(0,8))
+    ttk.Label(range_box,text=t('分钟','min','分鐘')).pack(side='left',padx=(0,8))
     interval=ttk.Label(bar)
     interval.pack(side='left')
     saved=win.saved_button=button(strip,t('查看已关联','Open linked','查看已關聯'),lambda:preview(pinned=True))
     check=win.cross_check=ttk.Checkbutton(strip,variable=cross,command=reset,text=t(
-            '同意查看已绑定的跨目录会话，可能含其他项目内容','Include the linked cross-folder conversation. It may contain other projects.',
-            '同意查看已綁定的跨目錄對話，可能包含其他專案內容'))
+            '同意跨目录查看，可能含其他项目内容','Include linked chat. Other projects may appear.',
+            '同意跨目錄查看，可能含其他專案內容'))
     nav=ttk.Frame(bar)
     nav.pack(side='right')
-    earlier=button(nav,'‹',lambda:preview(-1))
+    earlier=win.earlier=button(nav,'‹',lambda:preview(-1))
     read=win.read_button=button(nav,t('仅本机查看','Read locally','僅在本機查看'),preview,True)
     later=button(nav,'›',lambda:preview(1))
     choice=win.step_choice=ttk.Combobox(buttons,state='readonly',width=7)

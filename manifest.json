@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0-rc.7",
+  "version": "1.0.0-rc.8",
   "build": 1,
   "upgrade_protocol": 2,
   "runtime": [
@@ -66,6 +66,7 @@
     "quality.py",
     "originals.py",
     "codex_dialogue.py",
+    "client_dialogue.py",
     "discussion.py",
     "discussion_panel.py",
     "protocol.py",

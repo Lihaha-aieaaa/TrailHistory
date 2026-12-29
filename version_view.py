@@ -224,7 +224,10 @@ def step(n,e,tests,group,t,names,notes,prompt,*,in_tree=False,turn_role=None):
                  t('查看改动说明','View change note','查看修改說明'))
     elif prompt:context=t('查看提示词','View prompt','查看提示詞')
     extra={}
-    if e.get('discussion'):extra['discussion']=e['discussion']
+    if e.get('discussion'):
+        extra['discussion']=e['discussion']
+        if e['discussion']=='saved':
+            info.append(t('已关联讨论','Linked discussion','已關聯討論'))
     if e['source'] in names and e['source']!='git' and e.get('session') and not e.get('unconfirmed'):
         # Local timeline JSON retains separate facts even when there is no model ID.
         # Never treat an assigned role, parent, local label or alias as a receipt.

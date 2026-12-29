@@ -119,12 +119,16 @@ def message(data,kind):
 
 def project(rows,sid,cwd):
     """Project visible messages to CommonTraces STS. Calls occur twice in the v4 log."""
+    yield dict(type='session',harness='deepseek-harness',cwd=str(cwd))
+    for _,msg in messages(rows,sid,cwd):
+        yield dict(type='message',message=msg)
+
+def messages(rows,sid,cwd):
     header=next(rows)
     require(header.get('type')=='session' and header.get('version')==4 and header.get('id')==sid
             and header.get('cwd')==str(cwd) and header.get('isSeeded') is False
             and not header.get('parentSession') and not header.get('delegationDepth')
             and header.get('origin') not in ('side','rewind','subagent'))
-    yield dict(type='session',harness='deepseek-harness',cwd=str(cwd))
     turn=None
     count=0
     roles=set()
@@ -146,5 +150,5 @@ def project(rows,sid,cwd):
             if msg is not None:
                 require(turn is not None and data.get('turn',turn)==turn)
                 roles.add(msg['role'])
-                yield dict(type='message',message=msg)
+                yield str(turn),msg
     require(count and turn is None and {'user','assistant'}<=roles)

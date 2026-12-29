@@ -298,6 +298,17 @@ class Discussion(unittest.TestCase):
         self.file.write_bytes(self.file.read_bytes().replace(b'"text": "answer"',b'"text": "ignored", "text": "answer"'))
         with self.assertRaises(ValueError):self.reader().preview(approved=True)
 
+    def test_filtered_questions_do_not_lend_the_previous_question_to_a_reply(self):
+        for kind,body in (('user','earlier question'),('agent','earlier answer'),
+                          ('user','[Image #1] 请别记录'),('agent','withheld'),
+                          ('user','later question'),('agent','later answer')):
+            self.row('event_msg',dict(type=kind+'_message',message=body))
+        self.say('user','first request','nested')
+        self.say('user','<environment_context>private','nested')
+        self.say('assistant','withheld','nested')
+        self.assertEqual([m.text for m in self.reader().preview(approved=True).rows],
+                         ['earlier question','earlier answer','later question','later answer'])
+
     def test_only_steps_from_this_source_appear_on_return(self):
         self.say('user','Question','other')
         self.say('assistant','A different round','other')

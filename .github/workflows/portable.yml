@@ -46,7 +46,7 @@ jobs:
           test_projects.Projects.test_archive_and_restore_retry_preserve_manual_pause_and_hooks
           test_watch.Watch.test_windows_status_sharing_races_are_bounded
           test_review_batch test_model_review test_capture_export test_evidence.Signals
-          test_model_evidence test_draft_models test_associations test_discussion
+          test_model_evidence test_draft_models test_associations test_discussion test_discussion_clients
           test_segments.Segments.test_discussion_pointers_follow_kept_steps_and_expire_on_clear
           test_projects.Projects.test_parallel_names_and_identical_turns_use_distinct_project_codes
           test_sources.Apps.test_kimi_model_on_step_end_no_new_steps_or_inferred_names
@@ -99,6 +99,20 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/oc" --no-audit --no-fund opencode-ai@1.19.6
           python -IB tests/opencode.py "$RUNNER_TEMP/oc/node_modules/.bin/opencode" "$GITHUB_WORKSPACE/client-fixture/node_modules/.bin/codex"
+      - name: Use a compatible Node for the isolated Harness CLI
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: DeepSeek Harness plugin and original discussion with loopback model
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          npm install --prefix "$RUNNER_TEMP/dsh" --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@0.4.0-rc.2
+          dsh="$RUNNER_TEMP/dsh/node_modules/.bin/dsh"
+          python -IB tests/harness.py "$dsh"
+          python -IB tests/other_clients.py --dsh "$dsh"
   portable-mac:
     # Build and exercise the arm64 app on Apple Silicon. Intel covers foreign archives.
     runs-on: macos-26

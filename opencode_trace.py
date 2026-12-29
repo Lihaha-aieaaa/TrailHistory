@@ -86,6 +86,12 @@ def decode_v1(log,unique):
 
 def project(r,link,log,cwd,unique):
     yield dict(type='session',harness='opencode',cwd=str(cwd))
+    last=None
+    for last,msg in messages(link,log,cwd,unique):
+        yield dict(type='message',message=msg)
+    require(last is not None and r.turn_key('opencode',link['session'],last)==link['round'])
+
+def messages(link,log,cwd,unique):
     user=None
     done=True
     calls=set()
@@ -122,6 +128,6 @@ def project(r,link,log,cwd,unique):
             done=not tools
         message=dict(role=role,content=content)
         if tools:message['toolCalls']=tools
-        yield dict(type='message',message=message)
-        yield from outputs
-    require(user and done and r.turn_key('opencode',link['session'],user)==link['round'])
+        yield user,message
+        for row in outputs:yield user,row['message']
+    require(user and done)

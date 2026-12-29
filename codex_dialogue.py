@@ -1,7 +1,6 @@
 """Visible Codex events only. No discovery, prompt imports, response items or stored text."""
 import hashlib,json,os,re
 from pathlib import Path
-from typing import NamedTuple
 
 # The search is bounded separately from the selected time interval. Very long
 # output/image records cannot turn a seek into a read of the entire rollout.
@@ -14,30 +13,9 @@ TEXT_LIMIT=600_000
 MESSAGE=re.compile(rb'"type"\s*:\s*"event_msg"')
 VISIBLE=re.compile(rb'"type"\s*:\s*"(?:user_message|agent_message|item_completed)"')
 ITEM=re.compile(rb'"type"\s*:\s*"(?:UserMessage|AgentMessage)"')
-CONTROL=re.compile(r'[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]')
-IMAGE=re.compile(r'data:\s*image/|<image(?:\s|>)|\[Image #\d+\]',re.I)
-CONTEXT=re.compile(r'^\s*(?:<[/!]?(?:environment_context|session_context|developer|system|permissions|app-context|instructions|subagent_notification|turn_aborted)\b|#\s*AGENTS\.md\b)',re.I)
 class Wide(ValueError):pass
 
-class Message(NamedTuple):
-    offset:int
-    end:int
-    time:float
-    role:str
-    text:str
-    turn:str
-    phase:str
-    question:int
-    steps:tuple=()
-
-class Window(NamedTuple):
-    rows:tuple
-    bytes_read:int
-    skipped:int
-    identity:tuple
-    header:str
-
-def message(data,sid):
+def message(data,sid,visible):
     """Prefer the actual event stream. response_item includes injected user context
     and is a second copy of real messages. Do not use it even for partial rows."""
     if data.get('thread_id',sid)!=sid:return
@@ -59,8 +37,7 @@ def message(data,sid):
         text=data.get('message')
     else:return
     phase=item.get('phase') or data.get('phase')
-    if (phase not in (None,'commentary','final_answer') or not isinstance(text,str) or not text.strip()
-            or CONTROL.search(text) or CONTEXT.match(text) or IMAGE.search(text)):return
+    if phase not in (None,'commentary','final_answer') or not visible(text):return
     return role,text,turn,phase or ''
 
 class Budget:
@@ -99,6 +76,7 @@ def records(f,end,stamp,lower,upper,cancel):
         if wanted:yield pos,f.tell(),when,line
 
 def read(r,path,source,lower,upper,*,cancel=None,span=None):
+    common=r.extension('discussion')
     match=r.extension('patch_match')
     policy=r.extension('prompt_policy')
     unique=r.extension('turn_evidence').fields
@@ -154,13 +132,23 @@ def read(r,path,source,lower,upper,*,cancel=None,span=None):
                 event=json.loads(line,object_pairs_hook=unique)
                 if (not isinstance(event,dict) or event.get('type')!='event_msg'
                         or not isinstance(event.get('payload'),dict)):continue
-                msg=message(event['payload'],sid)
+                data=event['payload']
+                msg=message(data,sid,common.visible)
             except (ValueError,TypeError,RecursionError):
                 raise ValueError('Unrecognized message') from None
-            if not msg:continue
+            if not msg:
+                # A hidden question is still a boundary. Never lend the previous
+                # legacy question (or an earlier input in this turn) to its reply.
+                item=data.get('item')
+                if (data.get('thread_id',sid)==sid and (data.get('type')=='user_message' or
+                    data.get('type')=='item_completed' and isinstance(item,dict) and item.get('type')=='UserMessage')):
+                    questions.pop('',None)
+                    key=data.get('turn_id')
+                    if isinstance(key,str) and key:vetoed.add(key)
+                continue
             role,text,turn,phase=msg
             if role=='user':
-                if not turn:questions.pop('',None)
+                questions.pop('',None)
                 if policy.refusal(text)=='record':
                     if turn:vetoed.add(turn)
                 else:questions.setdefault(turn,start)
@@ -175,7 +163,7 @@ def read(r,path,source,lower,upper,*,cancel=None,span=None):
             if span and start<span['start']:continue
             size+=len(text)
             if size>TEXT_LIMIT or len(rows)>=MAX_ROWS:raise Wide()
-            rows.append(Message(start,stop,when,role,text,turn,phase,questions[turn]))
+            rows.append(common.Message(start,stop,when,role,text,turn,phase,questions[turn]))
         if vetoed:
             visible=[row for row in rows if row.turn not in vetoed]
             skipped+=len(rows)-len(visible)
@@ -183,4 +171,4 @@ def read(r,path,source,lower,upper,*,cancel=None,span=None):
         after=os.fstat(stream.fileno())
         if (r.stamp(before)!=r.stamp(after) or not os.path.samestat(after,r.host.regular_file(path))):
             raise ValueError('Session changed')
-        return Window(tuple(rows),f.read,skipped,identity,digest)
+        return common.Window(tuple(rows),f.read,skipped,identity,digest)

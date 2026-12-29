@@ -38,7 +38,7 @@ def reader(r,agent,path,info):
         yield db
     require(base==state())
 
-def snapshot(r,link,path,info,limit,*,digest_only=False):
+def snapshot(r,link,path,info,limit,*,digest_only=False,cancel=None):
     """Bind the review to selected rows, not the lifetime of other sessions in the store."""
     digest=hashlib.sha256()
     remaining=limit
@@ -50,6 +50,7 @@ def snapshot(r,link,path,info,limit,*,digest_only=False):
         require(len(plan)==1 and plan[0][-1].startswith('SEARCH '+table+' USING '))
         digest.update(table.encode()+b'\0')
         for n,row in enumerate(db.execute(sql,(key,))):
+            if cancel and cancel():raise InterruptedError()
             require(n<100000)
             digest.update(b'R')
             for value in row:

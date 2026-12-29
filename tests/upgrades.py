@@ -1,5 +1,5 @@
 """Exercise real previous releases against the newly packaged code, with no external accounts."""
-import hashlib,importlib.util,io,json,os,subprocess,sys,tempfile,time,zipfile
+import datetime,hashlib,importlib.util,io,json,os,subprocess,sys,tempfile,time,zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -94,6 +94,33 @@ def apply_package(src,version,*,desktop=False,repair=False):
     if desktop:return upgrade_ui(src,version,repair=repair)
     subprocess.run([sys.executable,'-IB',src/'update.py','--from-package'],check=True,timeout=100)
 
+def discussion_fixture(home,project,event):
+    file=home/'.codex/sessions/rollout-test-demo.jsonl'
+    file.parent.mkdir(parents=True,exist_ok=True)
+    event['transcript_path']=str(file)
+    now=datetime.datetime.now(datetime.timezone.utc).isoformat()
+    rows=[('session_meta',dict(id=event['session_id'],cwd=str(project),source='cli')),
+          ('event_msg',dict(type='user_message',turn_id=event['turn_id'],message=event['prompt'])),
+          ('event_msg',dict(type='agent_message',turn_id=event['turn_id'],message='Fixture reply'))]
+    file.write_bytes(b''.join(json.dumps(dict(timestamp=now,type=k,payload=v)).encode()+b'\n' for k,v in rows))
+
+def discussion_check(store,*,create):
+    # Separate processes must load the installed runtime before and after the switch.
+    code="""import sys
+sys.path.insert(0,sys.argv[1])
+import recorder as r
+step=next(s for s in r.extension('segments').history(r)[1] if s.source=='codex')
+reader=r.extension('discussion').Discussion(r,step.sha)
+if sys.argv[2]=='create':
+    page=reader.preview(approved=True)
+    assert [row.text for row in page.rows]==['exercise local code','Fixture reply']
+    reader.pin(page,1,1,approved=True)
+page=reader.preview(approved=True,saved=True)
+assert [(row.role,row.text) for row in page.rows]==[('assistant','Fixture reply')]
+assert page.steps[reader.number]==step.sha
+"""
+    subprocess.run([sys.executable,'-IB','-c',code,store,'create' if create else 'reopen'],check=True,timeout=30)
+
 def trial(src,prior,version,mode,*,desktop=False):
     home=Path.home()
     assert home.name=='demo account' and home.parent==prior.parent
@@ -127,8 +154,10 @@ def trial(src,prior,version,mode,*,desktop=False):
     try:
         cli('projects','add','second',second,'--scope','other.js','--claude')
         cli('--project','second','pause')
-        cli('codex',data=dict(cwd=str(project),hook_event_name='UserPromptSubmit',
-                              session_id='demo',turn_id='sample',prompt='exercise local code'))
+        event=dict(cwd=str(project),hook_event_name='UserPromptSubmit',
+                   session_id='demo',turn_id='sample',prompt='exercise local code')
+        if version=='1.0.0-rc.7':discussion_fixture(home,project,event)
+        cli('codex',data=event)
         script.write_bytes(b'x=2\r\n')
         cli('capture')
         assert b'exercise local code' in cli('trace',next((store/'links').glob('*.json')).stem)
@@ -140,6 +169,10 @@ def trial(src,prior,version,mode,*,desktop=False):
         saved={p:p.read_bytes() for p in [reminders,project/'.codex/hooks.json',second/'.claude/settings.local.json',
                store/'last.json',extra/'last.json',store/'files.json',extra/'files.json',policy,
                *(store/'links').glob('*.json')]}
+        if version=='1.0.0-rc.7':
+            discussion_check(store,create=True)
+            for path in (store/'discussion.json',Path(event['transcript_path'])):
+                saved[path]=path.read_bytes()
         cfg=read(store/'settings.json')
         registry=read(store/'projects.json')
         assert cfg['version']==version and not cfg['repo']
@@ -200,6 +233,7 @@ app.upgrade(manage=True)
             if path.name!='files.json':assert path.read_bytes()==contents,path
             else:assert read(path).keys()==json.loads(contents).keys()
         assert not (store/'sync.json').exists() and not (store/'share').exists()
+        if version=='1.0.0-rc.7':discussion_check(store,create=False)
         assert b'exercise local code' in cli('trace',next((store/'links').glob('*.json')).stem)
         run(src/'setup.py','check')
         first=read(store/'last.json')['head']
@@ -238,7 +272,8 @@ def main(src,jobs,*,desktop=False):
                            ('1.0.0-rc.6','2c1fd83ed75d77becfecee6fdd54d1d285689306'),
                            ('1.0.0-rc.6','eb9807f5aebac10a5d0bfc9e68ccff1c7cb69a6e'),
                            ('1.0.0-rc.6','3e2f9884a85ffcac8c67a467fec20d878a23d143'),
-                           ('1.0.0-rc.6','a7b4d74961dc9a8e78dd49e55b11e644b4de1669')]
+                           ('1.0.0-rc.6','a7b4d74961dc9a8e78dd49e55b11e644b4de1669'),
+                           ('1.0.0-rc.7','f2c537f9be1021f7d347f7c0c751049764075566')]
     def check(entry):
         version,commit=entry
         with tempfile.TemporaryDirectory() as tmp:

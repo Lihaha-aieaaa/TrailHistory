@@ -1,19 +1,48 @@
-"""Local links from retained steps to explicitly reviewed, visible Codex messages.
+"""Local links from retained steps to explicitly reviewed, visible messages.
 
-Only the interactive timeline calls this module. A link pins byte boundaries in
+Only the interactive timeline calls this module. A link pins reviewed boundaries in
 one original. It carries neither transcript text nor an export permission.
 """
-import hashlib,json,math,os,time
+import hashlib,json,math,os,re,time
 from typing import NamedTuple
 
 FILE='discussion.json'
 MAX_LINKS=2048
 
+MAX_ROWS=400
+TEXT_LIMIT=600_000
+CONTROL=re.compile(r'[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]')
+IMAGE=re.compile(r'data:\s*image/|<image(?:\s|>)|\[Image #\d+\]',re.I)
+CONTEXT=re.compile(r'^\s*(?:<[/!]?(?:environment_context|session_context|developer|system|permissions|app-context|instructions|subagent_notification|turn_aborted)\b|#\s*AGENTS\.md\b)',re.I)
+class Wide(ValueError):pass
+
+class Message(NamedTuple):
+    offset:int
+    end:int
+    time:float|None
+    role:str
+    text:str
+    turn:str
+    phase:str
+    question:int
+    steps:tuple=()
+
+class Window(NamedTuple):
+    rows:tuple
+    bytes_read:int|None
+    skipped:int
+    identity:tuple
+    header:str
+
+def visible(text):
+    return (isinstance(text,str) and text.strip() and not CONTROL.search(text)
+            and not CONTEXT.match(text) and not IMAGE.search(text))
+
 class Page(NamedTuple):
     kind:str
     rows:tuple
     steps:dict
-    bytes_read:int
+    bytes_read:int|None
     skipped:int
     identity:tuple
     header:str
@@ -44,13 +73,24 @@ def _parent(source,turn):
 def decorate(r,events,links):
     """Timeline hint only. Never open, locate by search or stat any transcript."""
     saved=_local(r)
-    active=(not r.CFG.get('demo') and r.extension('adapters').enabled('codex',r.CFG) and r.scope.active(r)
-            and not r.extension('prompt_policy').disabled(r))
-    parent=active and (r.HOME/'association.json').is_file()
+    active=not r.CFG.get('demo') and r.scope.active(r) and not r.extension('prompt_policy').disabled(r)
+    codex=active and r.extension('adapters').enabled('codex',r.CFG)
+    parent=codex and (r.HOME/'association.json').is_file()
+    adapter=r.extension('client_dialogue')
+    readers=None
     for e in events:
-        if e['commit'] in saved:e['discussion']='saved'
-        elif active and e['source']=='codex' and _direct(links.get(e['round'],{})):e['discussion']='round'
-        elif parent and _parent(e['source'],e['round']):e['discussion']='parent'
+        if e['commit'] in saved:
+            e['discussion']='saved'
+            continue
+        if not active:continue
+        kind=e['source']
+        if kind in ('kimi','zcode') and readers is None:
+            try:readers=r.extension('client_access').readers(r)
+            except (ValueError,OSError,RecursionError):readers={}
+        link=links.get(e['round'],{})
+        if codex and kind=='codex' and _direct(link):e['discussion']='round'
+        elif parent and _parent(kind,e['round']):e['discussion']='parent'
+        elif adapter.eligible(r,kind,link,r.CFG,readers):e['discussion']='round'
 
 def _pin(page,rows):
     if not rows:raise Unavailable()
@@ -72,6 +112,12 @@ class Discussion:
             self._bound=self._binding()
             if not self._bound and not self.saved:raise Unavailable()
             self.kind=self._bound.get('kind') or self._saved['kind']
+            self.client='codex' if self.kind=='parent' else self._step.source
+            adapters=r.extension('adapters')
+            self.title=adapters.CLIENTS[self.client].title
+            surface=adapters.environment(self.client,self._bound.get('link',{}))
+            if surface in ('cli','kimi-cli') and not self.title.endswith(' CLI'):self.title+=' CLI'
+            elif surface in ('desktop','kimi-app'):self.title+=' Desktop'
 
     @property
     def saved(self):return self._saved is not None
@@ -82,8 +128,8 @@ class Discussion:
         self._step=None
         for n,row in enumerate(rows,1):
             if row.sha==self.sha:self._step,self.number,self.time=row,n,row.time
-            if row.source=='codex' and row.turn!='local':
-                self._turns.setdefault(row.turn,{})[n]=row.sha
+            if row.turn!='local':
+                self._turns.setdefault((row.source,row.turn),{})[n]=row.sha
         if not self._step:raise Unavailable()
         self._head=rows[-1].sha
 
@@ -95,11 +141,14 @@ class Discussion:
             cfg=assoc.local(r,assoc.BINDING)
             if not cfg:return {}
             return dict(kind='parent',**{k:cfg[k] for k in ('file','identity','alias','since','size')})
+        link=r.relationship(row.turn)
         if row.source=='codex':
-            link=r.relationship(row.turn)
             if _direct(link):
                 sid=link['session']
                 return dict(kind='round',file=link['rollout'],sid=sid,alias=assoc.token(r,'codex',sid))
+        elif r.extension('client_dialogue').eligible(r,row.source,link,r.CFG):
+            fields=('agent','session','round','mode','original','time','closed','local_launcher','accepted_prompt')
+            return dict(kind='round',link={k:link[k] for k in fields if k in link})
         return {}
 
     def _check(self):
@@ -109,7 +158,7 @@ class Discussion:
         access=r.extension('client_access')
         cfg=access.project_settings(r)[2]
         if (not access.same_scope(r,cfg) or cfg.get('demo') or not r.scope.active(r)
-                or not r.extension('adapters').enabled('codex',cfg)
+                or not r.extension('adapters').enabled(self.client,cfg)
                 or r.extension('prompt_policy').disabled(r)):raise Unavailable()
         if r.head()!=self._head:self._index()
         if (not self._bound or self._binding()!=self._bound
@@ -125,10 +174,16 @@ class Discussion:
             ms=r.extension('associations').local(r,'prompts.since').get('ms')
             if type(ms)!=int or ms<=0:raise Unavailable()
             cutoff=max(cutoff,math.nextafter(ms/1000,math.inf))
+        if 'link' in source and source['link']['time']<cutoff:raise Unavailable()
         return source,cutoff
 
     def _page_for(self,source,window):
         r=self.r
+        if 'link' in source:
+            lookup=(self.client,self._step.turn)
+            exact={} if self.client=='gemini' else self._turns.get(lookup,{})
+            rows=tuple(line._replace(steps=tuple(exact)) for line in window.rows)
+            return Page(self.kind,rows,dict(exact),window.bytes_read,window.skipped,window.identity,window.header)
         links={}
         steps={}
         lines=[]
@@ -147,7 +202,7 @@ class Discussion:
                             links[key]=None
                             break
                         if (_direct(link) and link['rollout']==source['file'] and link.get('explicit_turn') is True):
-                            links[key]=self._turns.get(task,{})
+                            links[key]=self._turns.get(('codex',task),{})
                             break
             exact=links[key]
             if exact is None:
@@ -162,14 +217,21 @@ class Discussion:
         r=self.r
         with r.lock('capture.lock'):
             source,cutoff=self._check()
-            path=r.extension('originals').relative_path(source['file'])
-            if not path:raise Unavailable()
             trim=r.extension('associations').local(r,'trimmed.json')
             ignored=set(trim.get('ignored',()))
             marker=r.extension('segments')._marker
-            source['ignored']=lambda key:bool(ignored and marker(trim['salt'],'codex',key) in ignored)
-        window=r.extension('codex_dialogue').read(r,r.SESSIONS/path,source,max(lower,cutoff),upper,
-                                               span=span,cancel=cancel)
+            def excluded(key):return bool(ignored and marker(trim['salt'],self.client,key) in ignored)
+            if 'link' in source:
+                if excluded(self._step.turn):raise Unavailable()
+            else:
+                path=r.extension('originals').relative_path(source['file'])
+                if not path:raise Unavailable()
+                source['ignored']=excluded
+        if 'link' in source:
+            window=r.extension('client_dialogue').read(r,source['link'],span,cancel)
+        else:
+            window=r.extension('codex_dialogue').read(r,r.SESSIONS/path,source,max(lower,cutoff),upper,
+                                                     span=span,cancel=cancel)
         with r.lock('capture.lock'):
             _,new_cutoff=self._check()
             if new_cutoff!=cutoff or (cancel and cancel()):raise Unavailable()
@@ -181,7 +243,7 @@ class Discussion:
         self._page=None
         if (approved is not True or (self.kind=='parent' and cross is not True)
                 or type(minutes)!=int or not 1<=minutes<=60
-                or type(shift)!=int or abs(shift)>7*1440):raise Unavailable()
+                or type(shift)!=int or abs(shift)>7*1440 or (self.client!='codex' and (shift or minutes!=10))):raise Unavailable()
         if saved:
             if not self.saved:raise Unavailable()
             span=self._saved
@@ -193,7 +255,7 @@ class Discussion:
             with self.r.lock('readers.lock'):
                 self._page=self._read(lower,upper,span,cancel)
                 return self._page
-        except (OSError,KeyError,TypeError,RuntimeError,OverflowError):raise Unavailable() from None
+        except (OSError,KeyError,TypeError,RuntimeError,OverflowError,AttributeError,NotImplementedError):raise Unavailable() from None
 
     def pin(self,page,first,last,*,approved=False,cancel=None):
         """Re-read just the reviewed span. A newer selection cannot be overwritten silently."""
@@ -212,7 +274,7 @@ class Discussion:
                     current[self.sha]=candidate
                     _write(r,current)
                     self._saved=candidate
-        except (OSError,KeyError,TypeError,RuntimeError,OverflowError):raise Unavailable() from None
+        except (OSError,KeyError,TypeError,RuntimeError,OverflowError,AttributeError,NotImplementedError):raise Unavailable() from None
 
     def forget(self):
         r=self.r
