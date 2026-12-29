@@ -25,6 +25,9 @@ jobs:
           python-version: '3.13'
       - name: Install pinned Gitleaks
         run: python -IB .github/install_gitleaks.py
+      - name: Check public prompts and development tools before packaging
+        if: runner.os == 'Linux'
+        run: python -IB tests/development.py
       - run: node plugins/deepseek/test.mjs
       - run: node tests/bridge.mjs python
       - run: python -IB selftest.py
