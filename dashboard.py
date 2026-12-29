@@ -486,6 +486,57 @@ def preview_panel(parent,row,run,cli,tr):
     ttk.Button(box,text=tr('关闭'),command=win.destroy).pack(anchor='e')
     return win
 
+def run_setup(parent,button,tr,work,done):
+    """Keep the event loop live. Freeze choices and keep the window until the write ends."""
+    from tkinter import ttk
+    if button.instate(['disabled']):return
+    # Show progress in the existing button without stealing focus.
+    root=parent.winfo_toplevel()
+    widgets=[]
+    def freeze(container):
+        for child in container.winfo_children():
+            if child.winfo_toplevel()!=root:continue
+            if child.winfo_class()=='Listbox':
+                if child.cget('state')=='normal':
+                    widgets.append(child)
+                    child.configure(state='disabled')
+            elif isinstance(child,ttk.Widget) and not isinstance(child,(ttk.Frame,ttk.Label)):
+                if not child.instate(['disabled']):
+                    widgets.append(child)
+                    child.state(['disabled'])
+            else:freeze(child)
+    previous=root.protocol('WM_DELETE_WINDOW')
+    close=root.register(lambda:root.bell())
+    root.tk.call('wm','protocol',root._w,'WM_DELETE_WINDOW',close)
+    freeze(root)
+    title=button.cget('text')
+    button.configure(text=tr('正在检查源码并创建本地基线…'))
+    results=queue.SimpleQueue()
+    def run():
+        try:work()
+        except Exception as exc:results.put(exc)
+        else:results.put(None)
+    def poll():
+        try:error=results.get_nowait()
+        except queue.Empty:
+            root.after(70,poll)
+            return
+        root.tk.call('wm','protocol',root._w,'WM_DELETE_WINDOW',previous)
+        root.deletecommand(close)
+        for widget in widgets:
+            if isinstance(widget,ttk.Widget):widget.state(['!disabled'])
+            else:widget.configure(state='normal')
+        button.configure(text=title)
+        if error:
+            msg=str(error)
+            if 'The project or scope type changed' in msg:raise ValueError(tr('项目或所选范围已改变，请重新选择。'))
+            if 'Choose an empty source directory' in msg:raise ValueError(tr('没有找到可记录的源码，请重新选择。'))
+            raise error
+        done()
+    try:threading.Thread(target=run).start()
+    except RuntimeError as exc:results.put(exc)
+    root.after(70,poll)
+
 def add_panel(parent,root,projects,choices,recommended,scope,run,cli,tr,select,catalog):
     import tkinter as tk
     from tkinter import ttk,messagebox
@@ -516,8 +567,10 @@ def add_panel(parent,root,projects,choices,recommended,scope,run,cli,tr,select,c
     listing.configure(yscrollcommand=scroll.set)
     scroll.pack(side='right',fill='y')
     listing.pack(side='left',fill='both',expand=True)
-    picker=CapturePicker(box,listing,tr,scope,enabled=supported)
-    picker.load(rows,optional,recommended)
+    def update_count(event=None):
+        submit_button.configure(state='normal' if listing.curselection() else 'disabled')
+    picker=CapturePicker(box,listing,tr,scope,update_count,enabled=supported)
+    listing.bind('<<ListboxSelect>>',update_count)
     opts=client_choices(box,tr,catalog,'optionalClients' in projects.get('default',{}))
     def submit():
         project=name.get().strip()
@@ -534,17 +587,16 @@ def add_panel(parent,root,projects,choices,recommended,scope,run,cli,tr,select,c
         if supported:detail+=' · '+tr('提示词记录已开启' if picker.prompts.get() else '提示词记录已关闭')
         if not messagebox.askyesno(tr('确认添加项目'),detail,parent=win,default='no'):return
         stamp=scope.selection_stamp(root,picked,[stat.st_dev,stat.st_ino])
-        submit_button.configure(state='disabled')
-        win.update_idletasks()
-        try:
-            run(cli,'projects','add',project,root,'--selection-check',stamp,*('--scope='+n for n,_ in picked),
-                *('--'+key for key in flags),*picker.args())
-        finally:submit_button.configure(state='normal')
-        win.destroy()
-        select(project)
-        client_notice(flags,tr,catalog)
+        args=(cli,'projects','add',project,root,'--selection-check',stamp,*('--scope='+n for n,_ in picked),
+              *('--'+key for key in flags),*picker.args())
+        def done():
+            win.destroy()
+            select(project)
+            client_notice(flags,tr,catalog)
+        run_setup(win,submit_button,tr,lambda:run(*args),done)
     submit_button=ttk.Button(box,text=tr('确认添加项目'),command=submit)
     submit_button.pack(fill='x',pady=6)
+    picker.load(rows,optional,recommended)
 
 def actions_panel(parent,row,run,cli,tr):
     import tkinter as tk

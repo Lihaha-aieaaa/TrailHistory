@@ -98,7 +98,7 @@ struct Project: Decodable {
     let clientSummary: [ClientSummary]?
     let lastChange: Double?
     let associated: Bool?
-    let captureBlocked: Bool?
+    let captureBlocked, rootUnavailable: Bool?
     let isolated: Int?
     let promptRecording: Bool?
     var title: String { URL(fileURLWithPath: root).lastPathComponent }
@@ -192,6 +192,8 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     var language = "zh"
     var window: NSWindow!
     var status: NSStatusItem!
+    private var modelAlerts:ModelAlerts?
+    private var queuedTargets=[ModelTarget]()
     var projects = [Project]()
     var timelines = [String:HistoryWindow]()
     var panels = [String:Process]()
@@ -216,6 +218,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             if info.issue { return t("请检查文件保护","Check file protection","請檢查檔案保護") }
             return t("重点文件提醒 ","File alerts ","重點檔案提醒 ") + String(info.unread)
         }
+        if project.rootUnavailable == true { return t("原项目目录不可用","Original folder unavailable","原專案目錄無法使用") }
         if project.captureBlocked == true && project.state == "attention" {
             if let n = project.isolated, n > 0 {
                 return t("部分留档 · 已隔离 \(n) 个文件","Partial capture · \(n) isolated","部分留檔 · 已隔離 \(n) 個檔案")
@@ -261,6 +264,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let menu = NSMenu()
         menu.delegate = self
         status.menu = menu
+        if !checking {modelAlerts=ModelAlerts(self)}
         buildMenus()
         refresh()
         if !checking && !CommandLine.arguments.contains("--menu-only") { show() }
@@ -379,6 +383,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             menu.addItem(parent)
         }
         if !projects.isEmpty { menu.addItem(.separator()) }
+        if installed,let modelAlerts {menu.addItem(modelAlerts.menuItem())}
         if store != nil { menu.addItem(item(manageTitle,#selector(manage))) }
         menu.addItem(item(quitTitle,#selector(quit)))
     }
@@ -410,12 +415,26 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         do { try child.run(); panels[key] = child }
         catch { alert(t("无法启动管理窗口。","Unable to start manager.","無法啟動管理視窗。")) }
     }
-    func openTimeline(_ project: Project) {
+    func openReminder(_ target:ModelTarget) {
+        queuedTargets.append(target)
+        refresh()
+    }
+    private func drainReminders() {
+        let items=queuedTargets
+        queuedTargets=[]
+        for target in items {
+            guard let p=projects.first(where:{ModelTarget.projectKey($0)==target.project && !$0.paused && $0.state != "archived"}) else {
+                alert(t("原项目不可用或已暂停。","Original project unavailable or paused.","原專案不可用或已暫停。"));continue
+            }
+            openTimeline(p,reminder:target)
+        }
+    }
+    func openTimeline(_ project: Project,reminder:ModelTarget?=nil) {
         guard let store,project.valid else { return }
         let key = project.name
         if let existing = timelines[key] {
             if existing.projectRoot == project.root && existing.language == language {
-                existing.show()
+                existing.show(reminder:reminder)
                 return
             }
             existing.window.close()
@@ -423,6 +442,8 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let folder = key == "default" ? store : store.appendingPathComponent("projects/"+key)
         let graph = HistoryWindow(project:project,language:language,historyFolder:folder,request:{ [weak self] args,done in
             self?.invoke(["--project",key,"timeline","--lang",self?.language ?? "zh"]+args,done)
+        },saveLabel:{ [weak self] payload,done in
+            self?.invoke(["--project",key,"model-note"],input:payload,done)
         },report:{ [weak self] in self?.openReport(project) },protect:{ [weak self] in
             self?.openManager(key,panel:.protected)
         },traces:{ [weak self] in
@@ -431,7 +452,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             self?.timelines[key] = nil
         })
         timelines[key] = graph
-        graph.show()
+        graph.show(reminder:reminder)
     }
     func openReport(_ project: Project) {
         guard let store, project.valid else { return }
@@ -466,7 +487,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             self.refresh()
         }
     }
-    func invoke(_ args: [String], _ completion: @escaping (Data?) -> Void) {
+    func invoke(_ args: [String], input:Data?=nil, _ completion: @escaping (Data?) -> Void) {
         guard let store else { completion(nil); return }
         let command = store.appendingPathComponent("recorder.py")
         guard directPath(command) else { if checking { print("CLI path changed") }; completion(nil);return }
@@ -476,10 +497,16 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             proc.executableURL = python
             proc.currentDirectoryURL = store
             proc.arguments = ["-IB",command.path] + args
+            let incoming = Pipe()
+            if input != nil { proc.standardInput=incoming }
             proc.standardOutput = pipe
             proc.standardError = checking ? FileHandle.standardError : FileHandle.nullDevice
             do {
                 try proc.run()
+                if let input {
+                    try? incoming.fileHandleForWriting.write(contentsOf:input)
+                    try? incoming.fileHandleForWriting.close()
+                }
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 proc.waitUntilExit()
                 if checking { print("CLI status",proc.terminationStatus,"read",data.count) }
@@ -506,6 +533,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
                 self.issue = false
             } else { self.issue = true; self.projects = [] }
             self.display()
+            self.drainReminders()
             while !self.pendingChanges.isEmpty {
                 let requested = self.pendingChanges.removeFirst()
                 if let current = self.projects.first(where:{ $0.name == requested.name && $0.root == requested.root }),
@@ -555,7 +583,9 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         if project.promptRecording == false {
             detail += "    ·    " + t("提示词记录已关闭","Prompt recording off","提示詞記錄已關閉")
         }
-        if project.captureBlocked == true && project.state == "attention" {
+        if project.rootUnavailable == true {
+            detail += "    ·    " + t("请将原目录移回。历史已保留。","Restore the original folder. History is safe.","請將原目錄移回。歷史已保留。")
+        } else if project.captureBlocked == true && project.state == "attention" {
             detail += "    ·    " + t("请在项目设置中查看拦截位置","See project settings for affected lines","請在專案設定查看攔截位置")
         } else if let stamp = project.lastChange {
             let formatter = DateFormatter()
@@ -610,6 +640,32 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             + lines.dropFirst().map { $0.widthAnchor.constraint(lessThanOrEqualTo:box.widthAnchor) })
         return card
     }
+    private func welcome() -> NSView {
+        let choose=Click(t("选择项目文件夹…","Choose project folder…","選擇專案資料夾…"),symbol:"folder.badge.plus",primary:true) { [weak self] in self?.manage() }
+        let intro=stack([
+            label(t("从一个项目开始","Start with one project","從一個專案開始"),21,.bold,ink),
+            label(t("选好范围，保存代码时自动记录。","Pick a scope. Edits are logged on save.","選好範圍，儲存程式時自動記錄。"),13,.regular,secondary),
+            label(t("客户端接入和上传由你决定。","You choose clients and when to share.","用戶端接入和上傳由你決定。"),13,.regular,secondary),
+            choose],vertical:true,spacing:10)
+        intro.setCustomSpacing(20,after:intro.arrangedSubviews[2])
+        let sample=stack([label(t("示例时间线","Example timeline","範例時間軸"),12,.semibold,secondary)],vertical:true,spacing:14)
+        for (n,text) in [t("测试通过","Tests passed","測試通過"),t("修改 app.py","Edit app.py","修改 app.py"),t("项目起点","Initial snapshot","專案起點")].enumerated() {
+            let dot=label(n==0 ? "◉":"●",14,.medium,n==0 ? tint:secondary)
+            dot.alignment = .center
+            dot.widthAnchor.constraint(equalToConstant:16).isActive=true
+            let code=label("V0"+String(2-n),12,.semibold,n==0 ? tint:secondary)
+            code.font = .monospacedSystemFont(ofSize:12,weight:.medium)
+            sample.addArrangedSubview(stack([dot,code,label(text,14,.medium,ink)]))
+        }
+        sample.edgeInsets=NSEdgeInsets(top:18,left:22,bottom:18,right:18)
+        sample.wantsLayer=true
+        sample.layer?.cornerRadius=14
+        sample.layer?.backgroundColor=NSColor.controlBackgroundColor.withAlphaComponent(0.76).cgColor
+        let row=stack([intro,spacer(),sample],spacing:8)
+        row.edgeInsets=NSEdgeInsets(top:14,left:10,bottom:8,right:10)
+        sample.widthAnchor.constraint(equalTo:row.widthAnchor,multiplier:0.44).isActive=true
+        return row
+    }
     func display() {
         refreshTime = Date()
         let content = Surface()
@@ -628,10 +684,19 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let title = label("TrailHistory",24,.bold,.white)
         let total = projects.filter { $0.state == "running" }.count
         let running = "\(total) / \(projects.count) " + t("正在运行","running","正在執行")
-        let info = t("项目留档","Project history","專案留檔") + "    ·    " + (projects.isEmpty ? "v"+appVersion : running)
-        let header = stack([icon,stack([title,label(info,13,.regular,NSColor.white.withAlphaComponent(0.79))],vertical:true,spacing:3),spacer(),
-            Click(t("刷新","Refresh","重新整理"),symbol:"arrow.clockwise") { [weak self] in self?.refresh() },
-            Click(manageTitle,symbol:"gearshape") { [weak self] in self?.manage() }])
+        let firstRun = !installed && !issue && store.map { !files.fileExists(atPath:$0.appendingPathComponent("uninstalled").path) } == true
+        let info = firstRun ? t("本地源码时间线","Local source history","本機原始碼時間軸") :
+            t("项目留档","Project history","專案留檔") + "    ·    " + (projects.isEmpty ? "v"+appVersion : running)
+        let header = stack([icon,stack([title,label(info,13,.regular,NSColor.white.withAlphaComponent(0.79))],vertical:true,spacing:3),spacer()])
+        if firstRun {
+            let lock=NSImageView(image:NSImage(systemSymbolName:"lock.shield",accessibilityDescription:nil)!)
+            lock.contentTintColor = .systemMint
+            header.addArrangedSubview(lock)
+            header.addArrangedSubview(label(t("无需登录","No sign-in required","無需登入"),13,.medium,.white))
+        } else {
+            header.addArrangedSubview(Click(t("刷新","Refresh","重新整理"),symbol:"arrow.clockwise") { [weak self] in self?.refresh() })
+            header.addArrangedSubview(Click(manageTitle,symbol:"gearshape") { [weak self] in self?.manage() })
+        }
         header.appearance = NSAppearance(named:.darkAqua)
         let footer = stack([label(t("关闭窗口后，仍可从菜单栏打开。","Close the window and reopen it from the menu bar.","關閉視窗後，仍可從選單列打開。"),12,.regular,secondary),
                             spacer(),label("v"+appVersion+"  ·  build "+String(appBuild),12,.regular,secondary)])
@@ -643,7 +708,8 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         list.autohidesScrollers = true
         list.scrollerStyle = .overlay
         let rows = stack(projects.map(card),vertical:true,spacing:12)
-        if projects.isEmpty {
+        if firstRun { rows.addArrangedSubview(welcome()) }
+        else if projects.isEmpty {
             let heading = issue ? t("未能读取项目状态","Cannot read local status","無法讀取專案狀態") :
                 t("从一个项目开始","Start with one project","從一個專案開始")
             let text = issue ? t("请检查本机安装。原有留档未更改。","Check your installation. Existing archives are unchanged.","請檢查本機安裝。原有留檔未變更。") :

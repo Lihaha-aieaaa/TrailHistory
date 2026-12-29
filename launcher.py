@@ -298,8 +298,14 @@ def main():
         home=STORE if name=='default' else STORE/'projects'/name
         def load(*args):
             if args==('pulse',):return dict(revision=graph.revision(home))
-            result=subprocess.run([exe,'-IB',STORE/'recorder.py','--project',name,'timeline','--lang',language,*args],
-                stdin=subprocess.DEVNULL,cwd=STORE,capture_output=True,check=True,timeout=55)
+            if args[:1]==('model-note',):
+                operation=['model-note']
+                payload=json.dumps(args[1],ensure_ascii=False).encode()
+            else:
+                operation=['timeline','--lang',language,*args]
+                payload=b''
+            result=subprocess.run([exe,'-IB',STORE/'recorder.py','--project',name,*operation],
+                input=payload,cwd=STORE,capture_output=True,check=True,timeout=55)
             return json.loads(result.stdout)
         timelines[name]=local_module('desktop_timeline').open_window(
             window,project_titles.get(name,name),language,load,lambda:open_report(name,language),graph,
@@ -437,6 +443,7 @@ def main():
                 manage()
             secondary.append((tr('继续此项目' if paused else '暂停此项目'),toggle,'TButton'))
         dashboard.toolbar(body,primary,secondary)
+        if row.get('rootUnavailable'):note(line(body),tr('原项目目录不可用。请将原目录移回，历史已保留。'))
         if row.get('captureBlocked') and not archived and (STORE/'privacy.py').is_file():
             warning=line(body)
             if row.get('isolated'):note(warning,tr('部分留档 · 已隔离 {count} 个文件').format(count=row['isolated']))
@@ -560,6 +567,7 @@ def main():
         selected=[]
         info=show('尚未选择文件夹')
         def update_count(event=None):
+            start.configure(state='normal' if selected and listing.curselection() else 'disabled')
             if not selected:return
             root=selected[0]
             count=len(listing.curselection())
@@ -569,12 +577,28 @@ def main():
         def browse():
             folder=filedialog.askdirectory(parent=window,mustexist=True)
             if not folder:return
-            root=Path(folder).resolve()
-            stat=root.stat()
+            previous=selected[:]
+            selected.clear()
+            update_count()
             optional={}
-            rows=choices(root,optional)
+            try:
+                root=Path(folder).resolve(strict=True)
+                stat=root.stat()
+                rows=choices(root,optional)
+            except (OSError,ValueError,RuntimeError):
+                for flag in (*clients.values(),*picker.types.values()):flag.set(False)
+                picker.load([],{},recommended)
+                info.configure(text=tr('尚未选择文件夹'))
+                raise ValueError(tr('项目或所选范围已改变，请重新选择。')) from None
             selected[:]=[root,[stat.st_dev,stat.st_ino]]
-            picker.load(rows,optional,recommended)
+            example.place_forget()
+            if previous==selected:
+                picker.base,picker.optional=rows,optional
+                picker.refresh()
+            else:
+                if previous:
+                    for flag in (*clients.values(),*picker.types.values()):flag.set(False)
+                picker.load(rows,optional,recommended)
             if not rows and not optional:messagebox.showinfo(tr('范围'),tr('没有找到可记录的源码，请重新选择。'))
         button('选择项目文件夹…',browse)
         box=ttk.Frame(frame)
@@ -585,6 +609,10 @@ def main():
         listing.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right',fill='y')
         listing.pack(side='left',fill='both',expand=True)
+        sample='示例时间线    V00  项目起点    →    V01  修改 app.py    →    V02  测试通过'
+        example=ttk.Label(box,text=tr(sample),style='Small.TLabel')
+        example.original=sample
+        example.place(relx=.5,rely=.5,anchor='center')
         flags={}
         # Reserve room for confirmation and opt-ins before the scrollable list expands.
         options=ttk.Frame(frame)
@@ -603,7 +631,8 @@ def main():
             info_login.pack(side='left',padx=(5,12))
         else:option(login,'autostart','登录桌面时启动留档',side='left',padx=(0,12))
         option(login,'updates','允许自动更新（每天最多检查一次）',side='left')
-        flags.update(dashboard.client_choices(options,tr,catalog))
+        clients=dashboard.client_choices(options,tr,catalog)
+        flags.update(clients)
         def begin():
             if not listing.curselection():raise ValueError(tr('请至少选择一个源码目录或文件'))
             root,identity=selected
@@ -613,15 +642,15 @@ def main():
             opts+=['--selection-check',selection.selection_stamp(root,picked,identity)]
             if WIN and not shutil.which('git') and not (TOOLS/'MinGit/cmd/git.exe').exists():
                 if not messagebox.askyesno(tr('需要 Git'),tr('下载并校验 Git for Windows 提供的 MinGit（约 53 MB）？仅安装在你的用户目录。')):return
-            start.config(state='disabled',text=tr('正在检查源码并创建本地基线…'))
-            window.update_idletasks()
-            try:install(root,scope,opts)
-            finally:start.config(state='normal',text=tr('安装并打开时间线'))
-            dashboard.client_notice([key for key,value in flags.items() if value.get()],tr,catalog)
-            manage()
-            open_page()
+            enabled=[key for key,value in clients.items() if value.get()]
+            def done():
+                dashboard.client_notice(enabled,tr,catalog)
+                manage()
+                open_page()
+            dashboard.run_setup(window,start,tr,lambda:install(root,scope,opts),done)
         start=button('安装并打开时间线',begin)
         start.pack_configure(side='bottom',before=options)
+        update_count()
     if panel and sys.argv[4:5]==['--check-panel']:
         window.update_idletasks()
         if not window.winfo_children():raise ValueError('Empty panel')

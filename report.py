@@ -1,6 +1,32 @@
 """Offline project history and optional per-step patches for local review."""
-import json,re,time,os,subprocess,sys,tempfile,platform
+import collections,functools,json,re,time,os,subprocess,sys,tempfile,platform
 from pathlib import Path
+
+def raw_changes(raw):
+    """Git --raw --no-renames -z. Never split a path on whitespace or newlines."""
+    parts=iter(raw.lstrip('\0\n').split('\0'))
+    for meta in parts:
+        if not meta:continue
+        old,new,before,after,kind=meta[1:].split()
+        name=next(parts,None)
+        if not meta.startswith(':') or not name:
+            raise ValueError('Unexpected archive delta')
+        if kind in ('A','M','D'):yield name,kind,(old,before),(new,after)
+
+def matches(changes):
+    """Count exact transfers once. Only unique pairs are useful as UI hints."""
+    added=collections.defaultdict(list)
+    deleted=collections.defaultdict(list)
+    for name,kind,before,after in changes:
+        if kind=='A':added[after].append(name)
+        elif kind=='D':deleted[before].append(name)
+    count=0
+    pairs={}
+    for blob,names in deleted.items():
+        targets=added.get(blob,())
+        count+=min(len(names),len(targets))
+        if len(names)==len(targets)==1:pairs[names[0]]=targets[0]
+    return count,pairs
 
 def history(r,*,local=False,timeline=False,links=None,baseline=None):
     signals=r.extension('events')
@@ -9,10 +35,11 @@ def history(r,*,local=False,timeline=False,links=None,baseline=None):
     partial_commits=set()
     legacy={}
     corrections=r.cached(r.HOME/'verified-results.json',{})
-    # The desktop view needs the initial tree and exact per-file identity, in the same log pass.
-    names=('--raw','--no-abbrev') if timeline else ('--name-status',)
+    # Scope policy is fixed during a single projection. Repeated edits to the
+    # same path need one policy check, never a cache across projects or views.
+    allowed=functools.lru_cache(maxsize=4096)(r.allowed) if timeline else None
     rows=r.git('log','--reverse','--format=%x1e%H %P%x09%T%x09%at%x09%s%x1d',
-               *names,'-z','--no-renames','main').split('\x1e')
+               '--raw','--no-abbrev','-z','--no-renames','main').split('\x1e')
     events=[]
     if links is None:links={}
     for row in rows:
@@ -33,17 +60,14 @@ def history(r,*,local=False,timeline=False,links=None,baseline=None):
         blobs={};files=[]
         # With -z and renames off, every change is one status and one literal
         # path. Never split a filename on Unicode line boundaries or Git quotes.
-        fields=iter(changes.lstrip('\0\n').split('\0'))
-        for meta in fields:
-            if not meta:continue
-            name=next(fields)
+        delta=[]
+        for name,change,before,after in raw_changes(changes):
             if timeline:
-                if not meta.startswith(':') or not r.allowed(name):continue
-                old,new,before,after,change=meta[1:].split()
-                if change not in ('A','M','D') or {old,new}-{'000000','100644','100755'}:continue
-                blobs[name]=(new,after)
-            else:change=meta
-            if parent and change in ('A','M','D'):files.append(change+'\t'+name)
+                if not allowed(name) or {before[0],after[0]}-{'000000','100644','100755'}:continue
+                blobs[name]=after
+            if parent:
+                files.append(change+'\t'+name)
+                if change!='M':delta.append((name,change,before,after))
         link=r.relationship(turn,cache=links)
         label=link.get('group','')
         metadata=dict(commit=sha,parent=parent[0] if parent else None,tree=tree,capture=capture,
@@ -57,8 +81,18 @@ def history(r,*,local=False,timeline=False,links=None,baseline=None):
         if local and isinstance(reason:=link.get('prompt_reason'),str) and reason in r.extension('prompt_policy').REASONS:
             metadata['prompt_reason']=reason
         if timeline:metadata['blobs']=blobs
+        if delta and action!='boundary':
+            transferred,pairs=matches(delta)
+            # Duplicate content can reduce the removal count, never identify a path.
+            removed=sum(change=='D' for _,change,_,_ in delta)-transferred
+            if removed>=6:metadata['bulk_removed']=removed
+            if pairs:
+                metadata['moved_count']=len(pairs)
+                if timeline:metadata['moves']=pairs
         if local and timeline and link.get('agent')==source:
             catalog=r.extension('adapters')
+            if link.get('edge')=='call' and link.get('client_mode') in ('cli','desktop/IDE','kimi-cli','kimi-app'):
+                metadata['client_mode']=link['client_mode']
             if value:=catalog.turn_model(link):metadata['reported_model']=value
             if value:=catalog.step_model(link,sha):metadata['step_model']=value
         if local and timeline and source=='deepseek' and link.get('agent')==source:
@@ -186,7 +220,8 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
         with r.lock('capture.lock'):
             actions=r.extension('actions')
             initial={}
-            events=history(r,local=auto,baseline=initial)
+            links={}
+            events=history(r,local=auto,baseline=initial,links=links)
             evidence=actions.evidence(r)
             revision=r.cached(r.HOME/'graph.json',{}).get('revision',0)
             if auto:head=r.reconcile()['head']
@@ -224,6 +259,7 @@ def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=N
                     if (r.reconcile()['head']!=head or
                             r.cached(r.HOME/'graph.json',{}).get('revision',0)!=revision):return None
                     os.replace(path/'index.html',r.HOME/'latest.html')
+                    if running_build:r.extension('model_notes').publish_hints(r,events,links)
                 return head
         out.mkdir(mode=0o700,parents=True,exist_ok=True)
         prefix=('task-'+task_id if task_id else 'group-'+group if group else 'project')

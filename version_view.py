@@ -52,6 +52,7 @@ def client(name,role,launcher,t,names):
     if name in labels:return t(*labels[name])
     label=names.get(name) or t('本地','Local','本機')
     if name=='deepseek':
+        label='DeepSeek Harness' if not launcher else label
         if launcher=='headless':label+=' CLI'
         elif launcher=='desktop':label+=t(' 桌面',' Desktop',' 桌面')
     if name=='kimi' and role=='kimi-cli':label+=' CLI'
@@ -77,6 +78,7 @@ def note_label(note,t,names):
     return ' · '.join(parts)
 
 def model_label(value,t):
+    if value=='unknown':return t('型号未知','Model unknown','型號未知')
     if not value:return t('未报告型号','Model not reported','未回報型號')
     if value=='multiple':return t('本轮出现多个模型','Multiple models in this turn','本輪有多個模型')
     if value=='filtered':return t('型号已过滤','Model ID filtered','型號已過濾')
@@ -93,7 +95,8 @@ def candidate_label(c,t,names):
     return label
 
 def attribution(e,t,names,turn_role):
-    source=client(e['source'],e.get('mode'),e.get('local_launcher'),t,names)
+    source=client(e['source'],e.get('client_mode') or e.get('mode'),e.get('local_launcher'),t,names)
+    if e.get('client_mode') and e.get('mode')=='terminal-child':source+=t(' 子代理',' subagent',' 子代理')
     hints=candidate_list(e)
     evidence=[]
     if e.get('candidate_conflict') or None in e.get('candidate_files',{}).values():
@@ -188,6 +191,9 @@ def step(n,e,tests,group,t,names,notes,prompt,*,in_tree=False,turn_role=None):
         if exact and turn in ('multiple','partial'):info.append(model_label(turn,t))
     if group:info.append(group)
     if not in_tree and e.get('session'):info.append(e['session'])
+    if e['source']=='filesystem' and len(e['files'])>1:
+        count=len(e['files'])
+        info.append(t(f'同批 {count} 个路径，无法据此判断操作者。',f'{count} paths together. Actor unknown.',f'同批 {count} 個路徑，無法據此判斷操作者。'))
     if not in_tree:
         if e.get('parent_round'):
             parent=names.get(e.get('parent_agent'))
@@ -217,7 +223,33 @@ def step(n,e,tests,group,t,names,notes,prompt,*,in_tree=False,turn_role=None):
         context=(t('提示词与改动说明','Prompt & note','提示詞與改動說明') if prompt else
                  t('查看改动说明','View change note','查看修改說明'))
     elif prompt:context=t('查看提示词','View prompt','查看提示詞')
-    return dict(n=n,id=e['commit'],source=source,
+    extra={}
+    if e['source'] in names and e['source']!='git' and e.get('session') and not e.get('unconfirmed'):
+        # Local timeline JSON retains separate facts even when there is no model ID.
+        # Never treat an assigned role, parent, local label or alias as a receipt.
+        mode=e.get('client_mode') or e.get('mode')
+        launcher=e.get('local_launcher')
+        if mode not in ('cli','desktop/IDE','kimi-cli','kimi-app'):mode='unknown'
+        if e['source']=='deepseek':
+            mode={'desktop':'desktop','headless':'cli'}.get(launcher,'unknown')
+        role=turn_role or ('child' if e.get('edge') in ('native','call') or e.get('mode') in ('terminal-child','subagent') else 'unknown')
+        receipt=exact or turn
+        known=receipt and receipt not in ('multiple','filtered','partial')
+        extra['execution']=dict(client=e['source'],environment=mode,role=role,round=e['round'],
+                                model=receipt if known else 'unknown',
+                                evidence=('step' if exact else 'turn') if known else receipt or 'missing')
+    if note:=e.get('model_note'):
+        extra['model_note']=note
+        if note.get('manual'):
+            if note['value']:info.append(t('本人说明','Personal note','本人說明')+' · '+note['value'])
+        elif note['reported']:
+            info.append(t('已收到回执，原补填已停用。','Report received. Local label inactive.','已收到回條，原補填已停用。'))
+        elif note['value']:
+            info.append(t('本机补填','Local label','本機補填')+' · '+model_label(note['value'],t))
+        elif note.get('inherited'):
+            info.append(t('本轮沿用','Turn label','本輪沿用')+' · '+model_label(note['inherited'],t))
+        else:info.append(t('缺型号 · 可选填','Missing model · optional','缺型號 · 可選填'))
+    return dict(n=n,id=e['commit'],source=source,**extra,
                 action=t(*ACTIONS[action]) if action in ACTIONS else t('留档','Recorded','留檔'),
                 info=' · '.join(info),result=result,tone=tone,
                 context=context)
@@ -225,8 +257,12 @@ def step(n,e,tests,group,t,names,notes,prompt,*,in_tree=False,turn_role=None):
 def annotations(batch,latest,t,names):
     hints={}
     for e in batch:
+        moves=e.get('moves',{})
+        origins={dest:src for src,dest in moves.items()}
         for name,blob in e['blobs'].items():
             facts=[]
+            if name in moves:facts.append(t('同内容移至','Same content moved to','相同內容移至')+' '+moves[name])
+            elif name in origins:facts.append(t('同内容来自','Same content from','相同內容來自')+' '+origins[name])
             if e['parent']:
                 if latest.get(name)==blob:
                     facts.append(t('至今仍已删除','Still deleted','至今仍已刪除') if blob[0]=='000000' else
@@ -289,6 +325,17 @@ def evidence(r,t,links=None):
         note_error=True
         notes={}
     analysis=r.extension('versions').analyze(events,catalog.CLIENTS)
+    labels=r.extension('model_notes')
+    try:editable=r.scope.active(r)
+    except OSError:editable=False
+    if editable:
+        if not labels.decorate(r,events,links):note_error=True
+        for e in events:
+            if note:=e.get('model_note'):
+                role=r.extension('lineage').role(e)
+                note['hint']=labels.describe(e,note,t,role,names,stamp,client(e['source'],e.get('client_mode') or e.get('mode'),e.get('local_launcher'),t,names))
+                note['time']=e['timestamp']
+                note['key']=e['round']
     # A turn receipt is not a separate Git step or evidence about a particular
     # source tree. Use it only on an otherwise empty, confirmed child launch.
     for row in analysis['collaboration']['rounds']:
@@ -394,6 +441,15 @@ def archive(r,t):
         elif not (files and participants):
             summary.extend(provenance)
         caption=title(files,t) if files else (steps[0]['action'] if steps else t('项目起点','Initial snapshot','專案起點'))
+        moves=[pair for e in batch for pair in e.get('moves',{}).items()]
+        if moves:
+            count=len(moves)
+            extra=len(files)-2*count
+            if count==1:
+                old,new=map(PurePosixPath,moves[0])
+                caption=t('移动','Move','移動')+' '+(old.name if old.name==new.name else old.name+' → '+new.name)
+            else:caption=t(f'移动 {count} 个文件',f'Move {count} files',f'移動 {count} 個檔案')
+            if extra:caption+=' · '+t(f'另有 {extra} 项变化',f'{extra} other changes',f'另有 {extra} 項變更')
         # Only show a narrowly formatted imported version, never raw commit subjects.
         releases=[match[1] for e in batch if e['source']=='git' and
                   (match:=re.match(r'^(v?[0-9]+[.][0-9]+[.][0-9]+|(?:beta|rc)[.][0-9]+)·',e['action']))]
@@ -409,6 +465,23 @@ def archive(r,t):
             detail=t('选择为比较基准，可查看从起点到任一版本的净变化。',
                      'Set this as the base to compare later versions with the initial tree.',
                      '設為比較基準，可查看從起點到任一版本的淨變更。')
+        if moves:
+            note=t('按同一步内相同的文件内容和权限推断移动。','Moves inferred from identical content and mode in one step.','依同一步內相同的檔案內容及權限推斷移動。')
+            detail='\n'.join(filter(None,[note,*[a+' → '+b for a,b in moves[:3]],detail]))
+        removed=sum(e.get('bulk_removed',0) for e in batch)
+        if removed:
+            caption=t(f'⚠ 批量删除 {removed} 个文件',f'⚠ Bulk removal · {removed} files',f'⚠ 批次刪除 {removed} 個檔案')
+            notice=t('文件已删除或移出记录范围。可对比上一版查看原内容。',
+                     'Files were deleted or left the selected scope. Compare with the prior version.',
+                     '檔案已刪除或移出記錄範圍。可比對上一版查看原內容。')
+            detail='\n'.join(filter(None,[notice,detail]))
+        failed=set()
+        for check in tests.values():
+            key=check['source'],batch[check['step']-first]['round'],check['command']
+            if check['result']=='failed':failed.add(key)
+            if check['result']=='passed' and key in failed and check['command']:
+                detail=t('同一轮同名检查先失败后通过。','Failed then passed in the same turn with the same check label.','同一輪同名檢查先失敗後通過。')+'\n'+detail
+                break
         if not first and baseline['action']=='retained':
             caption=t('清理后保留的起点','Retained baseline','清理後保留的起點')
         if any(e['source']=='note' and e['action']=='boundary' for e in batch):
@@ -440,7 +513,7 @@ def archive(r,t):
         rows.append(dict(link,id=sha,short=sha[:8],label=version(link['number']),title=caption,group=group,
                          summary=' · '.join(summary),state_text=t(*STATES[link['state']])+' · '+checks,time=stamp(first_event['timestamp']),
                          refs=[],parents=[parent] if parent else [],files=files,files_truncated=False,steps=steps,
-                         participants=participants,rollup=rollup,detail=detail,quality=panels,hints=annotations(batch,latest,t,names)))
+                         bulk_removed=removed,participants=participants,rollup=rollup,detail=detail,quality=panels,hints=annotations(batch,latest,t,names)))
     return dict(rows=rows,refs=[],current='',available=True,truncated=not bool(baseline),quality=quality)
 
 def branches(r,t,ref):

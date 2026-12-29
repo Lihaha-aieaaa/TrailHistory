@@ -77,6 +77,8 @@ class Timeline(unittest.TestCase):
         self.assertEqual(restored['state_text'],'Current · No checks')
         self.assertEqual(removed['state_text'],'Rolled back · 1 check passed')
         self.assertEqual(first['state_text'],'On path · Checks ✓2 ×1 ?1')
+        self.assertIn('Failed then passed',first['detail'])
+        self.assertNotIn('Failed then passed',restored['detail'])
         self.assertIn('Passed 2 · Failed 1 · Unverified 1',first['rollup'])
         self.assertIn('No checks',baseline['state_text'])
         self.assertIn('File watcher',first['summary'])

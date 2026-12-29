@@ -496,6 +496,61 @@ def test(src):
             view.destroy()
             root.update()
             assert not clipboard.mock_calls
+        def exercise_labels(language):
+            saved=['']
+            def load_labels(*args):
+                if args[0]=='model-note':
+                    _,request=args
+                    assert request['id']==fixture(1)['steps'][0]['id'] and request['previous']==saved[0]
+                    if request['value']=='星河-3':assert request['custom']
+                    if request['value']=='invalid':return dict(status='invalid')
+                    saved[0]=request['value']
+                    return dict(status='saved')
+                row=fixture(1)
+                row['steps'][0].update(model_note=dict(value=saved[0],choices=['gpt-5.4'],reported=False))
+                return dict(rows=[row],refs=[],available=True,current='',truncated=False)
+            view=desktop.open_window(root,'Labels',language,load_labels,lambda:None,graph)
+            view.attributes('-alpha',0)
+            wait(view)
+            def open_dialog():
+                assert len(view.model_buttons)==1
+                view.model_buttons[0].invoke()
+                dialog=next(item for item in view.winfo_children() if isinstance(item,tk.Toplevel))
+                dialog.attributes('-alpha',0)
+                body=dialog.winfo_children()[0]
+                field=next(item for item in body.winfo_children() if isinstance(item,ttk.Combobox))
+                commands={button.cget('text'):button for button in body.winfo_children()[-1].winfo_children()}
+                return field,lambda name:commands[view.tr(name)].invoke()
+            field,press=open_dialog()
+            press('取消')
+            assert not saved[0]
+            field,press=open_dialog()
+            field.set('invalid')
+            press('保存到本机')
+            wait(view)
+            assert not saved[0] and field.winfo_exists()
+            field.current(0)
+            press('保存到本机')
+            wait(view)
+            assert saved[0]=='gpt-5.4'
+            field,press=open_dialog()
+            assert field.get()==saved[0]
+            press('撤回补填')
+            wait(view)
+            assert not saved[0]
+            field,press=open_dialog()
+            press('保留未知')
+            wait(view)
+            assert saved[0]=='unknown'
+            field,press=open_dialog()
+            assert not field.get()
+            next(item for item in field.master.winfo_children() if isinstance(item,ttk.Checkbutton)).invoke()
+            field.set('星河-3')
+            press('保存到本机')
+            wait(view)
+            assert saved[0]=='星河-3'
+            view.destroy()
+        for locale in ('zh','en','zh-Hant'):exercise_labels(locale)
         def unavailable(*args):
             raise RuntimeError('internal diagnostics')
         failed=desktop.open_window(root,'Empty','en',unavailable,lambda:None,graph)

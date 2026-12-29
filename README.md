@@ -1,8 +1,8 @@
-# TrailHistory v1.0.0-rc.6 · build 1（预发布）
+# TrailHistory v1.0.0-rc.6 · build 2（预发布）
 
 **TrailHistory 给多模型协作的编程项目留一条能回看的本地时间线。** 在 macOS、Windows 或 Linux 上追踪源码版本、主会话与子代理、检查结果和复测过程。准备向 [CommonTraces](https://commontraces.org/) 分享时，按项目找到对应的真实会话，先在本机清洗、复核，再由本人决定是否发送无图私有草稿。
 
-**[下载 RC.6 build 1](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6)**　[Mac · Apple 芯片](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6/TrailHistory-macOS-arm64.tar.gz) · [Windows x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6/TrailHistory-Windows-x64.zip) · [Linux x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6/TrailHistory-Linux-x64.tar.gz) · [NixOS 源码安装](#nixos) · [校验与首次启动](#首次打开被拦截怎么办)
+**[下载 RC.6 build 2](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6.build.2)**　[Mac · Apple 芯片](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.2/TrailHistory-macOS-arm64.tar.gz) · [Windows x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.2/TrailHistory-Windows-x64.zip) · [Linux x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.2/TrailHistory-Linux-x64.tar.gz) · [NixOS 源码安装](#nixos) · [校验与首次启动](#首次打开被拦截怎么办)
 
 **English**　Extract the entire desktop package, open the launcher and select English. Choose one project and review its files and folders. Source history stays local until you enable a separate connection. To upgrade, launch the new package and select “Upgrade from this package”. Never send a standalone report without inspecting its baseline and patches.
 
@@ -14,7 +14,7 @@
 
 **从 [RC.5 build 12](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.5.build.12) 升级**　沿用已有项目和钩子。RC.6 新增[提示词记录开关](#项目提示词与拒绝记录)、可选源码类型、逐文件隔离、按版本查看检查结果，以及[逐批授权的模型复核](#用信任的模型复核)。升级不会自动启用新的客户端，也不会清除以前保存的提示词。
 
-请核对并完整解压下载包，再打开[对应启动器](#下载和安装)。部分旧版更新器会跳过 rc 标签，已有安装请打开**新包**（Mac 点「管理项目…」），点击「从当前安装包升级」。程序包不包含用户设置、项目、会话或留档。无需登录即可记录、分析和重放源码。
+请核对并完整解压下载包，再打开[对应启动器](#下载和安装)。同一 RC 内升级 build 请下载完整桌面包。已有安装请打开**新包**（Mac 点「管理项目…」），点击「从当前安装包升级」。程序包不包含用户设置、项目、会话或留档。无需登录即可记录、分析和重放源码。
 
 - **回到某一步**　在管理界面导出独立报告，选「仅校验」检查全链，或选「按步骤还原…」。0 表示起点，步骤号来自时间线。结果写到新建目录，不覆盖现有文件。管理界面只运行本包内的校验器。
 - **核对证据**　打开时间线看命令摘要、退出码、源码变化和调用关系。工具中断即使附带退出码 0 也会显示为工具异常。外部适配器报告的数值保留为上报值，结果未确认。
@@ -108,6 +108,7 @@
 ## 应用内时间线
 
 - **留档版本**　每个节点是一段连续相同的留档源码。V00 是可用的基线，T 编号表示关联任务，# 编号表示实际步骤。点节点看客户端、命令结果与文件列表，再点文件看差异。搜索文件名、客户端、任务号或版本号。点「设为基准」再选另一节点，比较它们之间的净变化。切换比较和刷新都不会更改项目。
+- **移动与批量删除**　同一批次内，已登记范围中内容和权限模式完全相同、只对应一对路径的删除与新增可标成移动。改名时又修改内容、重复副本或分批保存可能只显示为删除和新增。移出范围后不追踪去向。排除同内容转移后，一批减少至少 6 个文件会醒目标记，继续留档。项目根目录不可用或身份校验不符时停止采集，不把整个项目记成删除，不去别处查找。
 - **回退与延续**　仅当所选范围的完整树再次相同时，才标出恢复位置和被回退的路径。后来复用同一棵树也会注明。单个文件会注明是否与最新留档一致。部分改写、丢失的中间步骤、未采集的素材与并行操作可能使关系无法判断。
 - **Git 分支**　按需读取项目根目录下的本地 Git 对象、分支和常规版本标签。分叉与合并来自提交父关系，合并差异相对首个父提交。未合入只表示不是当前 HEAD 的祖先，不能断言方案被放弃。多个 V 编号表示这些留档源码树都与该提交完整匹配。没有匹配时仍可分别看两张图。
 - 分支图展示最近最多 300 个可达提交、每笔最多 100 个合规文件，省略超长内容。只按当前范围展示文件和差异，分支名、时间与拓扑可能包含范围外工作的线索。未联网、未查询远端，不读取提交者或消息。暂不支持外置 Git 目录、链接工作树和共享对象库。没有受支持的仓库也能查看留档版本。
@@ -132,6 +133,13 @@
 **同一轮换过模型时**，在「留档版本 → 参与者与分工」看每一步。切到「协作树」搜索 `deepseek-v4-pro 验证失败`，可定位同一步同时符合型号和结果的记录。主模型和子代理分别核对，不互相代填。同轮多种型号且本步没有回执时，保留「本轮出现多个模型」。每轮最多保存 256 个步骤的型号，超出后只显示轮次信息。型号只进本机索引，不进入 Git 提交、报告或重放包。
 
 **型号缺失时**，「未报告型号」表示没有收到可用字段。「型号已过滤」表示收到的名称不在可识别的公开型号范围内，原名不保存。先[验证客户端接入](#验证客户端是否送达)，再按上表确认对应入口支持哪些信息。
+
+**补填或保留未知**　打开「留档版本 → 待补型号」，也可从具体步骤进入。先核对客户端、可见的运行入口、主会话或子代理、时间、会话和轮次。下拉项来自本项目同类记录。可以直接键入公开型号，尚未收录的新名称勾选「自定义型号」。仅用中英文、数字、空格和 . _ + -，2 到 48 个字符，最多 64 个 UTF-8 字节。不要填内部部署名、网址或密钥。
+
+- 不知道就点「保留未知」，以后可以更正或撤回。点「取消」则保持待补。可在协作树搜索「缺型号」「型号未知」「本机补填」。纯文件变化只提供自愿说明，输入快慢、批量改动和默认模型都不能证明作者。
+- 默认只补这一步。仅在有明确轮次且没有冲突信号时，才可勾选沿用到本轮缺失步骤。限定同项目、同客户端、同会话和同轮次，不跨主对话、子代理或新一轮。新回执优先，冲突时停止沿用。撤回原标注会一并取消沿用。
+- Mac 菜单栏可选「缺型号时通知我」，默认关闭。只提醒启用后符合条件的新工具变更或验证。每轮最多一次，所有项目合计每 5 分钟最多两条。点击按项目、步骤和轮次核对，失效后不打开其他记录。纯文件变化不发通知。Windows 和 Linux 使用时间线内入口。
+- 本机时间线 JSON 中，带会话的客户端步骤提供 `execution`，分开记录客户端、已知入口、角色、轮次和型号证据。无法判断时保留 `unknown`。用户补填另存于 `model_note`，不会改写客户端回执、Git、离线报告或 CommonTraces 原件。会话原件可能自带型号，分享前仍需复核。
 
 对于以前手动关联的 Codex 对话，升级后首次后台刷新只补查已选会话的文件头。会话标识和文件身份一致、且明确是用户发起的桌面会话时，已有匹配会显示「Codex 桌面/IDE · 主会话」。不回扫旧对话，不从当前型号猜测历史型号。
 
@@ -304,7 +312,7 @@ trail-history associations --forget                 # 断开并清除此项目�
 
 ## 下载和安装
 
-RC.6 build 1 桌面包使用下表中的文件。首次运行请先[核对下载包和系统提示](#首次打开被拦截怎么办)。打开后核对完整版本号。[RC.4](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.4) 及以前的版本使用旧界面和入口。
+RC.6 build 2 桌面包使用下表中的文件。首次运行请先[核对下载包和系统提示](#首次打开被拦截怎么办)。打开后核对完整版本号。[RC.4](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.4) 及以前的版本使用旧界面和入口。
 
 | 系统 | 完整解压 | 打开 |
 | --- | --- | --- |
@@ -321,7 +329,7 @@ RC.6 build 1 桌面包使用下表中的文件。首次运行请先[核对下载
 
 ### 首次打开被拦截怎么办
 
-**先核对下载包。** 从[本仓库下载 RC.6 build 1](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6)。在压缩包所在文件夹打开终端（Mac 默认下载目录可先运行 `cd ~/Downloads`），只运行对应系统的一条命令。将输出的 64 个十六进制字符与 [RC.6 build 1 校验清单 SHA256SUMS.txt](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6/SHA256SUMS.txt) 中同名文件的值逐位对照，忽略字母大小写。其他版本请用各自发布页的清单。若浏览器已自动解压且没保留原包，请重新下载并保留压缩包。
+**先核对下载包。** 从[本仓库下载 RC.6 build 2](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6.build.2)。在压缩包所在文件夹打开终端（Mac 默认下载目录可先运行 `cd ~/Downloads`），只运行对应系统的一条命令。将输出的 64 个十六进制字符与 [RC.6 build 2 校验清单 SHA256SUMS.txt](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.2/SHA256SUMS.txt) 中同名文件的值逐位对照，忽略字母大小写。其他版本请用各自发布页的清单。若浏览器已自动解压且没保留原包，请重新下载并保留压缩包。
 
 | 系统 | 在下载目录核对原始压缩包 |
 | --- | --- |
@@ -348,7 +356,7 @@ RC.6 build 1 桌面包使用下表中的文件。首次运行请先[核对下载
 
 若双击只显示脚本文本，在解压出的 `TrailHistory` 文件夹打开终端，运行 `bash ./TrailHistory.sh`。如提示找不到文件，先用 `ls` 确认能同时看到 `TrailHistory.sh` 和 `python` 目录。若提示 `Permission denied`，请检查是否完整解压、所在位置是否允许执行。不要用 `sudo` 启动或递归放宽权限。
 
-**NixOS** 请解压 [`TrailHistory-source.zip`](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6/TrailHistory-source.zip)，在含 `default.nix` 的目录按 [Nix 构建步骤](#nixos) 启动。
+**NixOS** 请解压 [`TrailHistory-source.zip`](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.2/TrailHistory-source.zip)，在含 `default.nix` 的目录按 [Nix 构建步骤](#nixos) 启动。
 
 ## NixOS
 
@@ -462,7 +470,7 @@ tool="$HOME/.local/bin/trail-history"
 - 升级前先执行 `stop`，在新版本目录运行 `python -IB setup.py upgrade`，然后再执行 `start`。卸载用 `python -IB setup.py uninstall`，保留个人历史，可用 `python -IB setup.py restore` 恢复后重新启动。Linux 请将 `python` 换为 `python3`。
 - Windows 和 Linux 已测试本地 Git 推送、GitHub CLI 凭据助手、CommonTraces 目录筛选和合成数据检查。远端建库、浏览器授权和私有草稿发送使用测试替身，未向真实账号写入。
 
-[查看三端验证结果](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml) · [当前三端预发布版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6)
+[查看三端验证结果](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml) · [当前三端预发布版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6.build.2)
 
 ## 使用示例
 
@@ -484,6 +492,7 @@ tool="$HOME/.local/bin/trail-history"
 
 | 版本 | 主要变化 |
 | --- | --- |
+| **v1.0.0-rc.6 · build 2（预发布）** | 新用户引导，本机补填、保留未知、可选的同轮沿用与 Mac 提醒，区分子代理和调用入口，识别范围内移动及批量删除。 |
 | **v1.0.0-rc.6 · build 1（预发布）** | 提示词记录开关与拒绝保护，可选文件类型，部分留档标记，检查结果与会话诊断，逐批授权的模型复核工具，跨平台升级回归及 PR 快检。 |
 | **v1.0.0-rc.5 · build 12（预发布）** | 新增按项目启用的 OpenCode 插件，关联原生子代理，核对工具结果和可单独清洗的主会话。升级不自动启用。 |
 | **v1.0.0-rc.5 · build 11（开发分支）** | 修复意外退出后遗漏的删除、特殊文件名、改名统计、短用户名误拦和清洗队列漏项。发送前复核项目范围，回执不完整时禁止清理。新增跨客户端的原始会话选择、无图清洗和私有草稿复核。Harness 桥接增加入口核对、重复加载保护和受限的子轮验证回执。 |
@@ -678,7 +687,7 @@ T="$HOME/.local/bin/trail-history"
 
 自动更新的 latest.html 只保留一份。report 按需另存 HTML、timeline.json 和每个修改步骤的补丁。导出包不含起点代码和原始对话，需另备对应的起点文件树。步骤父提交、文件树和会话短编号用于对照。范围夹杂其他任务时标明未确认并跳过其补丁。分享前人工核对每个文件。报告不会自动上传到 CommonTraces，也不会导出截图。
 
-范围覆盖默认文本源码、部分依赖清单及本人勾选的附加类型。默认忽略隐藏目录、构建产物、普通文档、任意 JSON、图片等。单文件上限 1 MiB，总计 32 MiB。遇到敏感命中、大量删除或不安全链接时，请看 status 核对隔离与停录情况。本工具不能代替完整备份或固定运行环境。
+范围覆盖默认文本源码、部分依赖清单及本人勾选的附加类型。默认忽略隐藏目录、构建产物、普通文档、任意 JSON、图片等。单文件上限 1 MiB，总计 32 MiB。遇到敏感命中或不安全链接时，请看 status 核对隔离与停录情况。本工具不能代替完整备份或固定运行环境。
 
 ## 暂停与移除
 
@@ -884,6 +893,6 @@ OpenCode、Claude Code、Codex、DeepSeek、Gemini、Antigravity、Kimi 和 ZCod
 
 可选的原生 Harness 检查需要 POSIX、Git、Gitleaks、兼容的 Node 和已安装的 DSH CLI。在仓库根目录运行 `python3 -IB tests/harness.py`，也可追加一个或多个可信的 dsh 可执行文件路径。脚本在临时 HOME 用 Harness 插件管理器离线安装本地插件包，核对双重注册和卸载，不读取日常 profile。脚本没有在线模型或图形界面的验收步骤。
 
-在完整源码目录用 `python3 -IB test_suite.py` 运行 macOS 单元和回归测试。使用 `node tests/bridge.mjs python3` 核对模拟桥接，`python3 -IB tests/portable.py` 核对跨平台留档和恢复。测试使用临时账号和合成项目，需要 Git、Gitleaks 和 Python。桌面包附带 `selftest.py`。CI 定义包括三端安装、升级、402 个文件的双向交叉重放及本机模拟模型。CI 配置本身不代表某个版本已经实测通过。`tests/upgrades.py` 从 Git 历史提取 beta.3 至 RC.5 的 21 份旧程序，用独立临时目录和模拟更新源验证。两组测试默认最多并行 3 份，均可加 `--jobs 1` 串行排查。Windows 与 Linux 之间的重放独立进行，不必等 macOS 排队。macOS 15 运行核心检查和原生桌面包验收，macOS 26 Intel 验证跨平台重放。同一开发分支连续推送时，CI 只保留最新提交的运行。
+在完整源码目录用 `python3 -IB test_suite.py` 运行 macOS 单元和回归测试。使用 `node tests/bridge.mjs python3` 核对模拟桥接，`python3 -IB tests/portable.py` 核对跨平台留档和恢复。测试使用临时账号和合成项目，需要 Git、Gitleaks 和 Python。桌面包附带 `selftest.py`。CI 定义包括三端安装、升级、402 个文件的双向交叉重放及本机模拟模型。CI 配置本身不代表某个版本已经实测通过。`tests/upgrades.py` 从 Git 历史提取 beta.3 至 RC.6 build 1 的 22 份旧程序，用独立临时目录和模拟更新源验证。两组测试默认最多并行 3 份，均可加 `--jobs 1` 串行排查。Windows 与 Linux 之间的重放独立进行，不必等 macOS 排队。macOS 15 运行核心检查和原生桌面包验收，macOS 26 Intel 验证跨平台重放。同一开发分支连续推送时，CI 只保留最新提交的运行。
 
 本项目按 [MIT + No Capture License 1.1](LICENSE) 公开源码，标识为 `LicenseRef-MITNC-1.1`。该许可依据行为规定排除范围，不符合 OSI 开源定义。使用、修改及分发前请阅读完整条款和[上游说明](https://github.com/the-shop/mitnc/tree/v1.1)。独立重放包内的 LICENSE-TrailHistory 随 replay.py 提供，项目自身的源码和数据仍需单独确认分享权限。

@@ -157,7 +157,9 @@ def overview(r,records):
                     received.append(stamp)
             summary.append(dict(id=key,title=adapters.CLIENTS[key].title,received=max(received,default=None)))
         if damaged and health not in ('paused','archived'):health='attention'
-        rows.append(dict(name=name,root=cfg['root'],hooks=hooks,protection=guard,
+        problem=display(home/'watch.issue').get('problem') if health=='attention' else None
+        missing=problem in ('project directory replaced','project not accessible or wrong root')
+        rows.append(dict(name=name,root=cfg['root'],hooks=hooks,protection=guard,rootUnavailable=missing,
                          traceReview=not (cfg.get('demo') or cfg.get('archived')),
                          scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
                          exclusions=cfg.get('excluded_files',[]),clientEvents=seen,optionalClients=optional,clientSummary=summary,

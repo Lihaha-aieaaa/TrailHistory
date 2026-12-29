@@ -93,7 +93,11 @@ def roster(turns,notes,t,names,model_label,client,check_labels):
                 turn=turns.get(key)
                 tag=key if turn and turn['source']==source else ''
                 kind=turn['role'] if tag else 'unknown'
-                title=identity(source,e.get('mode'),e.get('local_launcher'),e.get('step_model') or e.get('reported_model'))
+                title=identity(source,e.get('client_mode') or e.get('mode'),e.get('local_launcher'),e.get('step_model') or e.get('reported_model'))
+                note=e.get('model_note')
+                if note and not note['reported'] and (value:=note['value'] or note.get('inherited')):
+                    kind_text=t('本机补填','Local label','本機補填') if note['value'] else t('本轮沿用','Turn label','本輪沿用')
+                    title=identity(source,e.get('client_mode') or e.get('mode'),e.get('local_launcher'),value)+' · '+kind_text
                 evidence=t('工具触发，可能合并其他改动','Tool trigger. Edits may overlap.','工具觸發，可能合併其他改動') if e['files'] else ''
                 if e.get('edge')=='unresolved':evidence=t('上级未核实','Parent unverified','上層未核實')
                 elif e.get('confidence')=='inferred':evidence=t('仅有候选上级','Possible parent only','僅有候選上層')

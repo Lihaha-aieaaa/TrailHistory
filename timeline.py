@@ -233,6 +233,8 @@ def articles(events,data,task_data,*,local=False):
         if turn and turn['parent']:parts.append(f'<small>上级轮次 {esc(turn["parent"])}</small>')
         parts.append(f'</div><div><b{original}>{esc(action)}</b>　<code>{e["commit"][:12]} · {esc(e["round"])}</code>')
         if e.get('task'):parts.append('<p>任务　<code>'+esc(e['task'])+'</code></p>')
+        if e.get('bulk_removed'):parts.append(f'<p class="warn">批量删除 · {int(e["bulk_removed"])} 个文件已删除或移出记录范围</p>')
+        if e.get('moved_count'):parts.append(f'<p>疑似移动 · {int(e["moved_count"])} 个文件内容和权限相同</p>')
         if e.get('capture')=='partial':parts.append('<p class="warn">部分快照</p>')
         elif e.get('parent_capture')=='partial':parts.append('<p class="warn">上一步仅部分留档</p>')
         if e.get('result'):

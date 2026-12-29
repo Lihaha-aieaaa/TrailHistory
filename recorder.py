@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 VERSION='1.0.0-rc.6'
-RUNTIME=('recorder.py','capture.py','prompt_policy.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','review_batch.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','turn_evidence.py','process_origin.py','launcher.py','artwork.py','milestones.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
+RUNTIME=('recorder.py','capture.py','prompt_policy.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','review_batch.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','turn_evidence.py','process_origin.py','launcher.py','artwork.py','milestones.py','model_notes.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -72,13 +72,16 @@ def accepts_directory(folder):
 
 def stamp(st):return [st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_mode,st.st_ino]
 
-def inventory():
-    COUNTS['inventories']+=1
+def require_root():
     try:root=ROOT.lstat()
     except FileNotFoundError:raise RuntimeError('project not accessible or wrong root') from None
     if not stat.S_ISDIR(root.st_mode) or host.linked_info(root) or ROOT.resolve()!=ROOT or not all((ROOT/n).is_file() for n in CFG.get('markers',[])):raise RuntimeError('project not accessible or wrong root')
     if 'identity' in CFG and (root.st_dev,root.st_ino)!=tuple(CFG['identity']):
         raise RuntimeError('project directory replaced')
+
+def inventory():
+    COUNTS['inventories']+=1
+    require_root()
     items={}
     for w,files in scope.folders(context()):
         for n in files:
@@ -399,6 +402,8 @@ def round_link(kind,task,data,start):
                                              matched,group,not (raw and not text),upstream,native_round)
         link=dict(agent=kind,session=sid,role=role,round=task,time=int(time.time()),**relation)
         blocked=bool(blocked or existing.get('share_blocked') or link.get('share_blocked'))
+        if (kind not in ('gemini','antigravity') and data.get('turn_id') not in (None,'','None')
+                and not existing):link['explicit_turn']=True
         if blocked:link['share_blocked']=True
         if reason:link['prompt_reason']=reason
         if not existing and data.get('hook_event_name') in ('Stop','Interrupt'):link['end_only']=True
@@ -528,7 +533,6 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
             raise err
         delta=[n for n,v in now.items() if prev.get(n)!=v]
         removed=prev.keys()-now.keys()
-        if len(removed)>max(5,len(prev)//12):raise RuntimeError('large removal requires review')
         # A selected but still empty source directory needs one baseline tree.
         refresh=bool(delta or removed) or initial is not None or repair
         recovered=last.get('partial') and not metadata_only
@@ -591,6 +595,7 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
                 extension('events').safe_result(details,lambda name:False)!=details):
             raise RuntimeError('unsafe metadata')
         commit=git('commit-tree',tree,*(['-p',base] if base else []),stdin=text.encode())
+        if removed:require_root()  # Losing the whole project is not a deletion.
         git('update-ref','refs/heads/main',commit,base or '0'*40)
         if refresh:write(inventory_path,accepted)
         write(HOME/'last.json',dict(head=commit,tool=kind,step=action,count=len(paths),time=int(time.time()),partial=bool(held)))
@@ -770,6 +775,7 @@ def command(argv):
         switch.add_argument('--off',action='store_true')
         return extension('projects').prompts(context(),parser.parse_args(argv[1:]))
     if argv[:1]==['clients']:return extension('client_access').clients(context(),argv[1:])
+    if argv==['model-note']:return extension('model_notes').main(context(),sys.stdin.buffer)
     if argv[:1]==['milestone']:return extension('milestones').main(context(),argv[1:])
     if argv[:1]==['tree']:return extension('agent_tree').main(context(),argv[1:])
     if argv[:1]==['timeline']:return extension('version_view').main(context(),argv[1:])

@@ -241,6 +241,9 @@ def _metadata(r,stage,rows,mapping,head,stamp):
             sha,sep,suffix=key.partition(':')
             if sha in mapping:mapped[mapping[sha]+sep+suffix]=value
         if mapped:r.write(stage/name,mapped)
+    labels=r.extension('model_notes')
+    kept={mapping[sha]:value for sha,value in labels.read(r).items() if sha in mapping}
+    if kept:r.write(stage/labels.FILE,kept)
     r.extension('milestones').retain(r,stage,mapping)
     info=r.extension('associations').local(r,'association.json')
     if info:r.write(stage/'association.json',dict(info,after=head))

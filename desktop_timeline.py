@@ -1,7 +1,27 @@
-"""Read-only desktop history. Only the focused collaboration tree checks for updates."""
+"""Desktop history and optional local model labels. Only the focused collaboration tree checks for updates."""
 import queue,threading,time
 
 WORDS={
+    '补填型号…':('Add model…','補填型號…'),
+    '管理补填…':('Edit label…','管理補填…'),
+    '待补型号':('Add model','待補型號'),
+    '本人说明…':('Personal note…','本人說明…'),
+    '单步更正…':('Override step…','單步更正…'),
+    '本轮缺失步骤沿用（含后续）':('Use for missing steps in this turn, including future ones','本輪缺失步驟沿用（含後續）'),
+    '保留未知':('Keep unknown','保留未知'),
+    '型号未知':('Model unknown','型號未知'),
+    '自定义型号（请勿输入密钥或内部地址）':('Custom model ID (no secrets or internal URLs)','自訂型號（請勿輸入密鑰或內部位址）'),
+    '已保留未知。知道型号后仍可填写。':('Kept unknown. You can add the model later.','已保留未知。知道型號後仍可填寫。'),
+    '本轮沿用':('Turn label','本輪沿用'),
+    '仅存本机，不改变作者或验证结果。':('Local only. Authorship and checks stay unchanged.','僅存本機，不改變作者或驗證結果。'),
+    '下拉项仅供参考，不确定可以取消。':('Suggestions only. Cancel if unsure.','下拉選項僅供參考，不確定可以取消。'),
+    '已有客户端回执。可移除之前的本机补填。':('Client report received. You may clear the earlier local label.','已有用戶端回條。可移除之前的本機補填。'),
+    '选择或输入公开型号':('Select or enter a public model ID','選擇或輸入公開型號'),
+    '保存到本机':('Save locally','儲存至本機'),
+    '撤回补填':('Clear label','撤回補填'),
+    '取消':('Cancel','取消'),
+    '请检查拼写。新型号可勾选自定义，勿填敏感信息。':('Check spelling or select Custom for new public IDs.','請檢查拼字。新型號可勾選自訂，勿填敏感資訊。'),
+    '未保存，请刷新并检查本步回执。':('Not saved. Refresh and check the step receipt.','未儲存，請重新整理並檢查本步回條。'),
     '时间线':('Timeline','時間軸'),
     '留档版本':('Versions','留檔版本'),
     'Git 分支':('Git branches','Git 分支'),
@@ -111,6 +131,8 @@ class TimelineView:
         self.stats=''
         self.preview=None
         self.context_buttons=[]
+        self.model_buttons=[]
+        self.missing=[]
         self.quality_buttons=[]
         self.quality={}
         self.version_buttons=[]
@@ -236,6 +258,7 @@ class TimelineView:
         self.query.trace_add('write',self.find)
         for text,cmd in [('↑',lambda:self.find(-1)),('↓',lambda:self.find(1)),('×',self.clear)]:
             ttk.Button(box,text=text,width=2,command=cmd).pack(side='left',padx=(3,0))
+        self.model_bar=ttk.Button(parent,command=self.open_missing)
         self.search_hint=ttk.Label(parent,text=self.tr('空格组合搜索，如 #20–26 DeepSeek 编辑'),style='Meta.TLabel')
         foot=ttk.Frame(parent,padding=(10,5))
         foot.pack(fill='x',side='bottom')
@@ -410,6 +433,8 @@ class TimelineView:
         self.graph.configure(yscrollincrement=self.height,bg=self.sheet if mode=='agents' else self.paper)
         self.ref=branch
         self.rows=[]
+        self.model_bar.pack_forget()
+        self.missing=[]
         self.visible=[]
         self.positions={}
         self.agent_ids={}
@@ -443,6 +468,12 @@ class TimelineView:
         def show(data):
             self.rows=data['rows'] if data else []
             self.quality=data.get('quality',{}) if mode=='archive' and data else {}
+            if mode=='archive':
+                self.missing=[step for row in self.rows for step in reversed(row['steps'])
+                    if (note:=step.get('model_note')) and not (note['value'] or note.get('manual') or note.get('inherited') or note['reported'])]
+                if self.missing:
+                    self.model_bar.configure(text=self.tr('待补型号')+'  '+str(len(self.missing))+'  ›')
+                    self.model_bar.pack(fill='x',before=self.vbar,padx=10,pady=(0,6))
             self.visible=range(len(self.rows))
             self.note=self.tr('仅显示部分历史') if data and data['truncated'] else ''
             if mode=='git' and data:
@@ -845,7 +876,7 @@ class TimelineView:
             limit=when-12
         else:limit=right
         title=write(left,-dy,row['label'],self.bold,color,95)
-        write(title,-dy,row['title'],self.bold,self.ink,limit-title)
+        write(title,-dy,row['title'],self.bold,self.colors[3] if row.get('bulk_removed') else self.ink,limit-title)
         state=row['state_text']
         if row['boundary']:state+=' · '+self.tr('边界')
         tag='  ·  '.join(filter(None,[self.tr('基准') if row is self.base else '',row['group'],*row['refs'][:3]]))
@@ -941,12 +972,90 @@ class TimelineView:
         text.configure(state='disabled')
         text.yview_moveto(0)
 
+    def open_missing(self):
+        if self.missing and not self.busy:self.label_model(self.missing[0],self.missing)
+
+    def label_model(self,step,others=()):
+        import tkinter as tk
+        from tkinter import ttk
+        if self.busy:return
+        note=step['model_note']
+        win=tk.Toplevel(self)
+        win.title('#'+str(step['n'])+'  ·  '+step['source'])
+        win.transient(self)
+        win.grab_set()
+        body=ttk.Frame(win,padding=16)
+        body.pack(fill='both',expand=True)
+        if len(others)>1:
+            picker=ttk.Combobox(body,state='readonly',width=50,values=[
+                f"#{s['n']}  {s['source']}  ·  {s['action']}  ·  {s['model_note'].get('key','')}" for s in others])
+            picker.current(next(i for i,s in enumerate(others) if s['id']==step['id']))
+            picker.pack(fill='x',pady=(0,8))
+            def switch(event):
+                if self.busy:return
+                selected=others[picker.current()]
+                win.destroy()
+                self.label_model(selected,others)
+            picker.bind('<<ComboboxSelected>>',switch)
+        text='已有客户端回执。可移除之前的本机补填。' if note['reported'] else '仅存本机，不改变作者或验证结果。'
+        ttk.Label(body,text=self.project.cget('text')+'  ·  '+self.tr(text),wraplength=420).pack(anchor='w')
+        if note.get('hint'):ttk.Label(body,text=note['hint'],wraplength=420).pack(anchor='w',pady=(6,0))
+        if not note['reported']:ttk.Label(body,text=self.tr('选择或输入公开型号')).pack(anchor='w',pady=(10,0))
+        field=ttk.Combobox(body,values=note['choices'],width=38)
+        field.set('' if note['value']=='unknown' else note['value'])
+        field.pack(fill='x',pady=8)
+        if note['reported']:field.configure(state='disabled')
+        else:field.focus_set()
+        custom=tk.BooleanVar(win,value=bool(note.get('custom')))
+        if not note['reported']:
+            ttk.Checkbutton(body,text=self.tr('自定义型号（请勿输入密钥或内部地址）'),variable=custom).pack(anchor='w')
+        reuse=tk.BooleanVar(win,value=bool(note.get('can_turn') and note.get('turn')))
+        if note.get('can_turn'):
+            ttk.Checkbutton(body,text=self.tr('本轮缺失步骤沿用（含后续）')+f" · {note['count']}",variable=reuse).pack(anchor='w')
+        hint=self.tr('下拉项仅供参考，不确定可以取消。')
+        if note['value']=='unknown':hint=self.tr('已保留未知。知道型号后仍可填写。')
+        if inherited:=note.get('inherited'):
+            hint=self.tr('本轮沿用')+' · '+(self.tr('型号未知') if inherited=='unknown' else inherited)
+        status=ttk.Label(body,text=hint,wraplength=420)
+        status.pack(anchor='w',pady=(0,8))
+        bar=ttk.Frame(body)
+        bar.pack(fill='x')
+        def submit(value):
+            if self.busy:return
+            if len(others)>1:picker.configure(state='disabled')
+            def finish(data):
+                if data and data.get('status')=='saved':
+                    if win.winfo_exists():win.destroy()
+                    self.fetch('archive',step_id=step['id'])
+                elif win.winfo_exists():
+                    if len(others)>1:picker.configure(state='readonly')
+                    invalid=data and data.get('status')=='invalid'
+                    status.configure(text=self.tr('请检查拼写。新型号可勾选自定义，勿填敏感信息。' if invalid else '未保存，请刷新并检查本步回执。'))
+            if len(value)>64:
+                finish(dict(status='invalid'))
+                return
+            self.request(('model-note',dict(id=step['id'],value=value,previous=note['value'],custom=custom.get(),
+                turn=bool(value and reuse.get()),was_turn=bool(note.get('turn')))),finish)
+        def cancel():
+            if not self.busy:win.destroy()
+        win.protocol('WM_DELETE_WINDOW',cancel)
+        win.bind('<Escape>',lambda _:cancel())
+        if not note['reported']:
+            def save():submit(field.get().strip()) if field.get().strip() else field.focus_set()
+            ttk.Button(bar,text=self.tr('保存到本机'),command=save,style='Primary.TButton').pack(side='right')
+            field.bind('<Return>',lambda _:save())
+        ttk.Button(bar,text=self.tr('取消'),command=cancel).pack(side='right',padx=5)
+        if not note['reported'] and not note.get('manual') and note['value']!='unknown':
+            ttk.Button(bar,text=self.tr('保留未知'),command=lambda:submit('unknown')).pack(side='left')
+        if note['value']:ttk.Button(bar,text=self.tr('撤回补填'),command=lambda:submit('')).pack(side='left')
+
     def detail_buttons(self):
-        return (*self.context_buttons,*self.version_buttons,*self.participant_buttons,*self.quality_buttons)
+        return (*self.context_buttons,*self.model_buttons,*self.version_buttons,*self.participant_buttons,*self.quality_buttons)
 
     def reset_info(self):
         for button in self.detail_buttons():button.destroy()
         self.context_buttons.clear()
+        self.model_buttons.clear()
         self.quality_buttons.clear()
         self.panels=[]
         self.version_buttons.clear()
@@ -1018,6 +1127,11 @@ class TimelineView:
                     if tree:self.info.insert('end','  ',())
                     action(step,self.context_buttons,context,lambda s=step:self.show_context(s))
                 if context or tree:add('')
+                if not tree and self.mode=='archive' and (note:=step.get('model_note')):
+                    caption=('管理补填…' if note['value'] else '本人说明…' if note.get('manual') else
+                             '单步更正…' if note.get('inherited') else '补填型号…')
+                    action(step,self.model_buttons,self.tr(caption),lambda s=step:self.label_model(s))
+                    add('')
                 if step['info']:add(step['info'],'quiet')
                 if step['result']:add(step['result'],step['tone'])
             if row.get('hints'):

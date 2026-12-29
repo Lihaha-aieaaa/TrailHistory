@@ -34,7 +34,10 @@ def connect(r,parent,child,cid):
     else:return False
     for field in ('pending_call','candidate_parent_session','candidate_parent_round'):item.pop(field,None)
     if native:item.update(edge='native')
-    else:item.update(edge='call',mode='terminal-child',call_id=cid[:16])
+    else:
+        # Keep the child's own verified entry point when assigning the invocation role.
+        if item.get('mode') in ('cli','desktop/IDE','kimi-cli','kimi-app'):item['client_mode']=item['mode']
+        item.update(edge='call',mode='terminal-child',call_id=cid[:16])
     if owner.get('share_blocked'):
         item['share_blocked']=True
         r.extension('prompt_policy').restrict_session(r,item)

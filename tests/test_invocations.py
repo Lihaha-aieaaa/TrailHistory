@@ -63,6 +63,12 @@ class Invocations(unittest.TestCase):
                 archive=self.v.archive(r,self.t)['rows']
             self.assertEqual(len(row['steps']),1)
             self.assertEqual(row['steps'][0]['result'],'exit=0')
+            self.assertEqual(row['steps'][0]['execution'],dict(client='codex',environment='cli',role='child',
+                                                              round=child,model='unknown',evidence='missing'))
+            self.assertIn('Codex CLI',row['title'])
+            self.assertIn('未报告型号',row['title'])
+            self.assertIn('Codex CLI 子代理',str(archive))
+            self.assertNotIn('client_mode',str(report.history(r)))
             self.assertIn('node --check',row['steps'][0]['info'])
             self.assertIn('执行回执',row['steps'][0]['info'])
             self.assertEqual(row['check_tone'],'ok')
@@ -255,6 +261,10 @@ class Invocations(unittest.TestCase):
         self.assertEqual(r.relationship(main)['mode'],'harness')
         self.assertNotIn('private-profile',str(r.relationship(other)))
         rows={n['id']:n for n in self.tree()}
+        self.assertEqual(rows[sub]['steps'][0]['execution']['environment'],'desktop')
+        self.assertEqual(rows[sub]['steps'][0]['execution']['model'],'deepseek-v4-pro')
+        self.assertEqual(rows[headless]['steps'][0]['execution']['model'],'unknown')
+        self.assertEqual(rows[headless]['steps'][0]['execution']['environment'],'cli')
         self.assertIn('桌面',rows[main]['title'])
         self.assertIn('桌面',rows[sub]['title'])
         self.assertIn('CLI',rows[headless]['title'])

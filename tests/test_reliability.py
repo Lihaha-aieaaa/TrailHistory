@@ -84,11 +84,14 @@ r.watch()"""
         previous=r.snapshot('filesystem','local','change')
         (r.HOME/'files.json').unlink()
         for item in more:item.unlink()
-        with self.assertRaisesRegex(RuntimeError,'large removal'):r.snapshot('filesystem','local','change')
-        for item in more:item.write_text('old')
+        deleted=r.snapshot('filesystem','local','change')
+        self.assertNotEqual(deleted,previous)
+        self.assertEqual(r.git('show',previous+':pair-lab/q0.py'),'old')
+        self.assertEqual(report.history(r)[-1]['bulk_removed'],9)
         self.c.f.write_text('password'+' = "temporary fixture"')
         with self.assertRaises(r.SourceBlocked):r.snapshot('filesystem','local','change')
-        self.assertEqual(r.head(),previous)
+        self.assertEqual(r.head(),deleted)
+        for item in more:item.write_text('old')
         self.c.f.write_text('after')
         r.snapshot('filesystem','local','change')
         self.assertEqual(r.git('show','main:pair-lab/maker.gd'),'after')
@@ -281,6 +284,74 @@ r.watch()"""
         (r.HOME/'files.json').write_bytes(b'broken')
         r.snapshot('filesystem','local','change')
         self.assertEqual(r.git('rev-parse','main^{tree}'),r.git('rev-parse',self.c.base+'^{tree}'))
+
+    def test_history_path_checks_are_scoped_to_one_view(self):
+        for n in range(4):
+            self.c.f.write_text('revision = '+str(n))
+            r.snapshot('filesystem','local','change')
+        with patch.object(r,'allowed',wraps=r.allowed) as check:
+            events=report.history(r,timeline=True)
+            self.assertEqual(sum(call.args[0]=='pair-lab/maker.gd' for call in check.call_args_list),1)
+            self.assertTrue(all(e['files'] for e in events[-4:]))
+        with patch.dict(r.CFG,excluded_files=['pair-lab/maker.gd']):
+            self.assertFalse(any(e['files'] for e in report.history(r,timeline=True)[-4:]))
+
+    def test_batch_relocation_keeps_every_path_and_screens_once(self):
+        folder=r.ROOT/'pair-lab'/'one'
+        folder.mkdir()
+        for i in range(14):(folder/f'unit {i}.py').write_text(f'v={i}')
+        previous=r.snapshot('filesystem','local','change')
+        target=folder.with_name('模块 two')
+        folder.rename(target)
+        start=dict(r.COUNTS)
+        saved=r.snapshot('filesystem','local','change')
+        self.assertNotEqual(previous,saved)
+        self.assertEqual([r.COUNTS[k]-start[k] for k in ('source_reads','source_scans','snapshots')],[14,1,1])
+        self.assertEqual(r.read(r.HOME/'last.json')['count'],28)
+        with patch.object(r,'inventory',side_effect=AssertionError),patch.object(r,'git',wraps=r.git) as git:
+            row=r.extension('version_view').archive(r,r.extension('version_view').tr('zh'))['rows'][0]
+            self.assertEqual(git.call_count,1)
+        self.assertIn('14',row['title'])
+        self.assertIn('移动',row['title'])
+        self.assertIn('pair-lab/one/unit 3.py',row['hints']['pair-lab/模块 two/unit 3.py'])
+        self.assertEqual(len(row['files']),28)
+        self.assertNotIn('moves',report.history(r)[-1])
+        with patch.object(r,'scan',side_effect=AssertionError):
+            self.assertIsNone(r.snapshot('filesystem','local','change'))
+
+    def test_large_deletion_is_not_hidden_by_unrelated_additions_or_held_paths(self):
+        folder=r.ROOT/'pair-lab'
+        for i in range(12):(folder/f'old{i}.py').write_text(f'v={i}')
+        before=r.snapshot('filesystem','local','change')
+        for i in range(12):
+            (folder/f'old{i}.py').unlink()
+            (folder/f'new{i}.py').write_text(f'v={100+i}')
+        with patch.object(r,'blocked_source',side_effect=lambda name,text:name.endswith('/new0.py')):
+            saved=r.snapshot('filesystem','local','change')
+        self.assertEqual(r.git('rev-list','--count',before+'..'+saved),'1')
+        self.assertNotIn('new0.py',r.git('ls-tree','-r','--name-only',saved))
+        event=report.history(r)[-1]
+        self.assertEqual(event['bulk_removed'],12)
+        self.assertEqual(event['capture'],'partial')
+        self.assertEqual(len(event['files']),23)
+        view=r.extension('version_view')
+        row=view.archive(r,view.tr('zh'))['rows'][0]
+        self.assertIn('批量删除',row['title'])
+        self.assertEqual(row['bulk_removed'],12)
+        (folder/'new0.py').write_text('v=0\n')
+        self.assertTrue(r.snapshot('filesystem','local','change'))
+        self.assertFalse((r.HOME/'capture.issue').exists())
+
+    def test_ambiguous_equal_content_is_not_paired_or_mistaken_for_an_author(self):
+        folder=r.ROOT/'pair-lab'
+        for i in range(10):(folder/f'before{i}.py').write_text('duplicate')
+        r.snapshot('filesystem','local','change')
+        for i in range(10):(folder/f'before{i}.py').rename(folder/f'after{i}.py')
+        r.snapshot('filesystem','local','change')
+        step=report.history(r,timeline=True)[-1]
+        self.assertFalse(step.get('moves'))
+        self.assertEqual(step['attribution'],'unknown')
+        self.assertEqual(len(step['files']),20)
 
     def test_rename_counts_both_paths_like_the_timeline(self):
         (r.ROOT/'model.js').rename(r.ROOT/'moved.js')

@@ -21,6 +21,120 @@ class Evidence(unittest.TestCase):
         self.assertFalse((r.HOME/'hook.issue').exists())
         return r.turn_key('codex',row['session_id'],turn)
 
+    def test_model_labels_are_optional_scoped_overridable_and_not_receipts(self):
+        import cleanup
+        notes=r.extension('model_notes')
+        self.send()
+        self.p.f.write_text('adjust')
+        self.send('Edit')
+        sha=r.head()
+        start=cleanup.preview(r)
+        request=dict(id=sha,previous='',value='gpt-6.3-astra')
+        def show():
+            return {s['id']:s for row in self.view.archive(r,self.t)['rows'] for s in row['steps']}
+        with patch.object(r,'inventory',side_effect=AssertionError),patch.object(r,'open_rollout',side_effect=AssertionError):
+            self.assertEqual(show()[sha]['model_note']['value'],'')
+            self.assertEqual(notes.save(r,request),dict(status='saved'))
+            self.assertEqual(notes.save(r,request),dict(status='stale'))
+            self.assertEqual(notes.save(r,dict(request,value='customer/project')),dict(status='invalid'))
+            self.assertNotEqual(start['store_id'],cleanup.preview(r)['store_id'])
+            self.assertIn('本机补填',show()[sha]['info'])
+            self.assertEqual(r.head(),sha)
+            self.assertNotIn('gpt-6.3',str(report.history(r)))
+            self.assertNotIn('gpt-6.3',r.git('log','--format=%B'))
+            self.assertNotIn('gpt-6.3',str(r.relationship(r.turn_key('codex','trial','one'))))
+        self.send(turn='two')
+        nxt=r.head()
+        self.assertEqual(show()[nxt]['model_note']['value'],'')
+        self.assertIn('gpt-6.3-astra',show()[nxt]['model_note']['choices'])
+        self.send('Read',turn='one',model='gpt-5.4')
+        self.assertIn('gpt-5.4',show()[sha]['source'])
+        self.assertTrue(show()[sha]['model_note']['reported'])
+        self.assertEqual(notes.save(r,dict(request,previous='gpt-6.3-astra',value='gpt-5')),dict(status='stale'))
+        self.assertEqual(notes.save(r,dict(request,previous='gpt-6.3-astra',value='')),dict(status='saved'))
+        self.assertNotIn('model_note',show()[sha])
+        self.assertFalse((r.HOME/notes.FILE).exists())
+
+    def test_unknown_is_optional_and_does_not_erase_child_or_late_reports(self):
+        notes=r.extension('model_notes')
+        root=self.send(model='gpt-5.4')
+        self.send('spawn_agent',tool_response={'agent_id':'helper'})
+        child=self.send(turn='work',agent_id='helper')
+        sha=r.head()
+        request=dict(id=sha,previous='',value='unknown')
+        self.assertEqual(notes.save(r,request)['status'],'saved')
+        def row():return next(n for n in self.tree.build(r,self.t)['rows'] if n['id']==child)
+        saved=row()
+        self.assertEqual(saved['parent'],root)
+        self.assertEqual(saved['model_relation'],'unknown')
+        self.assertIn('Codex',saved['title'])
+        self.assertIn('型号未知',saved['steps'][0]['info'])
+        self.assertNotIn('gpt-5.4',saved['title'])
+        self.send('Read',turn='work',agent_id='helper',model='gpt-6')
+        self.assertIn('gpt-6',row()['title'])
+        self.assertNotIn('型号未知',row()['steps'][0]['info'])
+        self.assertEqual(notes.save(r,dict(request,value='',previous='unknown'))['status'],'saved')
+
+    def test_free_entry_is_private_explicit_bounded_and_never_a_receipt(self):
+        notes=r.extension('model_notes')
+        key=self.send()
+        request=dict(id=r.head(),previous='',value='Orion 12.4 Max')
+        self.assertEqual(notes.save(r,request)['status'],'invalid')
+        for bad in ('auto','default','partial','filtered','multiple','--','1234','a/b','test@name','x\ny','key='+'hidden','a'*49,'密钥-3'):
+            self.assertEqual(notes.save(r,dict(request,custom=True,value=bad))['status'],'invalid',bad)
+        self.assertEqual(notes.save(r,dict(request,custom=True))['status'],'saved')
+        request.update(previous=request['value'],value='星河-3',custom=True,turn=True)
+        self.assertEqual(notes.save(r,request)['status'],'saved')
+        self.p.f.write_text('updated')
+        self.send('Edit')
+        shown=[s['model_note'] for row in self.view.archive(r,self.t)['rows'] for s in row['steps'] if s.get('model_note')]
+        self.assertEqual(shown[0]['inherited'],'星河-3')
+        self.assertEqual(self.view.archive(r,self.t)['rows'][0]['steps'][-1]['execution']['model'],'unknown')
+        self.assertTrue(shown[-1]['custom'])
+        self.assertFalse(shown[0]['choices'])
+        self.assertNotIn('星河',str(r.relationship(key))+str(report.history(r))+r.git('log','--format=%B'))
+        self.assertFalse(adapters.selection('星河-3'))
+
+    def test_common_harness_model_choices_never_cross_adapters_or_roles(self):
+        notes=r.extension('model_notes')
+        for client in ('codex','claude','gemini','deepseek','kimi','opencode','antigravity','zcode'):
+            event=dict(source=client,action='edit',mode='cli',edge='root',confidence='independent',session='s',round='1234567890',commit='a'*40)
+            rows=[dict(event,step_model='gpt-10.2-preview'),dict(event),dict(event,mode='subagent',edge='native'),
+                  dict(event,source='claude' if client=='codex' else 'codex'),dict(event,reported_model='multiple')]
+            self.assertTrue(notes.decorate(r,rows))
+            self.assertNotIn('model_note',rows[0])
+            self.assertEqual(rows[1]['model_note']['choices'],['gpt-10.2-preview'])
+            self.assertEqual(rows[4]['model_note']['value'],'')
+            for i in (2,3):self.assertFalse(rows[i]['model_note']['choices'])
+        for new in ('gpt-10.2-preview','deepseek-v10.12-pro','gemini-10.2-flash','claude-opus-10-2','kimi-k10.1','glm-10.2'):
+            self.assertEqual(adapters.selection(new),new)
+        for invalid in ('gpt-10-team','claude-private','default','auto','tenant/gpt-10','gpt-1234567890'):
+            self.assertFalse(adapters.selection(invalid))
+        bridge=(r.BASE/'bridge.mjs').read_text()
+        self.assertIn('const publicModel=/^'+adapters.MODEL.pattern+'$/;',bridge)
+
+    def test_no_model_hints_leak_to_unrelated_or_removed_steps(self):
+        labels=r.extension('model_notes')
+        self.send()
+        key=r.head()
+        request=dict(id=key,value='gpt-5',previous='')
+        self.assertEqual(labels.save(r,request)['status'],'saved')
+        self.send(turn='two',session_id='different')
+        other=self.view.archive(r,self.t)['rows'][0]['steps'][-1]
+        self.assertEqual(other['model_note']['choices'],[])
+        self.assertNotIn('model_note',self.view.archive(r,self.t)['rows'][-1])
+        self.assertRaises(ValueError,labels.save,r,dict(request,id=self.p.base))
+        self.assertRaises(ValueError,labels.save,r,dict(request,id='--help'))
+        with patch.object(r,'HOME',r.ROOT):
+            self.assertRaises(RuntimeError,labels.save,r,request)
+        target=r.HOME/labels.FILE
+        target.write_text('{"malformed":"private-alias"}')
+        archived=self.view.archive(r,self.t)
+        self.assertNotIn('private-alias',str(archived))
+        self.assertNotIn('model_note',str(archived))
+        self.assertRaises(ValueError,labels.save,r,request)
+        self.assertEqual(target.read_text(),'{"malformed":"private-alias"}')
+
     def test_bounded_step_evidence_never_overwrites_a_conflict_or_guesses_at_overflow(self):
         link={}
         for n in range(257):
@@ -114,7 +228,134 @@ class Evidence(unittest.TestCase):
         self.assertIn('gpt-5.4',nodes[root]['title'])
         self.assertIn('型号已过滤',nodes[child]['title'])
         self.assertIn('未报告型号',nodes[missing]['title'])
+        self.assertIn('model_note',nodes[missing]['steps'][0])
+        self.assertFalse(nodes[missing]['steps'][0]['model_note']['choices'])
         for k in (child,missing):
             self.assertNotIn('gpt-5.4',nodes[k]['title'])
             self.assertEqual(nodes[k]['model_relation'],'unknown')
         self.assertNotIn('internal',str(r.relationship(child)))
+
+    def test_explicit_turn_rule_never_relabels_another_child_or_overrules_a_late_receipt(self):
+        notes=r.extension('model_notes')
+        key=self.send()
+        sha=r.head()
+        request=dict(id=sha,previous='',value='gpt-5.4',turn=True)
+        self.assertEqual(notes.save(r,request)['status'],'saved')
+        self.p.f.write_text('single change')
+        self.send('Edit')
+        edit=r.head()
+        self.send('spawn_agent',tool_response={'agent_id':'second'})
+        self.send(turn='worker',agent_id='second')
+        sub=r.head()
+        self.send(turn='other')
+        other=r.head()
+        def show():
+            return {s['id']:s['model_note'] for node in self.view.archive(r,self.t)['rows'] for s in node['steps'] if 'model_note' in s}
+        placed=show()
+        self.assertEqual(placed[edit]['inherited'],'gpt-5.4')
+        self.assertIn('Codex',placed[sub]['hint'])
+        self.assertNotIn('inherited',placed[sub])
+        self.assertNotIn('inherited',placed[other])
+        self.assertEqual(notes.save(r,dict(request,id=edit))['status'],'stale')
+        self.send('Read',model='gpt-6')
+        self.assertNotIn(edit,show())
+        self.assertTrue(show()[sha]['reported'])
+        self.send('Read',model='gpt-5')
+        self.assertNotIn('inherited',show()[edit])
+        self.assertNotIn('can_turn',show()[edit])
+        self.assertEqual(notes.save(r,dict(request,previous=request['value'],value='',turn=False,was_turn=True))['status'],'saved')
+        self.assertNotIn('gpt-5.4',str(r.relationship(key)))
+        self.assertNotIn('gpt-5.4',str(report.history(r)))
+
+    def test_only_explicit_turns_can_extend_and_no_default_or_inferred_matches(self):
+        notes=r.extension('model_notes')
+        for args in (dict(turn='no',model='default'),dict(turn='auto',model='auto'),dict(turn='')):
+            self.send(**args)
+            self.assertEqual(notes.save(r,dict(id=r.head(),previous='',value='claude-opus-5',turn=True))['status'],'stale')
+        self.assertEqual(notes.read(r),{})
+
+    def test_notifications_require_client_changes_and_group_a_burst(self):
+        notes=r.extension('model_notes')
+        for n in range(4):
+            self.p.f.write_text(str(n))
+            r.snapshot('filesystem','local','change')
+        manual=r.head()
+        def alerts():
+            links={}
+            events=report.history(r,local=True,links=links)
+            with patch.object(r,'inventory',side_effect=AssertionError),patch.object(r,'git',side_effect=AssertionError):
+                return notes.reminders(r,events,links,1,events[-1]['timestamp'])
+        self.assertEqual(alerts(),[])
+        self.assertEqual(notes.save(r,dict(id=manual,previous='',value='gpt-5'))['status'],'saved')
+        self.assertRaises(ValueError,notes.save,r,dict(id=manual,previous='gpt-5',value='gpt-5',turn=True))
+        self.send()
+        self.assertFalse(alerts())
+        for n in range(4):
+            self.p.f.write_text('editor '+str(n))
+            self.send('Edit')
+            if not n:target=r.head()
+        self.assertEqual([s['id'] for s in alerts()],[target])
+        self.send('Read',model='gpt-6')
+        self.assertFalse(alerts())
+        self.send(turn='another')
+        self.p.f.write_text('next')
+        self.send('Edit',turn='another')
+        self.assertEqual([s['id'] for s in alerts()],[r.head()])
+        self.assertNotIn('trial',str(alerts()))
+        self.assertEqual(notes.save(r,dict(id=r.head(),previous='',value='deepseek-v4-pro'))['status'],'saved')
+        self.assertFalse(alerts())
+
+    def test_two_main_sessions_same_client_same_turn_number_cannot_cross(self):
+        notes=r.extension('model_notes')
+        targets={}
+        with patch.object(r,'origin',return_value=('cli','')):
+            for session in ('left','right'):
+                self.send(turn='1',session_id=session)
+                self.p.f.write_text(session)
+                self.send('Edit',turn='1',session_id=session)
+                targets[session]=r.head()
+            links={}
+            events=report.history(r,local=True,links=links)
+            now=events[-1]['timestamp']
+            notices=notes.reminders(r,events,links,1,now)
+            self.assertEqual([o['role'] for o in notices],['main','main'])
+            self.assertEqual([o['id'] for o in notices],list(targets.values()))
+            self.assertNotEqual(notices[0]['key'],notices[1]['key'])
+            self.assertEqual(notes.save(r,dict(id=targets['left'],previous='',turn=True,value='gpt-5'))['status'],'saved')
+            self.assertEqual(notes.reminders(r,events,links,1,now),notices[1:])
+            self.assertFalse(notes.reminders(r,events,links,now+1,now+2))
+            for session in ('left','right'):
+                self.p.f.write_text('edited '+session)
+                self.send('Edit',turn='1',session_id=session)
+                note=self.view.archive(r,self.t)['rows'][0]['steps'][-1]['model_note']
+                self.assertEqual(note.get('inherited'),'gpt-5' if session=='left' else None)
+                self.assertIn('主会话',note['hint'])
+            self.send('Read',turn='1',session_id='right',model='claude-sonnet-4')
+            latest=self.view.archive(r,self.t)['rows']
+            self.assertIn('claude-sonnet-4',latest[0]['steps'][-1]['source'])
+            self.assertEqual(latest[1]['steps'][-1]['model_note']['inherited'],'gpt-5')
+            self.assertNotIn('gpt-5',str(report.history(r)))
+
+    def test_reminder_cache_is_opt_in_private_and_limited(self):
+        import time
+        notes=r.extension('model_notes')
+        pref=r.BASE.parent/'trail-history-model-alerts'
+        path=r.HOME/notes.REMINDERS
+        self.assertFalse(pref.exists())
+        self.addCleanup(lambda:pref.unlink(missing_ok=True))
+        self.send()
+        self.p.f.write_text('my edit')
+        self.send('Edit')
+        with patch.object(r.host,'MAC',True):
+            links={}
+            events=report.history(r,local=True,links=links)
+            notes.publish_hints(r,events,links)
+            self.assertFalse(path.exists())
+            pref.write_text(str(int(time.time())-100))
+            notes.publish_hints(r,events,links)
+            self.assertEqual(r.read(path)['rows'][0]['id'],r.head())
+            self.assertNotIn('trial',path.read_text())
+            with patch.object(r,'write',side_effect=AssertionError):notes.publish_hints(r,events,links)
+            notes.save(r,dict(id=r.head(),value='gpt-5',previous=''))
+            notes.publish_hints(r,events,links)
+            self.assertFalse(path.exists())

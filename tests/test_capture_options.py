@@ -184,6 +184,17 @@ class CaptureOptions(unittest.TestCase):
         self.assertTrue((home/'prompts.disabled').is_file())
         self.assertFalse((home/'prompts.since').exists())
 
+    def test_missing_project_warning_uses_only_local_diagnostic(self):
+        home=self.isolated_home()
+        with patch.object(r,'inventory',side_effect=AssertionError):
+            for reason in ('project directory replaced','project not accessible or wrong root','other failure'):
+                r.write(home/'watch.issue',dict(time=1234567890,problem=reason))
+                row=projects.overview(r,{})[0]
+                self.assertEqual(row['rootUnavailable'],reason!='other failure')
+                self.assertNotIn(reason,json.dumps(row))
+            (home/'paused').touch()
+            self.assertFalse(projects.overview(r,{})[0]['rootUnavailable'])
+
     def test_overview_exposes_only_valid_isolation_counts(self):
         home=self.isolated_home()
         for value,expected in [(3,3),(True,0),(-1,0),('arbitrary marker',0),(None,0)]:

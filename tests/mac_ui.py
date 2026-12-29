@@ -77,6 +77,19 @@ def check_tree(entry,store,exe,primary,root,env,run):
         result=run(entry,'--check-ui','--timeline','--compact','--jump-agent')
         assert 'Graph agents' in result and 'ok true' in result,result
     env.pop('TRAIL_TEST_QUERY')
+    for sid in ('paper','canvas'):
+        send('deepseek',sid,prompt='Update the example')
+        (primary/'main.js').write_text(f'const value = {len(sid)};')
+        send('deepseek',sid,'PostToolUse',tool_name='edit')
+    for lang in ('zh','zh-Hant','en'):
+        (store.parent/'trail-history-language').write_text(lang)
+        if os.environ.get('TRAIL_PREVIEWS'):
+            env['TRAIL_LABEL_PREVIEW']=str(Path(os.environ['TRAIL_PREVIEWS'])/('label-'+lang+'.png'))
+            env['TRAIL_UI_PREVIEW']=str(Path(os.environ['TRAIL_PREVIEWS'])/('missing-'+lang+'.png'))
+        result=run(entry,'--check-ui','--timeline','--compact','--exercise-labels')
+        assert 'Native model picker' in result,result
+        env.pop('TRAIL_UI_PREVIEW',None)
+        env.pop('TRAIL_LABEL_PREVIEW',None)
 
 def main(bundle):
     subprocess.run(['/usr/bin/codesign','--verify','--strict',bundle],check=True)

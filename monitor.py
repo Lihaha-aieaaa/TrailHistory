@@ -49,10 +49,12 @@ def run(r,tick=None):
                 except Exception:
                     # An unreadable private record must never stop source capture.
                     r.notice('guard-watch',ValueError())
+                checked=False
                 try:
                     retry_blocked=blocked is not None and due is not None and now>=due
                     if retry_blocked or (now>=audit and (due is None or now<due)):
                         items=r.inventory()
+                        checked=True
                         watching=register(items)
                         # A slow filesystem must still get the full idle interval.
                         now=time.monotonic()
@@ -101,11 +103,13 @@ def run(r,tick=None):
                         else:r.snapshot('filesystem','local','change',on_partial=keep_partial)
                         observed=blocked if blocked is not None else (r.saved_inventory() or {})
                         watching=register(observed)
+                        checked=True
                         now=time.monotonic()
                         audit=now+(60 if watching else 3)
                         dirty_at=due=None
                     with r.lock('capture.lock'):last=r.reconcile()
-                    r.notice('watch')
+                    # A quiet tick proves nothing about a previously missing root.
+                    if checked:r.notice('watch')
                 except r.SourceBlocked as exc:
                     # Keep the exact rejected metadata in memory. A notification alone
                     # must not reread a whole rejected batch every few seconds.

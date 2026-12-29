@@ -143,6 +143,12 @@ def test(src,root):
             traceback.print_exception(kind,exc,trace)
             raise exc
         window.report_callback_exception=report_failure
+        def wait_closed(widget):
+            until=time.monotonic()+60
+            while widget.winfo_exists() and time.monotonic()<until:
+                window.update()
+                time.sleep(.015)
+            assert not widget.winfo_exists()
         def accessible(parent):
             for control in walk(parent):
                 if isinstance(control,(ttk.Button,ttk.Checkbutton,tk.Listbox)):
@@ -165,6 +171,7 @@ def test(src,root):
             clients=[w for w in walk(window) if isinstance(w,ttk.Checkbutton) and
                      any(c in w.cget('text') for c in ('Kimi Code','ZCode','DeepSeek Harness'))]
             assert len(clients)==2 and not any(c.instate(['selected']) for c in clients)
+        assert next(w for w in walk(window) if isinstance(w,ttk.Button) and w.cget('text')=='安装并打开时间线').instate(['disabled'])
         for item in walk(window):
             if isinstance(item,ttk.Button) and item.cget('text')=='安装并打开时间线':
                 start=item
@@ -177,7 +184,35 @@ def test(src,root):
             return next(w for w in walk(parent) if isinstance(w,ttk.Checkbutton) and w.cget('text')=='记录筛查后的提示词')
         assert prompt_choice(window).instate(['selected'])
         select_type(window,'.md')
+        first=root/'first'
+        (first/'src').mkdir(parents=True)
+        (first/'notes.md').write_text('other')
+        picker=next(w for w in walk(window) if isinstance(w,ttk.Button) and '选择项目文件夹' in w.cget('text'))
+        codex=next(w for w in walk(window) if isinstance(w,ttk.Checkbutton) and 'Codex' in w.cget('text'))
+        codex.invoke()
+        prompt_choice(window).invoke()
+        filedialog.askdirectory=lambda **kw:str(first)
+        picker.invoke()
+        assert not codex.instate(['selected']) and not prompt_choice(window).instate(['selected'])
+        listing=next(w for w in walk(window) if isinstance(w,tk.Listbox))
+        assert 'notes.md' not in listing.get(0,'end')
+        listing.selection_clear(0,'end')
+        listing.event_generate('<<ListboxSelect>>')
+        window.update()
+        assert start.instate(['disabled'])
+        picker.invoke()
+        assert not listing.curselection()
+        filedialog.askdirectory=lambda **kw:str(project)
+        picker.invoke()
+        prompt_choice(window).invoke()
+        select_type(window,'.md')
+        ticks=[]
         start.invoke()
+        assert start.instate(['disabled'])
+        window.after_idle(lambda:ticks.append(True))
+        start.invoke()
+        wait_closed(start)
+        assert ticks
         assert app.config()['extensions']==['.md']
         assert not (app.STORE/'prompts.disabled').exists()
         recorded=json.loads((app.STORE/'files.json').read_bytes())
@@ -376,6 +411,7 @@ def test(src,root):
         assert not (app.STORE/'projects/second').exists()
         messagebox.askyesno=lambda *a,**kw:True
         press('确认添加项目')
+        wait_closed(panel)
         window.update()
         assert not panel.winfo_exists()
         other_home=app.STORE/'projects/second'

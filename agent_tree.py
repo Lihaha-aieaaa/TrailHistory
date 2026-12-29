@@ -6,7 +6,7 @@ describe retained observations, never a process inventory or file authorship.
 import argparse,collections,hashlib,json,re,time
 
 RECENT=120
-MARKERS=('last.json','graph.json','links','candidates.json','association.json','trimmed.json','verified-results.json','milestones')
+MARKERS=('last.json','graph.json','links','candidates.json','association.json','trimmed.json','verified-results.json','milestones','model-notes.json')
 EDGES={
     'root':('主对话','Main session','主對話'),
     'independent':('独立轮次 · 角色未确认','Independent turn · Role unknown','獨立輪次 · 角色未確認'),
@@ -148,7 +148,7 @@ def turns(r,view,events,analysis,links,receipts):
         node['steps'].append(n)
     return nodes
 
-def step_rows(view,t,events,layout,groups,names,notes,prompts):
+def step_rows(view,t,events,layout,groups,names,notes,prompts,roles):
     """Use the archive's exact version and check result. No paths or test command."""
     by_step={}
     for link,version,_ in layout:
@@ -160,13 +160,17 @@ def step_rows(view,t,events,layout,groups,names,notes,prompts):
             e=events[n-1]
             sha=e['commit']
             group=groups.get(n,'')
-            step=view.step(n,e,checks,group,t,names,notes.get(sha),prompts.get(sha),in_tree=True)
+            step=view.step(n,e,checks,group,t,names,notes.get(sha),prompts.get(sha),in_tree=True,turn_role=roles.get(e['round']))
             if e['action'] in ('subagent','delegation-pending') and 'child_exit' not in e:
                 # The historical action label also described tentative links.
                 # Never use its role noun as evidence of a child.
                 step['action']=t('启动','Start','啟動')
             test=checks.get(n)
             tags=[group,ACTIONS.get(e['action'],''),state,*view.STATES[state]]
+            if (note:=step.get('model_note')) and not note.get('manual') and not note['reported']:
+                if 'unknown' in (note['value'],note.get('inherited')):tags.append('型号未知 型號未知 model-unknown')
+                elif note.get('inherited'):tags.append('本轮沿用 本輪沿用 turn-label '+note['inherited'])
+                else:tags.append('本机补填 本機補填 local-label '+note['value'] if note['value'] else '缺型号 缺型號 missing-model')
             if e.get('step_model'):tags.append(view.model_label(e['step_model'],t))
             if 'child_exit' in e:
                 tags.append(VERDICT['failed' if e['child_exit'] else 'passed'])
@@ -209,9 +213,10 @@ def build(r,t,*,key=None,latest=False,query=None):
     baseline,events,names,prompts,notes,error,analysis,tasks=view.evidence(r,t,links)
     groups=view.task_labels(tasks)
     now=time.time()
-    by_step=step_rows(view,t,events,view.archive_layout(r,baseline,analysis),groups,names,notes,prompts)
     receipts=pending(r)
     nodes=turns(r,view,events,analysis,links,receipts)
+    roles={key:node.get('role') for key,node in nodes.items()}
+    by_step=step_rows(view,t,events,view.archive_layout(r,baseline,analysis),groups,names,notes,prompts,roles)
     for cid,info in receipts.items():
         if not cid.startswith('spawn:'):continue
         parent=nodes.get(info['parent'])
@@ -280,8 +285,10 @@ def build(r,t,*,key=None,latest=False,query=None):
             title=view.candidate_label(node['hint'],t,names)
         else:
             title=names.get(source,source)
-            if source=='deepseek' and edge!='spawned':
-                title=view.client(source,None,link.get('local_launcher'),t,names)
+            if edge!='spawned' and source in names:
+                mode=first.get('client_mode') or first.get('mode')
+                title=view.client(source,mode if mode not in ('subagent','terminal-child','declared-child') else None,
+                                  first.get('local_launcher') or link.get('local_launcher'),t,names)
             if edge!='spawned':title+=' · '+view.model_label(model,t)
         label=t(*EDGES[display])
         if child and edge not in ('native',):label=role+' · '+label

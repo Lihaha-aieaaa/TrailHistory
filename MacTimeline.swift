@@ -14,13 +14,24 @@ private struct TracePanel: Decodable {
     let title:String
     let sections:[Section]
 }
+struct LocalModelNote: Decodable {
+    let value:String
+    let choices:[String]
+    let reported:Bool
+    let manual,turn,can_turn,custom:Bool?
+    let hint,key,inherited,anchor:String?
+    let count,time:Int?
+    var missing:Bool { manual != true && !reported && value.isEmpty && inherited==nil }
+}
 struct HistoryStep: Decodable {
+    let model_note:LocalModelNote?
     let n: Int
     let id, source, action, info, result, tone: String
     let context, tags, version, version_text, time: String?
     var contextTitle:String { context?.trimmingCharacters(in:.whitespacesAndNewlines) ?? "" }
 }
 struct HistoryNode: Decodable {
+    let bulk_removed: Int?
     let id, short, label, group, title, summary, state, state_text, time, detail: String
     let refs, parents, files: [String]
     let status, tags, role_text, status_text, rollup, check_tone: String?
@@ -283,7 +294,7 @@ private final class RouteList: NSView {
             let time=String(node.time.suffix(11))
             let stampWidth=ceil((time as NSString).size(withAttributes:[.font:small]).width)
             let trailing=(right-lead)>stampWidth+140 ? right-stampWidth-1 : right
-            text(node.title,lead,header,trailing-6,.systemFont(ofSize:14,weight:.semibold),ink)
+            text(node.title,lead,header,trailing-6,.systemFont(ofSize:14,weight:.semibold),(node.bulk_removed ?? 0) > 0 ? caution:ink)
             if trailing != right { text(time,trailing,header,right,small,secondary) }
             var pos=left
             if node.id==marked { pos=text("◆",pos,tags,right,small,color) }
@@ -367,6 +378,8 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     let window:NSWindow
     let language,projectRoot:String
     private let request:Request
+    typealias LabelWriter = (Data,@escaping (Data?)->Void)->Void
+    private let saveLabel:LabelWriter?
     private let closed:()->Void
     private let project:Project
     private let report,protect,traces:()->Void
@@ -402,6 +415,9 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private var agentRequest=false
     private var stepHits=[Int:String]()
     private var versionTarget:String?
+    private var requests=[ModelTarget]()
+    private lazy var modelButton=Click("",symbol:"pencil.circle") { [weak self] in self?.chooseModel() }
+    private var modelItems=[HistoryStep]()
     private var agentTarget:String?
     private var expectedAgent:String?
     private var targetY:CGFloat?
@@ -434,12 +450,13 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private func t(_ zh:String,_ en:String,_ traditional:String)->String {
         language=="en" ? en : language=="zh-Hant" ? traditional : zh
     }
-    init(project:Project,language:String,historyFolder:URL?=nil,request:@escaping Request,report:@escaping ()->Void,protect:@escaping ()->Void,traces:@escaping ()->Void,closed:@escaping ()->Void) {
+    init(project:Project,language:String,historyFolder:URL?=nil,request:@escaping Request,saveLabel:LabelWriter?=nil,report:@escaping ()->Void,protect:@escaping ()->Void,traces:@escaping ()->Void,closed:@escaping ()->Void) {
         self.project=project
         self.historyFolder=historyFolder
         self.projectRoot=project.root
         self.language=language
         self.request=request
+        self.saveLabel=saveLabel
         self.report=report
         self.protect=protect
         self.traces=traces
@@ -540,14 +557,15 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         diff.documentView=code
         diff.isHidden=true
         back.isHidden=true
-        [projectLabel,count,modes,branch,refresh,openReport,upload,guide,search,result,previous,next,list,help,
+        [projectLabel,count,modes,branch,refresh,openReport,upload,guide,search,result,previous,next,list,help,modelButton,
          title,chip,pin,compare,back,right,diff,contextNotice].forEach { canvas.addSubview($0) }
         canvas.arrange={ [weak self] size in self?.layout(size) }
         pin.isEnabled=false;compare.isEnabled=false
         next.isEnabled=false;previous.isEnabled=false
         canvas.needsLayout=true
     }
-    func show() {
+    func show(reminder:ModelTarget?=nil) {
+        if let target=reminder { requests.append(target) }
         if !checking {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
@@ -555,6 +573,11 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         }
         canvas.layoutSubtreeIfNeeded()
         if checking && CommandLine.arguments.contains("--collaboration") { checkCollaboration();return }
+        if window.attachedSheet != nil { return }
+        if reminder != nil {
+            if refreshing {return}
+            mode="archive";modes.selectedSegment=0;search.stringValue=""
+        }
         if checking && CommandLine.arguments.contains("--git") { mode="git";modes.selectedSegment=1 }
         if checking && CommandLine.arguments.contains("--agents") { mode="agents";modes.selectedSegment=2 }
         reload()
@@ -617,7 +640,9 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         place(previous,x-92,86,40,30)
         place(next,x-52,86,40,30)
         place(list,0,128,x,h-165)
-        place(help,18,h-29,x-36,20)
+        let reminderWidth:CGFloat=modelButton.isHidden ? 0:min(x*0.48,buttonWidth(modelButton))
+        place(modelButton,x-reminderWidth-8,h-36,reminderWidth,34)
+        place(help,18,h-29,x-36-reminderWidth,20)
         let pw=buttonWidth(pin)
         let cw=buttonWidth(compare)
         place(chip,left,91,side-(back.isHidden ? (tree ? 0 : pw+cw) : buttonWidth(back))-12,22)
@@ -685,6 +710,8 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         agentTimer?.invalidate();agentTimer=nil
         if tree { lastMarker=marker() }
         refreshing=true
+        modelButton.isHidden=true
+        modelItems=[]
         reference=nil
         graph.marked=nil
         branch.isHidden=mode != "git"
@@ -714,7 +741,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     // calls on idle ticks. A change during a read is caught on the next tick.
     private func marker()->String {
         guard let home=historyFolder,directPath(home) else { return "" }
-        let names=["last.json","graph.json","links","candidates.json","association.json","trimmed.json","verified-results.json","milestones"]
+        let names=["last.json","graph.json","links","candidates.json","association.json","trimmed.json","verified-results.json","milestones","model-notes.json"]
         var info=stat()
         return names.map { name -> String in
             guard lstat(home.appendingPathComponent(name).path,&info)==0 else { return "-" }
@@ -748,6 +775,11 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         let git=mode=="git"
         let rows=data.rows
         quality=data.quality ?? [:]
+        if mode=="archive" {
+            modelItems=rows.flatMap { $0.steps.reversed().filter { $0.model_note?.missing==true } }
+            modelButton.title=t("待补型号","Add model","待補型號")+"  \(modelItems.count)"
+        }
+        modelButton.isHidden=mode != "archive" || modelItems.isEmpty || saveLabel==nil
         let top=list.contentView.bounds.minY
         let index=Int(top/graph.height)
         let anchor=graph.nodes.indices.contains(index) ? graph.nodes[index].id:nil
@@ -829,6 +861,11 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         }
         canvas.needsLayout=true
         if checking && checkCopy==nil { check() }
+        else if !requests.isEmpty && !refreshing && window.attachedSheet==nil {
+            if mode != "archive" {
+                mode="archive";modes.selectedSegment=0;search.stringValue="";reload()
+            } else { chooseModel(requests.removeFirst()) }
+        }
     }
     private func empty() {
         select(nil)
@@ -1066,7 +1103,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             if mode=="git" && !node.parents.isEmpty {
                 line(t("父提交  ","Parents  ","父提交  ")+node.parents.map{String($0.prefix(8))}.joined(separator:"   "),12)
             }
-            line(node.detail,13,tree ? secondary:node.tone,false,8)
+            line(node.detail,13,(node.bulk_removed ?? 0) > 0 ? caution:(tree ? secondary:node.tone),false,8)
             if node.boundary { line(t("本地历史在此处不完整。","Local history is incomplete here.","本機歷史在此處不完整。"),12,caution) }
         }
         let changes=activeComparison?.files ?? node.files
@@ -1121,10 +1158,65 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
                     button.setAccessibilityLabel("#\(step.n)  "+step.contextTitle)
                     add(button,32,4)
                 }
+                if mode=="archive",saveLabel != nil,let note=step.model_note {
+                    let label=note.value.isEmpty ? (note.manual==true ? t("本人说明…","Personal note…","本人說明…"):note.inherited != nil ? t("单步更正…","Override step…","單步更正…"):t("补填型号…","Add model…","補填型號…")) : t("管理补填…","Edit label…","管理補填…")
+                    let button=Click(label,symbol:"pencil") { [weak self] in self?.editModel(step,note) }
+                    button.setAccessibilityLabel("#\(step.n)  "+label)
+                    add(button,32,4)
+                }
                 y+=10
             }
         }
         details.setFrameSize(NSSize(width:width,height:y+10))
+    }
+    private func chooseModel(_ target:ModelTarget?=nil) {
+        guard !refreshing,!isClosing,window.attachedSheet==nil else {return}
+        let projectID=ModelTarget.projectKey(project)
+        let step=modelItems.first { item in target?.matches(projectID,item) ?? true }
+        guard let step,let note=step.model_note,
+              let index=graph.nodes.firstIndex(where:{ $0.steps.contains(where:{$0.id==step.id}) }) else {
+            let alert=NSAlert()
+            alert.messageText=t("此提醒已失效","Reminder expired","此提醒已失效")
+            alert.informativeText=t("原步骤已补齐、已移除或暂不可用。","This exact step has a label, was removed, or is unavailable.","原步驟已補齊、已移除或暫時不可用。")
+            alert.beginSheetModal(for:window) { [weak self] _ in self?.nextReminder() }
+            return
+        }
+        search.stringValue="";searchChanged()
+        stepHits=[index:step.id]
+        select(index)
+        editModel(step,note,offerChoices:target==nil)
+    }
+    private func nextReminder() {
+        if !requests.isEmpty && !isClosing { reload() }
+    }
+    private func editModel(_ step:HistoryStep,_ note:LocalModelNote,offerChoices:Bool=false) {
+        guard saveLabel != nil,!refreshing,!isClosing,mode=="archive",selectionNode?.steps.contains(where:{$0.id==step.id})==true else { return }
+        let others=offerChoices ? modelItems: []
+        let form=ModelForm(project:project.title,step:step,others:others,language:language)
+        submit(form)
+    }
+    private func submit(_ sheet:ModelForm) {
+        guard let saveLabel else {return}
+        sheet.show(window) { [weak self] form,selected,request in
+            guard let self,!self.isClosing else {return}
+            guard let request else {self.nextReminder();return}
+            saveLabel(request) { [weak self] data in
+                guard let self,!self.isClosing else {return}
+                let result=data.flatMap { try? JSONDecoder().decode([String:String].self,from:$0) }?["status"]
+                if result=="saved" {
+                    if self.mode=="archive" && !self.refreshing {
+                        self.versionTarget=selected.id
+                        self.reload()
+                    }
+                } else if result=="invalid" {
+                    form.invalid();self.submit(form)
+                } else {
+                    let warning=NSAlert()
+                    warning.messageText=self.t("未保存，请刷新并检查本步回执。","Not saved. Refresh and check the step receipt.","未儲存，請重新整理並檢查本步回條。")
+                    warning.beginSheetModal(for:self.window) { [weak self] _ in self?.nextReminder() }
+                }
+            }
+        }
     }
     private func openAgent(_ id:String) {
         guard mode=="archive",!refreshing,!isClosing,!id.isEmpty,
@@ -1345,6 +1437,61 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     }
     private func check() {
         let flags=CommandLine.arguments
+        if flags.contains("--exercise-labels") {
+            canvas.layoutSubtreeIfNeeded()
+            guard modelItems.count>=2,!modelButton.isHidden,modelButton.frame.width>70,
+                  let first=modelItems.first,let second=modelItems.last,first.id != second.id,
+                  let turnID=second.model_note?.key else {print("Missing label choices",modelItems.count,modelButton.isHidden,modelButton.frame.width);exit(1)}
+            let projectID=ModelTarget.projectKey(project)
+            let route=ModelTarget(projectID,second.id,turnID)
+            guard let decoded=ModelTarget(route.identifier),decoded.step==second.id,decoded.turn==turnID,
+                  modelItems.first(where:{decoded.matches(projectID,$0)})?.id==second.id,
+                  !decoded.matches(String(repeating:"a",count:24),second),
+                  !ModelTarget(projectID,second.id,"0000000000").matches(projectID,second) else {exit(1)}
+            let form=ModelForm(project:project.title,step:first,others:modelItems,language:language)
+            form.field.stringValue="gpt-5"
+            form.reuse.state = .on
+            form.custom.state = .on
+            form.picker.selectItem(at:modelItems.count-1)
+            form.reset()
+            guard form.field.stringValue.isEmpty,form.reuse.state == .off,form.custom.state == .off,form.payload(remove:false)==nil else {exit(1)}
+            form.field.stringValue="星河-3"
+            form.custom.state = .on
+            guard let customBytes=form.payload(remove:false),
+                  let custom=try? JSONSerialization.jsonObject(with:customBytes) as? [String:Any],
+                  custom["custom"] as? Bool == true,custom["value"] as? String=="星河-3",
+                  let unknownBytes=form.payload(remove:false,unknown:true),
+                  let unknown=try? JSONSerialization.jsonObject(with:unknownBytes) as? [String:Any],
+                  unknown["value"] as? String=="unknown" else {exit(1)}
+            form.custom.state = .off
+            form.field.stringValue="deepseek-v4-pro"
+            guard let bytes=form.payload(remove:false),
+                  let body=try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],
+                  body["id"] as? String == second.id,body["turn"] as? Bool == false else {exit(1)}
+            let direct=ModelForm(project:project.title,step:second,others:[],language:language)
+            guard direct.picker.isHidden,direct.picker.numberOfItems==1 else {exit(1)}
+            var throttle=ModelThrottle()
+            let burst=(0..<100).map { i in
+                let row=ModelBatch.Row(id:String(format:"%040x",i),key:String(format:"%010x",i),client:"codex",role:"main",n:i+1,time:1000)
+                return (ModelTarget(projectID,row.id,row.key),row)
+            }
+            guard throttle.take(burst,now:1001,since:900).count==2,
+                  throttle.take(burst,now:1002,since:900).isEmpty,
+                  throttle.take(burst,now:1302,since:900).isEmpty else {exit(1)}
+            if let dest=ProcessInfo.processInfo.environment["TRAIL_LABEL_PREVIEW"],
+               let view=form.alert.window.contentView {
+                form.alert.layout()
+                view.wantsLayer=true
+                view.layer?.backgroundColor=NSColor.windowBackgroundColor.cgColor
+                view.layoutSubtreeIfNeeded()
+                if let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
+                    view.cacheDisplay(in:view.bounds,to:bitmap)
+                    try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:dest),options:.withoutOverwriting)
+                }
+            }
+            print("Native model picker, exact target and burst checks OK")
+            finishCheck(true);return
+        }
         if flags.contains("--switch") && !hasSwitched {
             hasSwitched=true
             modes.selectedSegment=1

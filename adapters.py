@@ -82,11 +82,11 @@ def selected(config,granted):
 
 # Only public model families with bounded, familiar version suffixes. Do not
 # store provider IDs, aliases, arbitrary labels or response text as identity.
-MODEL=re.compile(r'(?:gpt-(?:[1-9](?:\.\d{1,2})?o?|oss)(?:-(?:codex|mini|nano|pro|chat|max|latest|spark|astra|terra|sol|luna)){0,2}'
-    r'|o[1-9](?:-mini|-pro)?|deepseek-(?:chat|reasoner|flash|[rv]\d(?:\.\d)?(?:-flash|-pro|-lite)?)'
-    r'|claude-(?:opus|sonnet|haiku)-\d(?:[.-]\d)?(?:\[1m\])?'
-    r'|gemini-\d(?:\.\d)?-(?:pro|flash)(?:-lite|-preview|-low|-medium|-high){0,2}'
-    r'|kimi-k\d(?:\.\d)?(?:-code)?|glm-\d(?:\.\d)?(?:-air|-flash)?)'
+MODEL=re.compile(r'(?:gpt-(?:[1-9]\d?(?:\.\d{1,2})?o?|oss)(?:-(?:codex|mini|nano|pro|chat|max|latest|spark|astra|terra|sol|luna|preview)){0,2}'
+    r'|o[1-9](?:-mini|-pro)?|deepseek-(?:chat|reasoner|flash|[rv]\d{1,2}(?:\.\d{1,2})?(?:-flash|-pro|-lite|-preview)?)'
+    r'|claude-(?:opus|sonnet|haiku)-\d{1,2}(?:[.-]\d{1,2})?(?:\[1m\])?'
+    r'|gemini-\d{1,2}(?:\.\d{1,2})?-(?:pro|flash)(?:-lite|-preview|-low|-medium|-high){0,2}'
+    r'|kimi-k\d{1,2}(?:\.\d{1,2})?(?:-code)?|glm-\d{1,2}(?:\.\d{1,2})?(?:-air|-flash)?)'
     r'(?:-20\d\d-?(?:0[1-9]|1[012])-?(?:0[1-9]|[12]\d|3[01]))?',re.ASCII)
 
 def model(value):

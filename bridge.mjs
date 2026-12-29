@@ -12,7 +12,7 @@ const registry=new URL("./projects.json",import.meta.url);
 const readOnly=new Set(["read","read_file","glob","grep","list_dir","list_files","view_image"]);
 // Only recognizable public IDs may cross the process boundary. Harness also
 // accepts arbitrary deployment names. Never forward a route or its provider.
-const publicModel=/^(?:deepseek-(?:chat|reasoner|flash|[rv]\d(?:\.\d)?(?:-flash|-pro)?)|gpt-\d(?:\.\d)?(?:-codex|-mini|-nano|-pro|-astra|-sol|-terra|-luna)?|claude-(?:opus|sonnet|haiku)-\d(?:-\d)?|gemini-\d(?:\.\d)?-(?:pro|flash)|kimi-k\d(?:\.\d)?(?:-code)?|glm-\d(?:\.\d)?(?:-air|-flash)?)$/;
+const publicModel=/^(?:gpt-(?:[1-9]\d?(?:\.\d{1,2})?o?|oss)(?:-(?:codex|mini|nano|pro|chat|max|latest|spark|astra|terra|sol|luna|preview)){0,2}|o[1-9](?:-mini|-pro)?|deepseek-(?:chat|reasoner|flash|[rv]\d{1,2}(?:\.\d{1,2})?(?:-flash|-pro|-lite|-preview)?)|claude-(?:opus|sonnet|haiku)-\d{1,2}(?:[.-]\d{1,2})?(?:\[1m\])?|gemini-\d{1,2}(?:\.\d{1,2})?-(?:pro|flash)(?:-lite|-preview|-low|-medium|-high){0,2}|kimi-k\d{1,2}(?:\.\d{1,2})?(?:-code)?|glm-\d{1,2}(?:\.\d{1,2})?(?:-air|-flash)?)(?:-20\d\d-?(?:0[1-9]|1[012])-?(?:0[1-9]|[12]\d|3[01]))?$/;
 let stamp="",roots=[];
 function revision(file){
   const stat=statSync(file,{throwIfNoEntry:false,bigint:true});

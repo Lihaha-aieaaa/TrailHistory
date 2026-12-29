@@ -55,6 +55,18 @@ class Segments(unittest.TestCase):
     def apply(self,lo,hi,op='trim',state=None):
         return cleanup.apply(r,state or cleanup.preview(r),op,lo,hi,self.window,'zh')
 
+    def test_manual_model_notes_survive_only_for_retained_steps(self):
+        labels=r.extension('model_notes')
+        row=dict(cwd=str(r.ROOT),session_id='trial',turn_id=1,hook_event_name='PostToolUse',tool_name='Bash',
+                 tool_input=dict(command='pytest'),tool_response=dict(exit_code=0))
+        for n,model in enumerate(('gpt-5','gpt-6'),1):
+            r.record('codex',r.extension('adapters').hook('codex',dict(row,turn_id=n),{}))
+            labels.save(r,dict(id=r.head(),previous='',value=model))
+        self.apply(5,5)
+        self.assertEqual(labels.read(r),{r.head():'gpt-6'})
+        self.assertNotIn('gpt-6',str(report.history(r)))
+        self.assertNotIn('gpt-6',r.git('log','--format=%B'))
+
     def test_kept_model_steps_follow_rewritten_shas_only(self):
         row=dict(cwd=str(r.ROOT),session_id='mixed',turn_id=1,hook_event_name='PostToolUse',tool_name='Bash',
                  tool_input=dict(command='pytest'),tool_response=dict(exit_code=0))

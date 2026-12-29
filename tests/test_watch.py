@@ -32,6 +32,30 @@ class Watch(unittest.TestCase):
                     with self.assertRaises(PermissionError):r.write(path,{})
             pause.assert_not_called()
 
+    def test_root_alert_survives_idle_ticks_until_verified(self):
+        from unittest.mock import patch
+        from contextlib import nullcontext
+        case=test_recorder.Pilot()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        original=r.ROOT.with_name('moved')
+        r.ROOT.rename(original)
+        monitor=r.extension('monitor')
+        now=[0]
+        def wait(timeout):
+            now[0]+=1
+            return False
+        def tick():
+            if now[0] in (1,3,5):self.assertTrue((r.HOME/'watch.issue').exists())
+            if now[0]==4:original.rename(r.ROOT)
+            return now[0]<7
+        clock=type('Clock',(),dict(monotonic=lambda:now[0],time=lambda:0))
+        with patch.object(monitor,'time',clock),patch.object(r,'REPO',''),patch.object(
+                r.extension('watch_backend'),'open_watcher',return_value=nullcontext((lambda items:True,wait,{}))):
+            monitor.run(r,tick)
+        self.assertFalse((r.HOME/'watch.issue').exists())
+        self.assertEqual(r.head(),case.base)
+
     def test_privacy_block_waits_for_source_change_and_keeps_warning(self):
         from unittest.mock import patch
         from contextlib import nullcontext

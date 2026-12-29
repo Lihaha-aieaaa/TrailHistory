@@ -283,7 +283,11 @@ try {
   assert.equal(latest().model,"deepseek-flash");
   await step(mainAgent,24,"gpt-6.3-astra",true);
   assert.equal(latest().model,"gpt-6.3-astra");
-  for(const model of ["work-alias","deepseek-v4-private","deepseek-v4-pro\n","deepseek-flash-tenant",
+  for(const model of ["gpt-10.2-preview","deepseek-v10.1-pro","claude-sonnet-10-1","gemini-10.5-flash-preview","glm-10.2","kimi-k10.1-code"]){
+    await step(mainAgent,24,model,true);
+    assert.equal(latest().model,model);
+  }
+  for(const model of ["default","auto","work-alias","deepseek-v4-private","deepseek-v4-pro\n","deepseek-flash-tenant",
     "company/deepseek-v4-pro","gpt-5.4-private","https://example.invalid/model",{id:"deepseek-chat"}]){
     await step(mainAgent,13,model,true);
     assert.ok(!("model" in latest()));
