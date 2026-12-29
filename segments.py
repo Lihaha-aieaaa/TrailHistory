@@ -235,7 +235,7 @@ def _metadata(r,stage,rows,mapping,head,stamp):
     ignored.update(_marker(salt,row.source,row.turn) for row in dropped
                    if row.turn!='local' and row.action in ('prompt','subagent','delegation-pending'))
     r.write(stage/'trimmed.json',dict(generation=stamp,salt=salt,ignored=sorted(ignored)))
-    for name in ('verified-results.json','candidates.json'):
+    for name in ('verified-results.json','candidates.json','discussion.json'):
         mapped={}
         for key,value in r.read(r.HOME/name,{}).items():
             sha,sep,suffix=key.partition(':')

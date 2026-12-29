@@ -46,7 +46,8 @@ jobs:
           test_projects.Projects.test_archive_and_restore_retry_preserve_manual_pause_and_hooks
           test_watch.Watch.test_windows_status_sharing_races_are_bounded
           test_review_batch test_model_review test_capture_export test_evidence.Signals
-          test_model_evidence test_draft_models test_associations
+          test_model_evidence test_draft_models test_associations test_discussion
+          test_segments.Segments.test_discussion_pointers_follow_kept_steps_and_expire_on_clear
           test_projects.Projects.test_parallel_names_and_identical_turns_use_distinct_project_codes
           test_sources.Apps.test_kimi_model_on_step_end_no_new_steps_or_inferred_names
           test_sources.Apps.test_kimi_generated_turn_is_not_a_scope_for_a_preference

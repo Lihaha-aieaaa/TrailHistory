@@ -27,6 +27,10 @@ def select_readers(r,previous,names):
 def initial_readers(r,args):
     select_readers(r,{},r.extension('adapters').requested_readers(args))
 
+def same_scope(r,cfg):
+    fields=('scope','scope_types','excluded_files','extensions','include_top','extra','demo','codex')
+    return cfg.get('root')==str(r.ROOT) and all(cfg.get(k)==r.CFG.get(k) for k in fields)
+
 def project_settings(r):
     # Earlier installations also wrote an explicit home for the main project.
     path=r.BASE/('projects.json' if r.HOME!=r.BASE else 'settings.json')

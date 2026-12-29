@@ -2,7 +2,7 @@
 import importlib.util,os,subprocess,sys,threading,time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock,call
+from unittest.mock import Mock,call,patch
 # Use the actual shipped Tk and Python even when the build host lacks tkinter.
 if __name__=='__main__' and len(sys.argv)==2:
     src=Path(sys.argv[1]).resolve()
@@ -58,6 +58,84 @@ def test_search(desktop,key):
     for query in ('22:36-00:05 edit','22:35-22:38 check','22:35-22:35 #25','2026-11-18 #25','22:69-22:70','#22-24','#25 编辑','#21 check','验证 编辑','#20-26 #25 edit','other','private','#'+'9'*5000):
         assert not desktop.agent_matches(index,query),query
 
+def exercise_discussion(src,root,wait,locale):
+    module=load(src,'discussion_panel')
+    sha=f'{411:040x}'
+    model=SimpleNamespace(number=411,time=1702000000,kind='parent',saved=False,sha=sha)
+    items=[SimpleNamespace(time=model.time+i,text=text,steps=(),role=role,phase='')
+           for i,(role,text) in enumerate([('user','为什么要这样改？'),('assistant','A local reply')])]
+    data=SimpleNamespace(rows=tuple(items),steps={},skipped=0)
+    model.preview=Mock(return_value=data)
+    def save(*args,**kw):model.saved=True
+    def forget():model.saved=False
+    model.pin=Mock(side_effect=save)
+    model.forget=Mock(side_effect=forget)
+    jump=Mock()
+    t=load(src,'version_view').tr(locale)
+    win=module.open_panel(root,'Example',t,lambda:model,jump)
+    win.attributes('-alpha',0)
+    win.geometry('820x550')
+    wait(win)
+    assert not model.preview.called
+    assert win.read_button.instate(['disabled']) and win.remove_button.instate(['disabled'])
+    win.cross_check.invoke()
+    win.read_button.invoke()
+    wait(win)
+    assert model.preview.call_args.kwargs['cross'] is True
+    assert win.messages.size()==2 and win.body.get('1.0','end').strip()=='为什么要这样改？'
+    assert win.body.cget('state')=='disabled' and win.jump_button.instate(['disabled'])
+    for button in (win.save_button,win.read_button,win.remove_button):
+        assert button.winfo_ismapped() and button.winfo_rootx()+button.winfo_width()<=win.winfo_rootx()+win.winfo_width()
+    win.messages.selection_set(0,1)
+    win.messages.event_generate('<<ListboxSelect>>')
+    root.update()
+    with patch('tkinter.messagebox.askyesno',return_value=False):
+        win.save_button.invoke()
+        assert not model.pin.called
+    with patch('tkinter.messagebox.askyesno',return_value=True):
+        win.save_button.invoke()
+        wait(win)
+        assert model.pin.call_args.args==(data,0,1)
+        assert win.saved_button.instate(['!disabled'])
+        win.saved_button.invoke()
+        wait(win)
+        assert model.preview.call_args.kwargs['saved'] is True
+        win.remove_button.invoke()
+        wait(win)
+        assert model.forget.called and not win.body.get('1.0','end').strip()
+    assert not jump.called
+    win.destroy()
+    model.kind='round'
+    items[1].steps=(411,412)
+    data.steps={411:sha,412:f'{412:040x}'}
+    win=module.open_panel(root,'Example',t,lambda:model,jump)
+    win.attributes('-alpha',0)
+    wait(win)
+    win.read_button.invoke()
+    wait(win)
+    win.messages.selection_clear(0,'end')
+    win.messages.selection_set(1)
+    win.messages.event_generate('<<ListboxSelect>>')
+    root.update()
+    assert win.body.get('1.0','end').strip()=='A local reply'
+    win.step_choice.current(1)
+    win.jump_button.invoke()
+    jump.assert_called_once_with(data.steps[412])
+    if win.winfo_exists():win.destroy()
+    blocked=threading.Event()
+    def read(**kw):
+        blocked.wait(3)
+        return data
+    model.preview.side_effect=read
+    win=module.open_panel(root,'Example',t,lambda:model,jump)
+    win.attributes('-alpha',0)
+    wait(win)
+    win.read_button.invoke()
+    assert win.busy
+    win.destroy()
+    blocked.set()
+    root.update()
+
 def test(src):
     desktop=load(src,'desktop_timeline')
     root=tk.Tk()
@@ -100,6 +178,7 @@ def test(src):
         elif rows:
             rows[0].update(lines=[[0,0,0],[0,1,1]],refs=['main'])
             rows[0]['quality']=['T01','T02']
+            rows[0]['steps'][0]['discussion']='round'
             rows[1].update(lane=1,lines=[[0,0,0],[1,0,1]],refs=['fix-branch'])
             rows[1]['steps'][0].update(context='',info='Prompt from #17')
             steps=rows[1500-17]['steps']
@@ -143,8 +222,8 @@ def test(src):
                 style.configure('TLabel',foreground='#eef3fc')
                 style.configure('Meta.TLabel',foreground='#a9b5cc')
             replies.update(guide=ok,context=local,agents=tree(),step=key,revision='',stats='1 active · 1 finished')
-            protect,traces=Mock(),Mock()
-            view=desktop.open_window(root,'Example project',language,loader,lambda:calls.append(('report',)),graph,protect,traces)
+            protect,traces,discuss=Mock(),Mock(),Mock()
+            view=desktop.open_window(root,'Example project',language,loader,lambda:calls.append(('report',)),graph,protect,traces,discuss)
             clipboard=Mock()
             view.clipboard_clear=clipboard.clear
             view.clipboard_append=clipboard.append
@@ -153,6 +232,16 @@ def test(src):
             wait(view)
             assert calls==[('archive',)],calls
             check_toolbar(view)
+            assert len(view.discussion_buttons)==1 and not discuss.called
+            view.discussion_buttons[0].invoke()
+            assert discuss.call_args.args[0]==f'{1500:040x}'
+            jump=discuss.call_args.args[1]
+            view.query.set('nothing matches this filter')
+            jump(f'{1499:040x}')
+            wait(view)
+            assert view.selected==1 and not view.query.get()
+            view.select(0)
+            assert calls==[('archive',),('archive',)]
             # Make the action row overflow even on systems with narrow default fonts.
             actions=[view.protect_button,view.traces_button,view.guide_button,view.refresh,view.report]
             for b in actions:b.configure(padding=(32,7))
@@ -191,7 +280,7 @@ def test(src):
             view.back.invoke()
             root.update()
             assert not view.context.get('1.0','end-1c') and not view.quality_choice.winfo_ismapped()
-            assert calls==[('archive',)] and len(traces.mock_calls)==1 and not clipboard.mock_calls
+            assert calls==[('archive',),('archive',)] and len(traces.mock_calls)==1 and not clipboard.mock_calls
             assert view.guide_button.winfo_width()>=view.guide_button.winfo_reqwidth()
             assert view.agents_button.winfo_width()>=view.agents_button.winfo_reqwidth()
             assert view.project.winfo_width()>40
@@ -211,7 +300,7 @@ def test(src):
             root.update()
             assert view.rows[view.selected]['label']=='V17'
             assert view.graph.yview()[0]>.9
-            assert calls==[('archive',)]
+            assert calls==[('archive',),('archive',)]
             assert len(view.context_buttons)==2
             height=view.info.winfo_height()
             view.context_buttons[1].invoke()
@@ -559,7 +648,9 @@ def test(src):
             wait(view)
             assert saved[0]=='星河-3'
             view.destroy()
-        for locale in ('zh','en','zh-Hant'):exercise_labels(locale)
+        for locale in ('zh','en','zh-Hant'):
+            exercise_labels(locale)
+            exercise_discussion(src,root,wait,locale)
         def unavailable(*args):
             raise RuntimeError('internal diagnostics')
         failed=desktop.open_window(root,'Empty','en',unavailable,lambda:None,graph)

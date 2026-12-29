@@ -224,6 +224,7 @@ def step(n,e,tests,group,t,names,notes,prompt,*,in_tree=False,turn_role=None):
                  t('查看改动说明','View change note','查看修改說明'))
     elif prompt:context=t('查看提示词','View prompt','查看提示詞')
     extra={}
+    if e.get('discussion'):extra['discussion']=e['discussion']
     if e['source'] in names and e['source']!='git' and e.get('session') and not e.get('unconfirmed'):
         # Local timeline JSON retains separate facts even when there is no model ID.
         # Never treat an assigned role, parent, local label or alias as a receipt.
@@ -305,6 +306,8 @@ def evidence(r,t,links=None):
     baseline,events=retained(r,links)
     try:r.extension('associations').decorate(r,events,desktop=True)
     except (OSError,ValueError,TypeError,RecursionError):pass  # optional local hints only
+    try:r.extension('discussion').decorate(r,events,links)
+    except (OSError,ValueError,TypeError,RecursionError):pass
     catalog=r.extension('adapters')
     names=catalog.names()|{'git':'Git'}
     prompts=prompt_hints(events,prompt_links(events,names),t)

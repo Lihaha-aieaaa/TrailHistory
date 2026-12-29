@@ -142,6 +142,15 @@ def run(root,url):
 import sys
 sys.path.insert(0,sys.argv[1])
 import recorder as r
+_,rows=r.extension('segments').history(r)
+codex=next(row for row in rows if row.source=='codex')
+discussion=r.extension('discussion').Discussion(r,codex.sha)
+page=discussion.preview(approved=True)
+assert [(x.role,x.text) for x in page.rows]==[('user','Verify Codex fixture'),('assistant','finished')]
+assert all(discussion.number in row.steps for row in page.rows)
+discussion.pin(page,0,1,approved=True)
+assert discussion.preview(approved=True,saved=True).rows==page.rows
+discussion.forget()
 adapter=r.extension('trace_sources')
 clients=set()
 for link in r.extension('share').closed_sessions(r):

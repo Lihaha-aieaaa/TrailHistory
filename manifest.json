@@ -1,6 +1,6 @@
 {
-  "version": "1.0.0-rc.6",
-  "build": 5,
+  "version": "1.0.0-rc.7",
+  "build": 1,
   "upgrade_protocol": 2,
   "runtime": [
     "recorder.py",
@@ -65,6 +65,9 @@
     "dashboard.py",
     "quality.py",
     "originals.py",
+    "codex_dialogue.py",
+    "discussion.py",
+    "discussion_panel.py",
     "protocol.py",
     "associations.py",
     "patch_match.py",

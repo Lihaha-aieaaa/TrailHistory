@@ -9,7 +9,7 @@ def collaboration_fixture(lang):
     return json.dumps(dict(id='abc',short='abc',label='V03',group='T02',title='Edit 36 files',
         summary='#2–4 · Antigravity → Codex CLI',state='current',state_text='Current',time='2026-07-12 14:36',
         detail='Check source and role',refs=[],parents=[],files=[f'M\tmodule-{i}.py' for i in range(36)],
-        steps=[dict(step,n=2,id='a'),dict(step,n=3,id='b',context=''),dict(step,n=4,id='c',context=caption)],
+        steps=[dict(step,n=2,id='a'),dict(step,n=3,id='b',context='',discussion='round'),dict(step,n=4,id='c',context=caption)],
         hints={},lane=0,lines=[],boundary=False,files_truncated=False,quality=['T01','T02']))
 
 def check_tree(entry,store,exe,primary,root,env,run):
@@ -198,6 +198,17 @@ def main(bundle):
         run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'second','--traces','--check-panel')
         assert not (store/'projects/second/share').exists()
         check_tree(entry,store,exe,primary,root,env,run)
+        # A real metadata link, deliberately missing the original. Opening a
+        # shortcut may prepare the buttons, never load any conversation.
+        sid='discussion-fixture'
+        record=dict(session_id=sid,turn_id='review',cwd=str(primary),hook_event_name='UserPromptSubmit',
+                    prompt='Review the synthetic project',transcript_path=str(home/'.codex/sessions'/f'rollout-demo-{sid}.jsonl'))
+        subprocess.run([exe,'-IB',store/'recorder.py','codex'],input=json.dumps(record),text=True,
+                       env=env,cwd=root,timeout=20,check=True,capture_output=True)
+        rows=json.loads(cli('--project','default','timeline','archive'))['rows']
+        sha=next(s['id'] for row in rows for s in row['steps'] if s.get('discussion')=='round')
+        run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'default','--discussion',sha,'--check-panel')
+        assert not (store/'discussion.json').exists()
         cli('projects','archive','second')
         assert 'projects 2 submenus 1' in run(entry,'--check-ui')
         # An explicitly selected legacy store is resolved by name only.

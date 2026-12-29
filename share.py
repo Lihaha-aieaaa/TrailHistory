@@ -171,8 +171,7 @@ def require_project(r):
     message='项目已归档或目录已改变，请重新核对项目。'
     try:_,_,cfg=r.extension('client_access').project_settings(r)
     except (OSError,ValueError,RecursionError):raise ValueError(message) from None
-    fields=('scope','scope_types','excluded_files','extensions','include_top','extra','demo','codex')
-    require(all(cfg.get(k)==r.CFG.get(k) for k in fields) and cfg.get('root')==str(r.ROOT)
+    require(r.extension('client_access').same_scope(r,cfg)
             and not r.CFG.get('archived') and not (r.BASE/'uninstalled').exists() and
             r.ROOT.resolve()==r.ROOT and r.ROOT.is_dir() and not r.host.linked(r.ROOT),message)
     if cfg.get('identity'):

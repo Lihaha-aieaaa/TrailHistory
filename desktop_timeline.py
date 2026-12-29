@@ -29,6 +29,9 @@ WORDS={
     '留档版本':('Versions','留檔版本'),
     'Git 分支':('Git branches','Git 分支'),
     '协作树':('Collaboration tree','協作樹'),
+    '查看原始讨论…':('Original discussion…','查看原始討論…'),
+    '查看已关联讨论…':('Linked discussion…','查看已關聯討論…'),
+    '查看跨目录讨论…':('Cross-folder discussion…','查看跨目錄討論…'),
     '查看版本':('View version','查看版本'),
     '暂无协作记录。':('No collaboration records yet.','尚無協作記錄。'),
     '暂无关联步骤。':('No linked steps yet.','尚無關聯步驟。'),
@@ -103,25 +106,27 @@ def rounded(canvas,left,top,right,bottom,radius,**style):
                           right,bottom-radius,right,bottom,right-radius,bottom,left+radius,bottom,
                           left,bottom,left,bottom-radius,left,top+radius,left,top,smooth=True,**style)
 
-def open_window(parent,title,lang,load,report,agents,protect=None,traces=None):
+def open_window(parent,title,lang,load,report,agents,protect=None,traces=None,discussion=None):
     # Headless installations import every runtime module during setup.
     from tkinter import Toplevel
     class Timeline(TimelineView,Toplevel):
         pass
-    return Timeline(parent,title,lang,load,report,agents,protect,traces)
+    return Timeline(parent,title,lang,load,report,agents,protect,traces,discussion)
 
 def option(key,value):
     # A tracked path or branch may itself look like an option to argparse.
     return (key+'='+value,) if value.startswith('-') else (key,value)
 
 class TimelineView:
-    def __init__(self,parent,title,lang,load,report,agents,protect=None,traces=None):
+    def __init__(self,parent,title,lang,load,report,agents,protect=None,traces=None,discussion=None):
         import tkinter as tk
         from tkinter import font,ttk
         super().__init__(parent)
         self.agents=agents
         self.protect=protect
         self.traces=traces
+        self.discussion=discussion
+        self.discussion_buttons=[]
         self.load=load
         self.lang=lang
         self.rows=[]
@@ -431,7 +436,7 @@ class TimelineView:
             self.request(('agents',),self.show_agents)
             return
         current=self.rows[self.selected]['id'] if mode==self.mode and self.selected not in (0,None) else None
-        clear_query=self.mode!=mode and self.query.get()
+        clear_query=(self.mode!=mode or step_id is not None) and self.query.get()
         self.mode=mode
         self.revision=self.stats=''
         self.height=max(60,2*self.body.metrics('linespace')+24)
@@ -937,6 +942,14 @@ class TimelineView:
         target=step_id or self.match_steps.get(self.selected) or steps[0]['id']
         self.fetch('archive',step_id=target)
 
+    def reveal_step(self,sha):
+        if not self.winfo_exists():return
+        if self.busy:
+            self.after(60,lambda:self.reveal_step(sha))
+            return
+        self.fetch('archive',step_id=sha)
+        self.lift()
+
     def show_context(self,step):
         if self.busy or self.mode=='git':return
         text=self.context
@@ -1064,11 +1077,12 @@ class TimelineView:
         if note['value']:ttk.Button(bar,text=self.tr('撤回补填'),command=lambda:submit('')).pack(side='left')
 
     def detail_buttons(self):
-        return (*self.context_buttons,*self.model_buttons,*self.version_buttons,*self.participant_buttons,*self.quality_buttons)
+        return (*self.context_buttons,*self.discussion_buttons,*self.model_buttons,*self.version_buttons,*self.participant_buttons,*self.quality_buttons)
 
     def reset_info(self):
         for button in self.detail_buttons():button.destroy()
         self.context_buttons.clear()
+        self.discussion_buttons.clear()
         self.model_buttons.clear()
         self.quality_buttons.clear()
         self.panels=[]
@@ -1141,6 +1155,11 @@ class TimelineView:
                     if tree:self.info.insert('end','  ',())
                     action(step,self.context_buttons,context,lambda s=step:self.show_context(s))
                 if context or tree:add('')
+                if self.mode!='git' and self.discussion and (kind:=step.get('discussion')):
+                    label={'saved':'查看已关联讨论…','parent':'查看跨目录讨论…'}.get(kind,'查看原始讨论…')
+                    action(step,self.discussion_buttons,self.tr(label),
+                           lambda sha=step['id']:self.discussion(sha,self.reveal_step))
+                    add('')
                 if not tree and self.mode=='archive' and (note:=step.get('model_note')):
                     caption=('管理补填…' if note['value'] else '本人说明…' if note.get('manual') else
                              '单步更正…' if note.get('inherited') else '补填型号…')

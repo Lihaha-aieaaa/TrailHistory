@@ -169,6 +169,13 @@ def guard_panel(window,selected,language,changed):
     return local_module('file_guard_panel').open_panel(window,target.ROOT.name,target.ROOT,language,
         m.load,m.protect,m.save_copy,m.acknowledge,m.remove,changed,m.purge,m.restore,m.save_previous,m.revision)
 
+def discussion_panel(window,selected,language,sha,jump):
+    runtime=desktop_runtime()
+    target=runtime.extension('projects').bind(runtime,selected)
+    t=target.extension('version_view').tr(language)
+    return target.extension('discussion_panel').open_panel(window,target.extension('projects').panel_title(target),t,
+        lambda:target.extension('discussion').Discussion(target,sha),jump)
+
 def traces_panel(window,selected):
     runtime=desktop_runtime()
     target=runtime.extension('projects').bind(runtime,selected)
@@ -238,6 +245,24 @@ def main():
         messagebox.showerror('TrailHistory',tr(message),parent=window)
     window.report_callback_exception=error
     def pending():return os.path.lexists(STORE/'maintenance')
+    if panel and not pending() and sys.argv[4:5]==['--discussion']:
+        # Only step handles cross the native process boundary. Text stays inside the reader.
+        window.withdraw()
+        def reveal(sha):
+            if len(sha)==40 and all(c in '0123456789abcdef' for c in sha):print(sha,flush=True)
+            child.destroy()
+        child=discussion_panel(window,sys.argv[3],code(),sys.argv[5],reveal)
+        child.bind('<Destroy>',lambda e:window.after_idle(window.destroy) if e.widget is child else None,add='+')
+        if sys.argv[6:]==['--check-panel']:
+            def finish():
+                if child.busy:window.after(40,finish)
+                else:
+                    if not child.winfo_viewable() or child.messages.size() or child.read_button.instate(['disabled']):
+                        raise SystemExit('Invalid initial state')
+                    child.destroy()
+            window.after(100,finish)
+        window.mainloop()
+        return
     if panel and not pending() and sys.argv[4:5] in (['--protected'],['--traces']):
         # A shortcut may open a project panel, never choose files or send data.
         window.withdraw()
@@ -315,7 +340,8 @@ def main():
         timelines[name]=local_module('desktop_timeline').open_window(
             window,project_titles.get(name,name),language,load,lambda:open_report(name,language),graph,
             (lambda:guard_panel(timelines[name],name,language,manage)) if name in guard_projects else None,
-            (lambda:traces_panel(timelines[name],name)) if name in trace_projects else None)
+            (lambda:traces_panel(timelines[name],name)) if name in trace_projects else None,
+            lambda sha,jump:discussion_panel(timelines[name],name,language,sha,jump))
     guard_projects=set()
     trace_projects=set()
     project_titles={}

@@ -427,10 +427,13 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         if store != nil { menu.addItem(item(manageTitle,#selector(manage))) }
         menu.addItem(item(quitTitle,#selector(quit)))
     }
-    enum Panel: String { case settings="", protected="--protected", traces="--traces" }
-    func openManager(_ name: String, panel: Panel = .settings) {
+    enum Panel: String { case settings="", protected="--protected", traces="--traces", discussion="--discussion" }
+    func openManager(_ name: String, panel: Panel = .settings, step:String?=nil, reveal:((String)->Void)?=nil) {
         guard let store else { return }
-        let key = panel == .settings ? "" : panel.rawValue+"/"+name
+        if panel == .discussion {
+            guard let step,step.range(of:"^[0-9a-f]{40}$",options:.regularExpression) != nil else {return}
+        }
+        let key = panel == .settings ? "" : panel.rawValue+"/"+name+"/"+(step ?? "")
         if let child = panels[key], child.isRunning {
             NSRunningApplication(processIdentifier:child.processIdentifier)?.activate(options:[.activateIgnoringOtherApps])
             return
@@ -440,10 +443,17 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         child.currentDirectoryURL = resources
         child.arguments = ["-IB",resources.appendingPathComponent("launcher.py").path,"--mac-panel",store.lastPathComponent,name] + (panel == .settings ? [] : [panel.rawValue])
         child.standardError = FileHandle.nullDevice
-        child.standardOutput = FileHandle.nullDevice
+        let pipe = panel == .discussion ? Pipe():nil
+        if let pipe,let step {
+            child.arguments?.append(step)
+            child.standardOutput=pipe
+        } else {child.standardOutput=FileHandle.nullDevice}
         child.terminationHandler = { [weak self] task in
+            let data=pipe?.fileHandleForReading.readData(ofLength:43) ?? Data()
+            let target=String(decoding:data,as:UTF8.self).trimmingCharacters(in:.newlines)
             DispatchQueue.main.async {
                 guard let self else { return }
+                if task.terminationStatus==0,target.range(of:"^[0-9a-f]{40}$",options:.regularExpression) != nil { reveal?(target) }
                 if self.panels[key] === task { self.panels[key] = nil }
                 if task.terminationStatus != 0 {
                     self.alert(self.t("管理窗口打开失败。请检查应用包和本地安装。","Cannot open manager. Check the app bundle and local installation.","管理視窗開啟失敗。請檢查應用程式和本機安裝。"))
@@ -494,6 +504,9 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         },closed:{ [weak self] in
             self?.timelines[key] = nil
         })
+        graph.openDiscussion = { [weak self,weak graph] id in
+            self?.openManager(key,panel:.discussion,step:id) { [weak graph] target in graph?.revealDiscussionStep(target) }
+        }
         timelines[key] = graph
         graph.show(reminder:reminder)
     }

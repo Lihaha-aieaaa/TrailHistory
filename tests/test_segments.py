@@ -55,6 +55,21 @@ class Segments(unittest.TestCase):
     def apply(self,lo,hi,op='trim',state=None):
         return cleanup.apply(r,state or cleanup.preview(r),op,lo,hi,self.window,'zh')
 
+    def test_discussion_pointers_follow_kept_steps_and_expire_on_clear(self):
+        discussion=r.extension('discussion')
+        _,rows=r.extension('segments').history(r)
+        links={row.sha:dict(kind='parent',start=i) for i,row in enumerate(rows)}
+        r.write(r.HOME/discussion.FILE,links)
+        stale=cleanup.preview(r)
+        r.write(r.HOME/discussion.FILE,links)
+        with self.assertRaises(ValueError):self.apply(1,1,state=stale)
+        self.apply(2,2)
+        _,kept=r.extension('segments').history(r)
+        self.assertEqual(r.read(r.HOME/discussion.FILE),{row.sha:dict(kind='parent',start=i)
+                        for row,i in zip([v for v in kept if v.action!='boundary'],[0,2,3],strict=True)})
+        self.apply(1,len(kept),op='clear')
+        self.assertFalse((r.HOME/discussion.FILE).exists())
+
     def test_manual_model_notes_survive_only_for_retained_steps(self):
         labels=r.extension('model_notes')
         row=dict(cwd=str(r.ROOT),session_id='trial',turn_id=1,hook_event_name='PostToolUse',tool_name='Bash',

@@ -237,7 +237,8 @@ def main(src,jobs,*,desktop=False):
                            ('1.0.0-rc.6','f2542aa5c4a74e7b7de812da2fbab5b51c0927e9'),
                            ('1.0.0-rc.6','2c1fd83ed75d77becfecee6fdd54d1d285689306'),
                            ('1.0.0-rc.6','eb9807f5aebac10a5d0bfc9e68ccff1c7cb69a6e'),
-                           ('1.0.0-rc.6','3e2f9884a85ffcac8c67a467fec20d878a23d143')]
+                           ('1.0.0-rc.6','3e2f9884a85ffcac8c67a467fec20d878a23d143'),
+                           ('1.0.0-rc.6','a7b4d74961dc9a8e78dd49e55b11e644b4de1669')]
     def check(entry):
         version,commit=entry
         with tempfile.TemporaryDirectory() as tmp:

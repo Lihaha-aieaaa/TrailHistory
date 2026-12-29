@@ -27,7 +27,7 @@ struct HistoryStep: Decodable {
     let model_note:LocalModelNote?
     let n: Int
     let id, source, action, info, result, tone: String
-    let context, tags, version, version_text, time: String?
+    let context, tags, version, version_text, time, discussion: String?
     var contextTitle:String { context?.trimmingCharacters(in:.whitespacesAndNewlines) ?? "" }
 }
 struct HistoryNode: Decodable {
@@ -392,6 +392,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private let closed:()->Void
     private var project:Project
     private let report,protect,traces:()->Void
+    var openDiscussion:((String)->Void)?
     private let canvas=HistoryCanvas()
     private let graph=RouteList(frame:.zero)
     private let list=NSScrollView()
@@ -1180,6 +1181,17 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
                     button.setAccessibilityLabel("#\(step.n)  "+step.contextTitle)
                     add(button,32,4)
                 }
+                if mode != "git",let kind=step.discussion,openDiscussion != nil {
+                    let title:String
+                    switch kind {
+                    case "saved":title=t("查看已关联讨论…","Linked discussion…","查看已關聯討論…")
+                    case "parent":title=t("查看跨目录讨论…","Cross-folder discussion…","查看跨目錄討論…")
+                    default:title=t("查看原始讨论…","Original discussion…","查看原始討論…")
+                    }
+                    let button=Click(title,symbol:"bubble.left.and.bubble.right") { [weak self] in self?.openDiscussion?(step.id) }
+                    button.setAccessibilityLabel("#\(step.n)  "+title)
+                    add(button,32,4)
+                }
                 if mode=="archive",saveLabel != nil,let note=step.model_note {
                     let label=note.value.isEmpty ? (note.manual==true ? t("本人说明…","Personal note…","本人說明…"):note.inherited != nil ? t("单步更正…","Override step…","單步更正…"):t("补填型号…","Add model…","補填型號…")) : t("管理补填…","Edit label…","管理補填…")
                     let button=Click(label,symbol:"pencil") { [weak self] in self?.editModel(step,note) }
@@ -1252,6 +1264,21 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         agentTarget=id
         modes.selectedSegment=2
         changeMode()
+    }
+    func revealDiscussionStep(_ id:String) {
+        guard !isClosing else {return}
+        if refreshing {
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.1) { [weak self] in self?.revealDiscussionStep(id) }
+            return
+        }
+        versionTarget=id
+        modes.selectedSegment=0
+        if mode=="archive" {
+            search.stringValue=""
+            result.stringValue=""
+            reload()
+        } else {changeMode()}
+        window.makeKeyAndOrderFront(nil)
     }
     private func openVersion(_ step:HistoryStep) {
         guard tree,!refreshing,!isClosing,selectionNode?.steps.contains(where:{$0.id==step.id})==true else { return }
@@ -1377,6 +1404,8 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         var protectionRequests=0
         var uploads=0
         let view=HistoryWindow(project:project,language:language,request:pending.send,report:{},protect:{ protectionRequests+=1 },traces:{ uploads+=1 },closed:{})
+        var discussionRequests=[String]()
+        view.openDiscussion={ discussionRequests.append($0) }
         view.checkCopy={ copies.append($0);return true }
         view.canvas.layoutSubtreeIfNeeded()
         guard let fixture=ProcessInfo.processInfo.environment["TRAIL_UI_FIXTURE"],
@@ -1401,11 +1430,15 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         view.back.performAction()
         guard view.currentPanels.isEmpty,view.qualityChoice.superview==nil,view.back.isHidden else { exit(1) }
         let buttons=Array(view.details.subviews.compactMap{ $0 as? Click }.dropFirst())
-        guard buttons.count==3,let show=buttons.last,show.title==step.contextTitle,
+        guard buttons.count==4,discussionRequests.isEmpty,
+              let show=buttons.last,show.title==step.contextTitle,
               view.projectLabel.frame.width>120,view.modes.frame.maxX<view.refresh.frame.minX,
               !view.upload.isHidden,view.openReport.frame.maxX<view.upload.frame.minX,
               view.upload.frame.maxX<view.guide.frame.minX,view.guide.frame.maxX<view.canvas.bounds.width,
               pending.args.isEmpty,copies.isEmpty else { exit(1) }
+        guard let discussion=buttons.first(where:{$0.title==view.t("查看原始讨论…","Original discussion…","查看原始討論…")}) else {exit(1)}
+        discussion.performAction()
+        guard discussionRequests==["b"],uploads==0,pending.args.isEmpty,copies.isEmpty else {exit(1)}
         view.upload.performAction()
         guard uploads==1,pending.args.isEmpty,copies.isEmpty else { exit(1) }
         func answer(_ body:String,notice:String="",partial:Bool=false) {
