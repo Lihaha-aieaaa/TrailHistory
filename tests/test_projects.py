@@ -236,6 +236,39 @@ class Projects(unittest.TestCase):
         self.cmd('capture',cwd=self.second)
         self.assertEqual(r.git('show','main:unit.py',repo=self.other/'history.git'),'x=2')
 
+    def test_parallel_names_and_identical_turns_use_distinct_project_codes(self):
+        solo,=json.loads(self.cmd('projects','list','--json'))
+        self.assertEqual(solo['displayTitle'],'garden')
+        self.assertIsNone(solo['displayCode'])
+        (self.root/'other').mkdir()
+        self.second=self.second.rename(self.root/'other'/'garden')
+        self.add()
+        for root in (self.first,self.second):
+            self.event(root,'codex','same')
+            self.event(root,'codex','same',hook_event_name='PostToolUse',tool_name='Bash',
+                       tool_input=dict(command='pytest'),tool_response=dict(exit_code=0))
+        def note(project):
+            rows=json.loads(self.cmd('--project',project,'timeline','archive'))['rows']
+            return next(step for row in rows for step in row['steps'] if step.get('model_note'))
+        left,right=note('default'),note('second')
+        self.assertEqual(left['model_note']['key'],right['model_note']['key'])
+        for key,step,value in [('second',right,'deepseek-v4-pro'),('default',left,'gpt-5')]:
+            data=dict(id=step['id'],previous='',value=value,turn=True)
+            self.assertEqual(json.loads(self.cmd('--project',key,'model-note',data=data))['status'],'saved')
+        self.assertEqual(note('default')['model_note']['value'],'gpt-5')
+        self.assertEqual(note('second')['model_note']['value'],'deepseek-v4-pro')
+        projects=r.extension('projects')
+        codes=[]
+        for row in json.loads(self.cmd('projects','list','--json')):
+            key=projects.project_key(row['name'],row['root'])
+            self.assertEqual(row['displayCode'],key[:6].upper())
+            self.assertEqual(row['displayTitle'],'['+key[:6].upper()+'] garden')
+            codes.append(key)
+        self.assertNotEqual(codes[0],codes[1])
+        # Even deliberately colliding short codes must remain distinguishable.
+        self.assertEqual(projects.badges({'a':'abcdef12','b':'abcdef34','c':'09876543'}),
+                         {'a':'ABCDEF12','b':'ABCDEF34','c':'098765'})
+
     def test_cached_overview(self):
         self.add()
         r.write(self.other/'codex.seen',dict(time=1234567890,action='start',extra='not copied'))

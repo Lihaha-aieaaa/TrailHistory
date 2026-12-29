@@ -45,6 +45,26 @@ class DraftModels(unittest.TestCase):
         self.assertIn(notes,prompt)
         return notes
 
+    def test_cloned_history_cannot_reuse_another_projects_draft_selection(self):
+        import shutil
+        primary=self.choices()
+        # Same client, session, turn, commit, label and even the same folder name.
+        other=r.HOME.parent/'projects'/'copy'
+        shutil.copytree(r.HOME,other)
+        with patch.multiple(r,HOME=other,ROOT=other/'game'):
+            secondary=self.choices()
+            self.assertEqual(secondary[0].text,primary[0].text)
+            self.assertEqual(secondary[0].commits,primary[0].commits)
+            with self.assertRaisesRegex(ValueError,'型号说明'):
+                r.extension('draft_models').verify(r,self.link,primary)
+            r.extension('draft_models').verify(r,self.link,secondary)
+            self.save(self.sha,'Altair-8','Orion-7')
+            self.assertIn('Altair-8',self.choices()[0].text)
+        self.assertEqual(self.choices(),primary)
+        notes=self.send(primary)
+        self.assertNotIn('Altair-8',notes)
+        self.assertNotIn(primary[0].project,notes)
+
     def test_default_and_deselected_do_not_read_notes_or_send_labels(self):
         with patch.object(r.extension('model_notes'),'read',side_effect=AssertionError):
             self.assertEqual(self.send(()),'sample only')

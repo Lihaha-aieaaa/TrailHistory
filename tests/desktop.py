@@ -224,6 +224,9 @@ def test(src,root):
                 window.update()
                 time.sleep(0.015)
             assert child.rows and child.lang==lang and not menu,menu
+            if lang=='en':
+                title=child.project.cget('text')
+                assert title.startswith('[') and title.endswith('] '+other.name) and title in child.title()
             assert child.rows[-1]['label']=='V00'
             child.report.invoke()
             assert menu.pop()==expected
@@ -531,7 +534,7 @@ def test(src,root):
         select('second')
         press('Upload traces…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
-        assert 'CommonTraces' in panel.title() and other.name in panel.title()
+        assert 'CommonTraces' in panel.title() and '] '+other.name in panel.title()
         assert any(w.cget('text')==app.languages.translate('en',app.dashboard.PROMPT_NOTICE)
                    for w in walk(panel) if isinstance(w,ttk.Label))
         labels={w.cget('text') for w in walk(panel) if isinstance(w,ttk.Button)}
@@ -691,7 +694,7 @@ def test(src,root):
             notes=next(w for w in walk(draft) if isinstance(w,tk.Text))
             notes.insert('1.0','Delivered.\nVerified.')
             archive=runtime.extension('draft_models')
-            item=archive.Choice('Claude Code / CLI / main / Orion-7 (user, step)',('1'*40,))
+            item=archive.Choice('Claude Code / CLI / main / Orion-7 (user, step)',('1'*40,),'a'*24)
             prepared=[]
             def check(r,link,view,meta,*,shown,model_notes,tr):
                 assert link==fake_link and view==folder and meta['notes']=='Delivered. Verified.'
@@ -701,6 +704,7 @@ def test(src,root):
                 press('选择型号说明…')
                 tick()
                 dialog=window.grab_current()
+                assert page.title() in dialog.title()
                 listing=next(w for w in walk(dialog) if isinstance(w,tk.Listbox))
                 assert listing.get(0)==item.text and not listing.curselection()
                 listing.selection_set(0)
@@ -722,6 +726,7 @@ def test(src,root):
                 press('我已复核，确认发送私有草稿…')
                 tick()
                 dialog=window.grab_current()
+                assert page.title() in dialog.title()
                 text=next(w for w in walk(dialog) if isinstance(w,tk.Text))
                 assert text.cget('state')=='disabled' and item.text in text.get('1.0','end')
                 assert prepared==[(item,)]

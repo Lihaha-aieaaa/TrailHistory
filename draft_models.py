@@ -7,6 +7,7 @@ STALE='型号说明已改变或撤回，请重新选择。'
 class Choice(NamedTuple):
     text:str
     commits:tuple  # Local verification only. Never put these IDs in the notes.
+    project:str
 
 def refs(events,steps):
     return tuple((e['commit'],e['round'],e['action']) for n in steps
@@ -53,7 +54,9 @@ def _project(r,link,rows,saved,*,selected=None):
                'desktop/IDE':'desktop/IDE'}.get(mode,'environment unknown')
         text=f'{catalog.CLIENTS[client].title} / {label} / {role} / {value} ({source}, {scope})'
         groups.setdefault(text,[]).append(sha)
-    return tuple(Choice(text,tuple(ids)) for text,ids in groups.items())
+    projects=r.extension('projects')
+    key=projects.project_key(projects.project_name(r),r.ROOT)
+    return tuple(Choice(text,tuple(ids),key) for text,ids in groups.items())
 
 def options(r,link,rows=None):
     """Reuse the open review's event index. CLI requests build one on demand."""

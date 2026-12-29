@@ -1,12 +1,43 @@
 """An installation owns one legacy root and independent, opt-in project stores.
 Each process runs a single recorder context. No project switch mutates another context.
 """
-import argparse,contextlib,importlib.util,json,os,re,subprocess,sys,time
+import argparse,contextlib,hashlib,importlib.util,json,os,re,subprocess,sys,time
+from collections import Counter
 from pathlib import Path
+
+def project_name(r):
+    return r.HOME.name if r.HOME.parent==r.BASE/'projects' else 'default'
+
+def project_key(name,root):
+    """Same local route as ModelTarget.projectKey. Short badges are display-only."""
+    return hashlib.sha256((name+'\0'+str(root)).encode('utf-8')).hexdigest()[:24]
+
+def badges(keys):
+    if len(keys)<2:return {}
+    result={}
+    for size in range(6,25,2):
+        counts=Counter(key[:size] for key in keys.values())
+        for name,key in keys.items():
+            if name not in result and counts[key[:size]]==1:result[name]=key[:size].upper()
+        if len(result)==len(keys):break
+    return result
+
+def project_codes(default,records):
+    roots={'default':default,**{name:cfg['root'] for name,cfg in records.items()}}
+    return badges({name:project_key(name,root) for name,root in roots.items()})
+
+def display_title(root,code):
+    return (f'[{code}] ' if code else '')+Path(root).name
+
+def panel_title(r):
+    records=r.read(r.BASE/'projects.json',{})
+    if not records:return r.ROOT.name
+    default=r.ROOT if r.HOME==r.BASE else r.read(r.BASE/'settings.json')['root']
+    return display_title(r.ROOT,project_codes(default,records).get(project_name(r)))
 
 def command_prefix(r):
     """A copyable, explicitly scoped command with no absolute path or user content."""
-    project=r.HOME.name if r.HOME.parent==r.BASE/'projects' else 'default'
+    project=project_name(r)
     if not re.fullmatch('[a-z][a-z0-9_-]{0,31}',project):raise ValueError('Invalid project')
     # The old per-user installation uses a different command. Never interpolate
     # an absolute path, a client-provided string or any archived data.
@@ -112,6 +143,7 @@ def add(r,a):
 def overview(r,records):
     # All values come from installed state. Do not inspect source folders or invoke Git.
     rows=[]
+    codes=project_codes(r.CFG['root'],records)
     adapters=r.extension('adapters')
     package_build=r.package_build()
     for name,cfg in {'default':r.CFG,**records}.items():
@@ -159,7 +191,9 @@ def overview(r,records):
         if damaged and health not in ('paused','archived'):health='attention'
         problem=display(home/'watch.issue').get('problem') if health=='attention' else None
         missing=problem in ('project directory replaced','project not accessible or wrong root')
-        rows.append(dict(name=name,root=cfg['root'],hooks=hooks,protection=guard,rootUnavailable=missing,
+        code=codes.get(name)
+        rows.append(dict(name=name,root=cfg['root'],displayTitle=display_title(cfg['root'],code),displayCode=code,
+                         hooks=hooks,protection=guard,rootUnavailable=missing,
                          traceReview=not (cfg.get('demo') or cfg.get('archived')),
                          scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
                          exclusions=cfg.get('excluded_files',[]),clientEvents=seen,optionalClients=optional,clientSummary=summary,

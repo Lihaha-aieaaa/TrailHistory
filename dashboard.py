@@ -309,7 +309,7 @@ def overview(parent,rows,current,states,tr,select):
     tree=ttk.Treeview(side,show='tree',selectmode='browse',style='Nav.Treeview',height=5)
     tree.column('#0',width=158,minwidth=70,stretch=True)
     for name,row in sorted(rows.items(),key=lambda pair:pair[1]['state']=='archived'):
-        title=Path(row['root']).name
+        title=row.get('displayTitle') or Path(row['root']).name
         tree.insert('','end',iid=name,text=('  '+title) if row['state']!='archived' else '  '+title+'  ·  '+tr(states['archived']))
     if len(rows)>8:
         scroll=ttk.Scrollbar(side,command=tree.yview)
@@ -326,7 +326,7 @@ def overview(parent,rows,current,states,tr,select):
     body=ttk.Frame(parent,style='Paper.TFrame',padding=(20,16,20,10))
     body.pack(side='left',fill='both',expand=True)
     row=rows[current]
-    name=Path(row['root']).name
+    name=row.get('displayTitle') or Path(row['root']).name
     headline=ttk.Frame(body,style='Paper.TFrame')
     headline.pack(fill='x')
     state=row['state']

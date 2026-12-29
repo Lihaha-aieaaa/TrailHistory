@@ -24,6 +24,12 @@ struct ModelTarget {
     static func projectKey(_ p:Project)->String {
         SHA256.hash(data:Data((p.name+"\u{0}"+p.root).utf8)).prefix(12).map { String(format:"%02x",$0) }.joined()
     }
+    // Never copy a project title, even if the folder looks like a badge.
+    func badge(in projects:[Project])->String {
+        guard projects.count>1,let code=projects.first(where:{Self.projectKey($0)==project})?.displayCode,
+              (6...24).contains(code.count),project.uppercased().hasPrefix(code) else {return ""}
+        return "["+code+"] "
+    }
 }
 
 struct ModelBatch:Decodable {
@@ -46,13 +52,17 @@ struct ModelThrottle {
     mutating func take(_ items:[(ModelTarget,ModelBatch.Row)],now:Int,since:Int)->[(ModelTarget,ModelBatch.Row)] {
         seen=seen.filter { $0.value>now-3600 && $0.value>=since }
         var chosen=[(ModelTarget,ModelBatch.Row)]()
+        var fallback:(ModelTarget,ModelBatch.Row)?
         for (target,row) in items.sorted(by:{$0.1.time>$1.1.time}) {
             let key=target.project+target.turn
             guard row.time>=since,row.time>now-3600,row.time<=now,row.n>0,seen[key]==nil,
                   row.clientTitle != nil, ModelTarget(target.identifier) != nil else {continue}
             seen[key]=row.time
-            if now-last>=300 && row.time>now-180 && chosen.count<2 { chosen.append((target,row)) }
+            guard now-last>=300,row.time>now-180,chosen.count<2 else {continue}
+            if chosen.first?.0.project != target.project {chosen.append((target,row))}
+            else if fallback==nil {fallback=(target,row)}
         }
+        if chosen.count==1,let fallback {chosen.append(fallback)}
         if !chosen.isEmpty {last=now}
         return chosen
     }
@@ -100,7 +110,7 @@ final class ModelAlerts:NSObject,UNUserNotificationCenterDelegate {
         }
         let panel=NSAlert()
         panel.messageText=app.t("开启型号提醒？","Enable model reminders?","開啟型號提醒？")
-        panel.informativeText=app.t("通知预览可能显示客户端、角色、步骤号和时间。只提醒新调用，不显示项目名、文件名或对话。","Previews may show the client, role, step and time for new calls. No project names, file names or chat text.","通知預覽可能顯示用戶端、角色、步驟號和時間。只提醒新呼叫，不顯示專案名、檔名或對話。")
+        panel.informativeText=app.t("通知预览可能显示项目短编号、客户端、角色、步骤号和时间。只提醒新调用，不显示项目名、文件名或对话。","Previews may show a project code, client, role, step and time for new calls. No project names, file names or chat text.","通知預覽可能顯示專案短編號、用戶端、角色、步驟號和時間。只提醒新呼叫，不顯示專案名、檔名或對話。")
         panel.addButton(withTitle:app.t("开启","Enable","開啟"))
         panel.addButton(withTitle:app.t("取消","Cancel","取消"))
         NSApp.activate(ignoringOtherApps:true)
@@ -128,7 +138,7 @@ final class ModelAlerts:NSObject,UNUserNotificationCenterDelegate {
         guard enabled,let app,let store=app.store,!app.busy,!app.issue else {return}
         let now=Int(Date().timeIntervalSince1970)
         var items=[(ModelTarget,ModelBatch.Row)]()
-        for p in app.projects where !p.paused && p.state != "archived" && p.rootUnavailable != true {
+        for p in app.projects where p.reminderEligible {
             let folder=p.name=="default" ? store:store.appendingPathComponent("projects/"+p.name)
             let file=folder.appendingPathComponent("model-reminders.json")
             var st=stat()
@@ -149,7 +159,7 @@ final class ModelAlerts:NSObject,UNUserNotificationCenterDelegate {
             let content=UNMutableNotificationContent()
             let time=DateFormatter.localizedString(from:Date(timeIntervalSince1970:Double(row.time)),dateStyle:.none,timeStyle:.short)
             content.title="\(row.clientTitle!) · \(role) · #\(row.n) · \(time)"
-            content.body=app.t("未收到具体型号。点此选择或输入，可跳过。","Missing model. Click to select or type one. Optional.","未收到具體型號。點此選擇或輸入，可跳過。")
+            content.body=target.badge(in:app.projects)+app.t("未收到具体型号。点此选择或输入，可跳过。","Missing model. Click to select or type one. Optional.","未收到具體型號。點此選擇或輸入，可跳過。")
             center.add(UNNotificationRequest(identifier:target.identifier,content:content,trigger:nil),withCompletionHandler:nil)
         }
     }

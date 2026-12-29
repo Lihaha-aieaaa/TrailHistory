@@ -294,7 +294,7 @@ def _draft_dialog(page,tr,title):
     import tkinter as tk
     from tkinter import ttk
     win=tk.Toplevel(page)
-    win.title(tr(title))
+    win.title(tr(title)+' · '+page.title())
     win.transient(page)
     win.geometry(f'{min(770,win.winfo_screenwidth()-52)}x{min(565,win.winfo_screenheight()-98)}')
     win.grab_set()

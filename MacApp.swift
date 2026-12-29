@@ -101,7 +101,9 @@ struct Project: Decodable {
     let captureBlocked, rootUnavailable: Bool?
     let isolated: Int?
     let promptRecording: Bool?
-    var title: String { URL(fileURLWithPath: root).lastPathComponent }
+    let displayTitle, displayCode: String?
+    var title: String { displayTitle ?? URL(fileURLWithPath: root).lastPathComponent }
+    var reminderEligible:Bool { !paused && state != "archived" && rootUnavailable != true }
     var paused: Bool { state == "paused" }
     var valid: Bool {
         name.range(of: "^[a-z][a-z0-9_-]{0,31}$", options: .regularExpression) != nil && root.hasPrefix("/")
@@ -423,7 +425,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let items=queuedTargets
         queuedTargets=[]
         for target in items {
-            guard let p=projects.first(where:{ModelTarget.projectKey($0)==target.project && !$0.paused && $0.state != "archived"}) else {
+            guard let p=projects.first(where:{ModelTarget.projectKey($0)==target.project && $0.reminderEligible}) else {
                 alert(t("原项目不可用或已暂停。","Original project unavailable or paused.","原專案不可用或已暫停。"));continue
             }
             openTimeline(p,reminder:target)
@@ -434,6 +436,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let key = project.name
         if let existing = timelines[key] {
             if existing.projectRoot == project.root && existing.language == language {
+                existing.updateTitle(project)
                 existing.show(reminder:reminder)
                 return
             }
@@ -770,6 +773,12 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
                 }
             print("Native window",Int(content.bounds.width),"x",Int(content.bounds.height),
                   "projects", projects.count, "submenus", actions.count, "layout",sizesOK, "ok", enabled)
+            if projects.count>1 && projects.contains(where:{$0.displayCode != nil}) {
+                for p in projects {
+                    let tag=ModelTarget(ModelTarget.projectKey(p),"","").badge(in:projects)
+                    if tag.isEmpty || !p.title.hasPrefix(tag) {print("Inconsistent local badge");exit(1)}
+                }
+            }
             if enabled && CommandLine.arguments.contains("--timeline") {
                 let name = ProcessInfo.processInfo.environment["TRAIL_TEST_PROJECT"] ?? "default"
                 guard let project = projects.first(where:{ $0.name==name }) else { exit(1) }

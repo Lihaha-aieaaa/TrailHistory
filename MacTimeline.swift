@@ -390,7 +390,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     typealias LabelWriter = (Data,@escaping (Data?)->Void)->Void
     private let saveLabel:LabelWriter?
     private let closed:()->Void
-    private let project:Project
+    private var project:Project
     private let report,protect,traces:()->Void
     private let canvas=HistoryCanvas()
     private let graph=RouteList(frame:.zero)
@@ -480,7 +480,6 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:width,height:height),
             styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         super.init()
-        window.title=project.title+"  —  "+t("任务时间线","Timeline","任務時間軸")
         window.contentMinSize=NSSize(width:840,height:510)
         window.isReleasedWhenClosed=false
         window.delegate=self
@@ -489,10 +488,8 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         setup()
     }
     private func setup() {
-        projectLabel.stringValue=project.title
-        projectLabel.toolTip=project.title
+        updateTitle(project)
         projectLabel.lineBreakMode = .byTruncatingMiddle
-        projectLabel.setAccessibilityLabel(project.title)
         modes.segmentCount=3
         modes.segmentStyle = .rounded
         modes.controlSize = .large
@@ -575,6 +572,14 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         pin.isEnabled=false;compare.isEnabled=false
         next.isEnabled=false;previous.isEnabled=false
         canvas.needsLayout=true
+    }
+    func updateTitle(_ current:Project) {
+        guard current.name==project.name,current.root==project.root else {return}
+        project=current
+        window.title=project.title+"  —  "+t("任务时间线","Timeline","任務時間軸")
+        projectLabel.stringValue=project.title
+        projectLabel.toolTip=project.title
+        projectLabel.setAccessibilityLabel(project.title)
     }
     func show(reminder:ModelTarget?=nil) {
         if let target=reminder {
@@ -1487,6 +1492,14 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         guard let now=batch.rows.map({$0.time}).max(),items.count==8,
               throttle.take(items,now:now,since:now-3600).count==2,
               throttle.take(items,now:now+2,since:now-3600).isEmpty else {exit(1)}
+        // A burst in A must not consume both slots when B has the same turn.
+        var parallel=ModelThrottle()
+        let row=items[0].1
+        let other=String(repeating:"b",count:24)
+        let earlier=ModelBatch.Row(id:row.id,key:row.key,client:row.client,role:row.role,n:row.n,time:now-120)
+        let pair=items+[(ModelTarget(other,row.id,row.key),earlier)]
+        guard parallel.take(pair,now:now,since:now-3600).map({$0.0.project})==[key,other],
+              parallel.take(pair,now:now+301,since:now-3600).isEmpty else {exit(1)}
         for (target,row) in items {
             guard let step=modelItems.first(where:{target.matches(key,$0)}),
                   step.n==row.n,let note=step.model_note,let hint=note.hint,!hint.isEmpty else {exit(1)}

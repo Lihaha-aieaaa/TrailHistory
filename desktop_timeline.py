@@ -140,7 +140,6 @@ class TimelineView:
         self.quality={}
         self.version_buttons=[]
         self.participant_buttons=[]
-        self.title(f'{self.tr("时间线")}  ·  {title}  —  TrailHistory')
         w=min(1190,max(770,self.winfo_screenwidth()-70))
         h=min(760,max(530,self.winfo_screenheight()-105))
         self.geometry(f'{w}x{h}')
@@ -170,7 +169,8 @@ class TimelineView:
         self.heading=tk.StringVar(self)
         self.item_title=tk.StringVar(self)
         self.files_title=tk.StringVar(self)
-        self.toolbar(title,report)
+        self.toolbar(report)
+        self.set_project_title(title)
         panes=tk.PanedWindow(self,orient='horizontal',bg=self.line,sashwidth=4,bd=0,showhandle=False)
         panes.pack(expand=True,fill='both',pady=(1,0))
         left=ttk.Frame(panes,style='Paper.TFrame')
@@ -188,7 +188,11 @@ class TimelineView:
     def tr(self,key):
         return key if self.lang=='zh' else WORDS[key][int(self.lang=='zh-Hant')]
 
-    def toolbar(self,title,report):
+    def set_project_title(self,title):
+        self.title(f'{self.tr("时间线")}  ·  {title}  —  TrailHistory')
+        self.project.configure(text=title)
+
+    def toolbar(self,report):
         from tkinter import ttk
         bar=ttk.Frame(self,style='Paper.TFrame',padding=(14,12))
         bar.pack(fill='x')
@@ -218,7 +222,7 @@ class TimelineView:
         self.agents_button.pack(side='left',padx=(0,10))
         self.branch=ttk.Combobox(bar,state='readonly',width=18)
         self.branch.bind('<<ComboboxSelected>>',lambda _:self.reload())
-        self.project=ttk.Label(bar,text=title,style='Paper.TLabel',font=self.bold,anchor='w')
+        self.project=ttk.Label(bar,style='Paper.TLabel',font=self.bold,anchor='w')
         self.project.pack(side='left',fill='x',expand=True)
         def arrange(event):
             # Reserve room for the project or branch selector. Measure groups

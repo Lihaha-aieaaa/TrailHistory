@@ -403,7 +403,10 @@ def main():
             rows={'default':dict(name='default',root=cfg['root'],state='legacy',files='—',sync=bool(cfg.get('repo')))}
         if current.get() not in rows:current.set('default')
         row=rows[current.get()]
-        project_titles.update({k:Path(v['root']).name for k,v in rows.items()})
+        project_titles.clear()
+        project_titles.update({k:v.get('displayTitle') or Path(v['root']).name for k,v in rows.items()})
+        for key,view in timelines.items():
+            if key in project_titles and view.winfo_exists():view.set_project_title(project_titles[key])
         guard_projects.clear()
         guard_projects.update(k for k,v in rows.items() if v.get('protection') and v['state']!='archived')
         trace_projects.clear()
