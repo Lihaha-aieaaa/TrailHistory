@@ -143,18 +143,18 @@ class PartialCapture(unittest.TestCase):
         self.assertTrue(self.issue.exists())
 
     def test_real_scanner_isolates_only_an_exact_match_and_writes_no_secret_blob(self):
-        secret='glpat-'+secrets.token_hex(10)
-        self.assertFalse(r.BLOCK.search(secret))
+        fixture='glpat-'+secrets.token_hex(10)
+        self.assertFalse(r.BLOCK.search(fixture))
         self.good.write_text('safe')
         bad=self.good.with_name('sample space.js')
-        bad.write_bytes(secret.encode())
+        bad.write_bytes(fixture.encode())
         with patch.object(r,'scan',wraps=r.scan) as scan:
             self.assertTrue(self.change())
             scan.assert_called_once()
         self.assertNotIn(bad.name,r.git('ls-tree','-r','main'))
-        self.assertNotIn(secret,self.issue.read_text())
+        self.assertNotIn(fixture,self.issue.read_text())
         self.assertNotIn(bad.name,self.issue.read_text())
-        blob=r.git('hash-object','--stdin',stdin=secret.encode())
+        blob=r.git('hash-object','--stdin',stdin=fixture.encode())
         with self.assertRaises(RuntimeError):r.git('cat-file','-e',blob)
         self.assertEqual(r.git('show','main:pair-lab/maker.gd'),'safe')
         diag=r.extension('privacy').inspect_delta(r,True)

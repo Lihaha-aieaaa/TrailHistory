@@ -242,6 +242,23 @@ class Apps(unittest.TestCase):
         for _ in range(2):sources.zcode(path,r,state,emit,lambda command:command)
         self.assertEqual(events,[('late','test',None,now+120000),('late','start','late',now+1)])
 
+    def test_kimi_generated_turn_is_not_a_scope_for_a_preference(self):
+        reader=sources.Reader(r,r.HOME/'client')
+        now=int(time.time()*1000)+100
+        base=reader.paths['kimi-cli']
+        folder=base/'sessions'/'fixture'
+        wire=folder/'agents/main/wire.jsonl'
+        wire.parent.mkdir(parents=True)
+        (base/'session_index.jsonl').write_text(json.dumps(dict(sessionId='fixture',sessionDir=str(folder),workDir=str(r.ROOT)))+'\n')
+        wire.write_text(json.dumps(dict(time=now,type='turn.prompt',promptId='fallback',agentId='main',
+                                        input='No turn supplied',origin={'kind':'user'}))+'\n')
+        os.utime(wire,(now/1000,now/1000))
+        reader.poll()
+        link=r.relationship(r.fingerprint('fixture|fallback'))
+        self.assertEqual(link['agent'],'kimi')
+        self.assertFalse(link.get('explicit_turn'))
+        self.assertFalse(r.extension('model_notes').session_key(link,r.extension('adapters')))
+
     def test_kimi_model_on_step_end_no_new_steps_or_inferred_names(self):
         reader=sources.Reader(r,r.HOME/'client')
         now=int(time.time()*1000)+100

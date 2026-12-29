@@ -1,5 +1,5 @@
 """Optional CommonTraces adapter. Only this explicit command can request a draft."""
-import argparse,fnmatch,hashlib,io,json,os,re,subprocess,sys,tempfile
+import argparse,contextlib,fnmatch,hashlib,io,json,os,re,subprocess,sys,tempfile
 from pathlib import Path
 
 def require(ok,msg):
@@ -714,15 +714,15 @@ def account():
             and 0<len(name)<=120 and name.strip()==name and name.isprintable(),'请重新核对 CommonTraces 登录账号')
     return name
 
-def draft(r,link,folder,meta,confirm=None,*,shown=None):
+def draft(r,link,folder,meta,confirm=None,*,shown=None,model_notes=()):
     require(confirm is not None or sys.stdin.isatty(),'仅支持交互复核')
-    prompt,dispatch=prepare_draft(r,link,folder,meta,shown=shown)
-    if confirm is None:print(folder,meta)
+    prompt,dispatch=prepare_draft(r,link,folder,meta,shown=shown,model_notes=model_notes)
+    if confirm is None:print(folder)
     url=dispatch((confirm or input)(prompt))
     if confirm is None:print('私有草稿',url)
     return url
 
-def prepare_draft(r,link,folder,meta,*,shown=None):
+def prepare_draft(r,link,folder,meta,*,shown=None,model_notes=(),tr=str):
     """Check on a worker, ask on the UI thread, recheck again before dispatch."""
     require(folder.parent==r.HOME/'share' and folder.resolve()==folder and folder.name.startswith(link['round']+'-'),'请指定同一轮清洗目录名称')
     require((folder/'checks.json').is_file(),'缺少有效复核记录，请重新检查隐私。')
@@ -731,6 +731,12 @@ def prepare_draft(r,link,folder,meta,*,shown=None):
         require(not attempted(folder),'这份副本已尝试发送。请先在网站核对草稿，避免重复上传。')
     unsent()
     meta=dict(meta)
+    link=dict(link)
+    models=r.extension('draft_models')
+    model_notes=tuple(model_notes)
+    require(meta.get('notes','').strip(),'请填写交付和验证情况。')
+    meta['notes']=models.compose(meta['notes'],model_notes)
+    require(len(meta['notes'])<=models.LIMIT,'备注含型号说明最多 4000 个字符，请缩短后重试。')
     require(4<=len(meta['title'].strip()) and len(meta['title'])<=120,'标题请填写 4 到 120 个字符')
     require(meta.get('outcome') in ('worked','partly','failed','unsure'),'请检查结果')
     stamp=reviewed.get('generation')
@@ -755,22 +761,25 @@ def prepare_draft(r,link,folder,meta,*,shown=None):
     rules=r.extension('trace_review')
     require(all(v.strip() and not v.startswith('-') and not rules.unsafe(r,v) and v.isprintable() for v in meta.values()),
             '请检查标题、备注和结果')
-    with tempfile.TemporaryDirectory(dir=r.HOME) as tmp:
-        (Path(tmp)/'metadata.txt').write_text(json.dumps(meta,ensure_ascii=False),encoding='utf-8')
-        r.scan(Path(tmp))
+    # Scan exactly the final fields without writing personal notes to disk.
+    if model_notes:
+        with r.host.locked(r.HOME/'capture.lock',timeout=5):models.verify(r,link,model_notes)
+    r.scan(json.dumps(meta,ensure_ascii=False).encode())
     owner=account()
     code=os.urandom(6).hex()
-    warning='本地已清理，原始会话仍可能包含已清理的步骤。' if stamp else ''
-    notice=('仅提交本人有权分享的真实会话。请勿把合成记录当成真实会话。\n'
-            '草稿会离开本机。公开后 CC0 仅适用于你的权利，第三方内容仍受原许可约束。\n')
-    if quality['gap_lines']:
-        warning+='有未配对的工具记录或缺少后续回复，请在备注说明缺口。\n'
-    notice+='来源  '+r.extension('adapters').CLIENTS[agent].title+' · '+link['round']+'\n'
-    notice+='清洗副本 SHA-256  '+hashes[1][:16]+'…\n'
-    notice+='按本次任务填写结果。失败也有价值，请写明交付、验证证据和未测范围。\n'
-    notice+='待核对项 '+str(unsure)+'\n'
-    prompt=('CommonTraces · '+owner+'\n'+warning+notice+
-            '已逐行核对会话、疑点和备注并移除隐私。仅发送无图私有草稿请输入 DRAFT '+code+' > ')
+    lines=['CommonTraces · '+owner,
+           tr('仅提交本人有权分享的真实会话。请勿把合成记录当成真实会话。'),
+           tr('草稿会离开本机。公开后 CC0 仅适用于你的权利，第三方内容仍受原许可约束。')]
+    if stamp:lines.append(tr('本地已清理，原始会话仍可能包含已清理的步骤。'))
+    if quality['gap_lines']:lines.append(tr('有未配对的工具记录或缺少后续回复，请在备注说明缺口。'))
+    lines.extend([tr('来源')+'  '+r.extension('adapters').CLIENTS[agent].title+' · '+link['round'],
+                  tr('清洗副本')+' SHA-256  '+hashes[1][:16]+'…',
+                  tr('按本次任务填写结果。失败也有价值，请写明交付、验证证据和未测范围。'),
+                  tr('待核对项')+' '+str(unsure),'',tr('任务标题')+'  '+meta['title'],
+                  tr('任务结果')+'  '+meta['outcome'],
+                  tr('最终备注')+'  '+str(len(meta['notes']))+'/4000',meta['notes'],'',
+                  tr('已逐行核对会话、疑点和备注并移除隐私。仅发送无图私有草稿请输入')+' DRAFT '+code+' > '])
+    prompt='\n'.join(lines)
     def dispatch(answer):
         nonlocal code
         expected=code
@@ -788,7 +797,9 @@ def prepare_draft(r,link,folder,meta,*,shown=None):
             require(receipt(r,folder,shown)==reviewed,'复核记录已改变，请重新核对。')
             # Claim exactly this reviewed copy before dispatch. A timeout can still
             # mean the server accepted it. Keep no account, URL or trace data here.
-            with (folder/'draft.attempt').open('xb'):pass
+            with r.host.locked(r.HOME/'capture.lock',timeout=5) if model_notes else contextlib.nullcontext():
+                if model_notes:models.verify(r,link,model_notes)
+                with (folder/'draft.attempt').open('xb'):pass
             result=cli('upload',str(folder/'trace.cleaned.jsonl'),'--no-images','--yes',
                        '--title',meta['title'],'--notes',meta['notes'],'--outcome',meta['outcome'])
             item=result.get('id') if isinstance(result,dict) else None
@@ -810,10 +821,12 @@ def main(r,argv):
     mode.add_argument('--prep',action='store_true')
     mode.add_argument('--recheck',metavar='REVIEW_DIR_NAME',help='仅核对本轮外部脱敏副本，保留原件和复核报告，不发送')
     mode.add_argument('--draft',metavar='REVIEW_DIR_NAME')
+    p.add_argument('--with-model-notes',action='store_true',help='仅与 --draft 使用。交互选择本会话的型号说明，核对后写入备注。')
     p.add_argument('--title')
     p.add_argument('--notes')
     p.add_argument('--outcome',choices=['worked','partly','failed','unsure'])
     a=p.parse_args(argv)
+    if a.with_model_notes and a.draft is None:p.error('--with-model-notes 仅用于 --draft')
     require(re.fullmatch('[a-f0-9]{10}',a.round),'无效轮次')
     link=r.relationship(a.round)
     if not link:p.error('需要有效轮次')
@@ -829,7 +842,13 @@ def main(r,argv):
         if a.prep:require_closed(r,link)
         if a.draft is not None:
             if not all([a.title,a.notes,a.outcome]):p.error('需要标题、备注和结果')
-            return draft(r,link,r.HOME/'share'/a.draft,dict(title=a.title,notes=a.notes,outcome=a.outcome))
+            choices=()
+            if a.with_model_notes:
+                require(sys.stdin.isatty(),'仅支持交互复核')
+                require_closed(r,link)
+                choices=r.extension('draft_models').choose(r,link)
+            return draft(r,link,r.HOME/'share'/a.draft,dict(title=a.title,notes=a.notes,outcome=a.outcome),
+                         model_notes=choices)
         path=locate(r,link)
         if a.prep:
             with r.extension('redactions').worker_lock(r):

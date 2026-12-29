@@ -1,6 +1,6 @@
 {
   "version": "1.0.0-rc.6",
-  "build": 2,
+  "build": 3,
   "runtime": [
     "recorder.py",
     "capture.py",
@@ -73,6 +73,7 @@
     "artwork.py",
     "milestones.py",
     "model_notes.py",
+    "draft_models.py",
     "agent_tree.py",
     "participants.py",
     "version_view.py",

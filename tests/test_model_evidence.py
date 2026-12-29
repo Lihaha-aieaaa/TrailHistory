@@ -330,11 +330,96 @@ class Evidence(unittest.TestCase):
                 note=self.view.archive(r,self.t)['rows'][0]['steps'][-1]['model_note']
                 self.assertEqual(note.get('inherited'),'gpt-5' if session=='left' else None)
                 self.assertIn('主会话',note['hint'])
+                self.assertRegex(note['hint'],r'\n会话 [a-f0-9]{6} · 轮次 [a-f0-9]{6}\n')
             self.send('Read',turn='1',session_id='right',model='claude-sonnet-4')
             latest=self.view.archive(r,self.t)['rows']
             self.assertIn('claude-sonnet-4',latest[0]['steps'][-1]['source'])
             self.assertEqual(latest[1]['steps'][-1]['model_note']['inherited'],'gpt-5')
             self.assertNotIn('gpt-5',str(report.history(r)))
+
+    def test_session_preference_is_opt_in_forward_only_and_stops_on_a_signal(self):
+        notes=r.extension('model_notes')
+        def edit(turn,session='left',**kwargs):
+            self.send(turn=turn,session_id=session,**kwargs)
+            self.p.f.write_text(turn+session)
+            self.send('Edit',turn=turn,session_id=session,**kwargs)
+            return r.head()
+        def show():
+            return {s['id']:s for v in self.view.archive(r,self.t)['rows'] for s in v['steps']}
+        def alerts():
+            links={}
+            events=report.history(r,local=True,links=links)
+            with patch.object(r,'inventory',side_effect=AssertionError),patch.object(r,'git',side_effect=AssertionError):
+                return {x['id'] for x in notes.reminders(r,events,links,1,events[-1]['timestamp'])}
+        with patch.object(r,'origin',return_value=('cli','')):
+            old=edit('past')
+            start=edit('one')
+            data=dict(id=start,previous='',value='gpt-5',session=True)
+            self.assertTrue(show()[start]['model_note']['can_session'])
+            self.assertEqual(notes.save(r,data)['status'],'saved')
+            other=edit('one','right')
+            same=edit('matching',model='gpt-5')
+            after=edit('two')
+            rows=show()
+            self.assertNotIn('model_note',rows[same])
+            self.assertEqual(rows[after]['model_note']['inherited'],'gpt-5')
+            self.assertIn('本会话沿用',rows[after]['info'])
+            self.assertIn('#'+str(rows[start]['n']),rows[after]['info'])
+            self.assertFalse(rows[other]['model_note']['choices'])
+            for sha in (old,other):self.assertNotIn('inherited',rows[sha]['model_note'])
+            self.assertEqual(alerts(),{old,other})
+            edit('switch',model='auto')
+            stopped=edit('three')
+            self.assertIn(stopped,alerts())
+            self.assertNotIn('inherited',show()[stopped]['model_note'])
+            self.send('Read',turn='two',session_id='left',model='gpt-6')
+            self.assertNotIn('model_note',show()[after])
+            self.assertEqual(notes.save(r,dict(id=start,previous='gpt-5',value=''))['status'],'stale')
+            self.assertEqual(notes.save(r,dict(id=start,previous='gpt-5',value='',was_session=True))['status'],'saved')
+            self.assertEqual(notes.read(r),{})
+
+    def test_harness_filtered_alias_stops_the_preference_without_importing_the_alias(self):
+        notes=r.extension('model_notes')
+        def run(turn,**extra):
+            event=dict(session_id='harness',turn_id=turn,cwd=str(r.ROOT),hook_event_name='UserPromptSubmit',
+                       harness_profile='headless',prompt='do a check',**extra)
+            r.record('deepseek',adapters.hook('deepseek',event,{}))
+            return r.head()
+        first=run('1')
+        self.assertEqual(notes.save(r,dict(id=first,previous='',value='deepseek-flash',session=True))['status'],'saved')
+        run('2',model_filtered=True)
+        last=run('3')
+        rows={s['id']:s for row in self.view.archive(r,self.t)['rows'] for s in row['steps']}
+        self.assertNotIn('inherited',rows[last]['model_note'])
+        self.assertTrue(r.relationship(r.turn_key('deepseek','harness','2')).get('model_filtered'))
+
+    def test_session_policy_rejects_ambiguous_and_routed_sources_and_isolated_children(self):
+        notes=r.extension('model_notes')
+        base=dict(edge='root',confidence='independent',session='main-A',explicit_turn=True,trace='task')
+        def rows_for(links):
+            links={str(i):dict(link,round=str(i)) for i,link in enumerate(links)}
+            events=[dict(link,commit=f'{i:040x}',source=link['agent'],action='edit') for i,link in enumerate(links.values())]
+            with patch.object(notes,'read',return_value={'0'*40:{'session':'Orion-7'}}):
+                notes.decorate(r,events,links)
+            return [e.get('model_note',{}) for e in events]
+        for name,mode,launcher,ok in (
+            ('codex','cli','',True),('codex','desktop/IDE','',True),('claude','cli','',True),
+            ('deepseek','harness','headless',True),('deepseek','harness','desktop',True),
+            ('kimi','kimi-cli','',True),('kimi','kimi-app','',True),('deepseek','harness','',False),
+            ('opencode','app-cli','',False),('gemini','cli','',False),('zcode','app-cli','',False),
+            ('antigravity','app-cli','',False),('codex','cli','antigravity',False),('codex','unknown','',False)):
+            link=dict(base,agent=name,mode=mode,local_launcher=launcher)
+            notes_list=rows_for([link,dict(link,session='child',edge='native',confidence='confirmed'),link])
+            self.assertEqual(bool(notes_list[0].get('can_session')),ok,name)
+            self.assertFalse(notes_list[1].get('inherited'))
+            self.assertEqual(notes_list[2].get('inherited'),'Orion-7' if ok else None,name)
+        root=dict(base,agent='codex',mode='cli')
+        for change in (dict(trace='another'),dict(mode='desktop/IDE'),dict(edge='call',confidence='confirmed'),
+                       dict(bridge_gap=True),dict(explicit_turn=False),dict(pending_call='call'),
+                       dict(reported_model='multiple'),dict(model_steps={'1'*40:'gpt-5'}),
+                       dict(reported_model='gpt-5'),dict(model_filtered=True),dict(reported_model='unvalidated-id'),
+                       dict(share_blocked=True),dict(candidate_parent_round='1234567890')):
+            self.assertFalse(rows_for([root,dict(root,**change),root])[-1].get('inherited'),change)
 
     def test_reminder_cache_is_opt_in_private_and_limited(self):
         import time

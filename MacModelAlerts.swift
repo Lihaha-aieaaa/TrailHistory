@@ -176,6 +176,7 @@ final class ModelForm:NSObject {
     private var unknownButton:NSButton?
     private var clearButton:NSButton?
     let reuse=NSButton(checkboxWithTitle:"",target:nil,action:nil)
+    let session=NSButton(checkboxWithTitle:"",target:nil,action:nil)
     private let context=NSTextField(wrappingLabelWithString:"")
     private let status=label("",12,.medium,caution)
     private let language:String
@@ -190,7 +191,10 @@ final class ModelForm:NSObject {
         super.init()
         let note=step.model_note!
         alert.messageText=note.manual==true ? t("本人说明","Personal note","本人說明"):t("确认这一步的执行型号","Identify the model for this step","確認這一步的執行型號")
-        alert.informativeText=String(project.prefix(64))+"  ·  "+t("仅存本机，不改变作者或测试结果。","Local only. Authorship and checks stay unchanged.","僅存本機，不改變作者或測試結果。")
+        let info = note.manual == true || note.reported
+            ? t("仅存本机，不改变作者或测试结果。","Local only. Authorship and checks stay unchanged.","僅存本機，不改變作者或測試結果。")
+            : t("默认保存在本机。投稿时可选择附到备注，不改变作者或测试结果。","Saved locally. You can include it in draft notes. Authorship and checks stay unchanged.","預設儲存在本機。投稿時可選擇附到備註，不改變作者或測試結果。")
+        alert.informativeText=String(project.prefix(64))+"  ·  "+info
         for item in options {
             picker.addItem(withTitle:"#\(item.n)   \(item.source)  ·  \(item.action)  ·  \(item.model_note?.key ?? "")")
         }
@@ -204,19 +208,26 @@ final class ModelForm:NSObject {
         field.placeholderString=t("选择或输入公开型号，不确定可取消","Select or type a public model ID, or cancel","選擇或輸入公開型號，不確定可取消")
         field.controlSize = .large
         field.font = .systemFont(ofSize:15)
-        let panel=NSView(frame:NSRect(x:0,y:0,width:400,height:276))
-        for view in [picker,context,field,custom,reuse,status] as [NSView] {panel.addSubview(view)}
-        picker.frame=NSRect(x:0,y:240,width:400,height:30)
+        let extra:CGFloat=options.contains(where:{$0.model_note?.can_session==true}) ? 29:0
+        let panel=NSView(frame:NSRect(x:0,y:0,width:400,height:276+extra))
+        for view in [picker,context,field,custom,reuse,session,status] as [NSView] {panel.addSubview(view)}
+        picker.frame=NSRect(x:0,y:240+extra,width:400,height:30)
         if options.count==1 {
             let selected=label("#\(step.n)  ·  \(step.source)  ·  \(step.action)",14,.semibold,ink)
-            selected.frame=NSRect(x:2,y:241,width:396,height:24)
+            selected.frame=NSRect(x:2,y:241+extra,width:396,height:24)
             panel.addSubview(selected)
         }
-        context.frame=NSRect(x:2,y:139,width:396,height:97)
-        field.frame=NSRect(x:0,y:98,width:400,height:34)
-        custom.frame=NSRect(x:0,y:65,width:400,height:27)
+        context.frame=NSRect(x:2,y:139+extra,width:396,height:97)
+        field.frame=NSRect(x:0,y:98+extra,width:400,height:34)
+        custom.frame=NSRect(x:0,y:65+extra,width:400,height:27)
         custom.title=t("自定义型号（请勿输入密钥或内部地址）","Custom model ID (no secrets or internal URLs)","自訂型號（請勿輸入密鑰或內部位址）")
-        reuse.frame=NSRect(x:0,y:33,width:400,height:27)
+        reuse.frame=NSRect(x:0,y:33+extra,width:400,height:27)
+        session.frame=NSRect(x:0,y:33,width:400,height:27)
+        session.title=t("本主会话从本轮起沿用，手动换型时请更正","Main session from this turn. Correct if you switch.","本主對話從本輪起沿用，手動換型時請更正")
+        for button in [reuse,session] {
+            button.target=self
+            button.action=#selector(scopeChanged(_:))
+        }
         status.frame=NSRect(x:2,y:4,width:396,height:23)
         alert.accessoryView=panel
         let clear=t("撤回补填","Clear label","撤回補填")
@@ -228,6 +239,9 @@ final class ModelForm:NSObject {
             unknownButton=alert.addButton(withTitle:t("保留未知","Keep unknown","保留未知"))
         }
         reset()
+    }
+    @objc private func scopeChanged(_ sender:NSButton) {
+        if sender === reuse {session.state = .off} else {reuse.state = .off}
     }
     @objc func reset() {
         let note=chosen.model_note!
@@ -241,11 +255,14 @@ final class ModelForm:NSObject {
         alert.window.initialFirstResponder=note.reported ? alert.buttons[1]:field
         reuse.isHidden=note.can_turn != true
         reuse.state=note.turn==true && !reuse.isHidden ? .on:.off
+        session.isHidden=note.can_session != true
+        session.state=note.session==true && !session.isHidden ? .on:.off
+        let source=note.scope=="session" ? t("本会话沿用 ","Session preference ","本對話沿用 "):t("本轮沿用 ","Turn label ","本輪沿用 ")
         let n=note.count ?? 1
         reuse.title=t("本轮缺失步骤沿用（现有 \(n) 步，含后续）","Use for missing steps in this turn (\(n) now + future)","本輪缺失步驟沿用（現有 \(n) 步，含後續）")
         status.stringValue=note.reported ? t("已有回执，可撤回旧标注。","Client report arrived. You can clear the old label.","已有回條，可撤回舊標註。") :
             note.value=="unknown" ? t("已保留未知。知道型号后仍可填写。","Kept unknown. You can add the model later.","已保留未知。知道型號後仍可填寫。") :
-            note.inherited.map { t("本轮沿用 ","Turn label ","本輪沿用 ")+($0=="unknown" ? t("型号未知","Model unknown","型號未知"):$0) } ??
+            note.inherited.map { source+($0=="unknown" ? t("型号未知","Model unknown","型號未知"):$0) } ??
             (note.choices.isEmpty ? t("不知道可以跳过，无需猜测。","Skip if unsure. No guessing needed.","不知道可以跳過，無需猜測。"):
              t("下拉项来自近期记录，仅供参考。","Recent IDs are suggestions only.","下拉選項來自近期紀錄，僅供參考。"))
     }
@@ -254,6 +271,7 @@ final class ModelForm:NSObject {
         let value=remove ? "":unknown ? "unknown":field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         guard remove || (!value.isEmpty && value.utf8.count<=64) else {return nil}
         return try? JSONSerialization.data(withJSONObject:["id":chosen.id,"value":value,"previous":note.value,"custom":custom.state == .on,
+             "session":!remove && value != "unknown" && !session.isHidden && session.state == .on,"was_session":note.session==true,
              "turn":!remove && !reuse.isHidden && reuse.state == .on,"was_turn":note.turn==true] as [String:Any])
     }
     func show(_ window:NSWindow,completion:@escaping (ModelForm,HistoryStep,Data?)->Void) {

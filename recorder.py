@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 VERSION='1.0.0-rc.6'
-RUNTIME=('recorder.py','capture.py','prompt_policy.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','review_batch.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','turn_evidence.py','process_origin.py','launcher.py','artwork.py','milestones.py','model_notes.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
+RUNTIME=('recorder.py','capture.py','prompt_policy.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','review_batch.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','protocol.py','associations.py','patch_match.py','turn_evidence.py','process_origin.py','launcher.py','artwork.py','milestones.py','model_notes.py','draft_models.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -403,7 +403,7 @@ def round_link(kind,task,data,start):
         link=dict(agent=kind,session=sid,role=role,round=task,time=int(time.time()),**relation)
         blocked=bool(blocked or existing.get('share_blocked') or link.get('share_blocked'))
         if (kind not in ('gemini','antigravity') and data.get('turn_id') not in (None,'','None')
-                and not existing):link['explicit_turn']=True
+                and not data.get('_generated_turn') and not existing):link['explicit_turn']=True
         if blocked:link['share_blocked']=True
         if reason:link['prompt_reason']=reason
         if not existing and data.get('hook_event_name') in ('Stop','Interrupt'):link['end_only']=True

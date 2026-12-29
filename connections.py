@@ -358,12 +358,43 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
         title=ttk.Entry(draft,exportselection=False)
         title.pack(fill='x')
         ttk.Label(draft,text=tr('交付、验证与未测范围')).pack(anchor='w',pady=(9,3))
-        from tkinter.scrolledtext import ScrolledText
-        style=ttk.Style(draft)
-        notes=ScrolledText(draft,wrap='word',font='TkDefaultFont',height=4,width=50,exportselection=False,
-                           background=style.lookup('Paper.TFrame','background') or 'white',
-                           foreground=style.lookup('TLabel','foreground') or 'black')
-        notes.pack(fill='both',expand=True)
+        notes=panel.note_text(draft)
+        models=r.extension('draft_models')
+        selected=()
+        refs=getattr(archive,'model_refs',())
+        model_row=ttk.Frame(draft)
+        model_row.pack(fill='x',pady=(8,0))
+        def content():return ' '.join(notes.get('1.0','end-1c').splitlines())
+        count=ttk.Label(model_row,style='Small.TLabel')
+        count.pack(side='right')
+        def update_notes(_=None):
+            total=len(models.compose(content(),selected))
+            count.configure(text=tr('附加 {n} 项 · {count}/4000').format(n=len(selected),count=total))
+            if notes.edit_modified():notes.edit_modified(False)
+        notes.bind('<<Modified>>',update_notes)
+        def apply(values):
+            nonlocal selected
+            selected=values
+            update_notes()
+        def choose_models():
+            def restore():
+                page.deiconify()
+                page.grab_set()
+                return page
+            def ready(items):
+                restore()
+                if not items:
+                    apply(())
+                    messagebox.showinfo(tr('选择型号说明'),tr('该会话暂无可附加的型号说明。'),parent=page)
+                    return
+                panel.choose_models(page,tr,models,items,selected,content,apply)
+            page.withdraw()
+            win.grab_set()
+            job(tr('核对本会话的型号'),lambda _:models.options(r,link,refs),ready,read_only=True,on_error=restore)
+        if refs:
+            ttk.Button(model_row,text=tr('选择型号说明…'),command=choose_models,style='Inline.TButton').pack(side='left')
+        else:ttk.Label(model_row,text=tr('该会话暂无可附加的型号说明。'),style='Small.TLabel').pack(side='left')
+        update_notes()
         actions=ttk.Frame(draft)
         actions.pack(fill='x',pady=(10,0))
         ttk.Label(actions,text=tr('任务结果')).pack(side='left')
@@ -371,7 +402,8 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
         outcome.current(3)
         outcome.pack(side='left',padx=8)
         def send():
-            meta=dict(title=title.get(),notes=' '.join(notes.get('1.0','end-1c').splitlines()),outcome=outcome.get())
+            meta=dict(title=title.get(),notes=content(),outcome=outcome.get())
+            choices=selected
             def restore():
                 page.deiconify()
                 page.grab_set()
@@ -384,16 +416,16 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
             def ready(result):
                 prompt,dispatch=result
                 restore()
-                answer=simpledialog.askstring(tr('仅发送无图私有草稿'),prompt,parent=page)
-                if not answer:return
-                page.withdraw()
-                win.grab_set()
-                job(tr('正在核对并发送私有草稿'),lambda _:dispatch(answer),saved,on_error=restore)
+                def approve(answer):
+                    page.withdraw()
+                    win.grab_set()
+                    job(tr('正在核对并发送私有草稿'),lambda _:dispatch(answer),saved,on_error=restore)
+                panel.confirm_draft(page,tr,prompt,approve)
             send_button.configure(state='disabled')
             page.withdraw()
             win.grab_set()
             job(tr('正在核对账号、原件与清洗副本'),
-                lambda _:share.prepare_draft(r,link,folder,meta,shown=shown),ready,read_only=True,on_error=restore)
+                lambda _:share.prepare_draft(r,link,folder,meta,shown=shown,model_notes=choices,tr=tr),ready,read_only=True,on_error=restore)
         send_button=ttk.Button(actions,text=tr('我已复核，确认发送私有草稿…'),command=send)
         send_button.pack(side='right')
     def start(turn):

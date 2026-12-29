@@ -196,7 +196,9 @@ export function apply(ctx){
       const msg={cwd,tool_use_id:item?.id,invocation:item?.invocation,prompt:origin==="subagent"?"":prompt,session_origin:origin,
         harness_profile:profile,
         parent_session:origin==="subagent"?session.header?.parentSession:undefined,session_id:String(session.id),
-        turn_id:String(step.turn??0),model:step.session===session?step.model:undefined,
+        turn_id:Number.isSafeInteger(step.turn) && step.turn>=0 ? String(step.turn) : "",
+        model:step.session===session?step.model:undefined,
+        model_filtered:step.session===session?step.filtered:undefined,
         hook_event_name:kind,tool_name:exec.name,tool_input:{command:!hideCommand && typeof cmd==="string"?cmd.slice(0,4096):"",
           path:arg.path,file_path:arg.file_path,workdir:arg.workdir},
         tool_response:hideCommand?outcome:{exit_code:outcome.exit_code,
@@ -228,6 +230,7 @@ export function apply(ctx){
       // agent.model.current() may already point to a future selection.
       const id=modelSelection?.model;
       if(Number.isSafeInteger(turn) && turn>=0 && typeof id==="string" && id.length<=48 && publicModel.test(id))step.model=id;
+      else if(id!=null && id!=="")step.filtered=true;
       if(agent.session.header?.origin==="subagent"){
         if(first) await notify(agent,"UserPromptSubmit",{step});
         return next();

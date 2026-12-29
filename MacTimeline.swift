@@ -18,8 +18,8 @@ struct LocalModelNote: Decodable {
     let value:String
     let choices:[String]
     let reported:Bool
-    let manual,turn,can_turn,custom:Bool?
-    let hint,key,inherited,anchor:String?
+    let manual,turn,can_turn,custom,session,can_session:Bool?
+    let hint,key,inherited,anchor,scope:String?
     let count,time:Int?
     var missing:Bool { manual != true && !reported && value.isEmpty && inherited==nil }
 }
@@ -330,16 +330,31 @@ private final class HistoryCanvas: NSView {
 
 private final class HistoryFiles: NSButton {
     var actionBlock:(()->Void)?
-    private let name,caption,kind:String
+    private let color:NSColor
+    private let letter,filename,caption:NSAttributedString
+    private static let arrow=NSAttributedString(string:"›",attributes:[
+        .font:NSFont.systemFont(ofSize:18,weight:.medium),.foregroundColor:secondary])
+    private static let truncation:NSParagraphStyle = {
+        let style=NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingMiddle
+        return style.copy() as! NSParagraphStyle
+    }()
     init(_ item:String,hint:String,action:@escaping ()->Void) {
-        name=String(item.dropFirst(2))
-        kind=String(item.prefix(1))
-        caption=hint
+        let name=String(item.dropFirst(2))
+        let kind=String(item.prefix(1))
+        color=kind=="A" ? tint : (kind=="D" ? routes[4] : routes[0])
+        // Keep immutable CoreText runs for the lifetime of the row, including sheet redraws.
+        letter=NSAttributedString(string:kind,attributes:[
+            .font:NSFont.monospacedSystemFont(ofSize:12,weight:.bold),.foregroundColor:color])
+        filename=NSAttributedString(string:name,attributes:[
+            .font:NSFont.monospacedSystemFont(ofSize:12.5,weight:.medium),.foregroundColor:ink,.paragraphStyle:Self.truncation])
+        caption=NSAttributedString(string:hint,attributes:[
+            .font:NSFont.systemFont(ofSize:11.5),.foregroundColor:secondary,.paragraphStyle:Self.truncation])
         actionBlock=action
         super.init(frame:.zero)
         isBordered=false
         title=name
-        toolTip=[name,caption].filter{ !$0.isEmpty }.joined(separator:"\n")
+        toolTip=[name,hint].filter{ !$0.isEmpty }.joined(separator:"\n")
         target=self
         self.action = #selector(activate)
         setAccessibilityLabel(toolTip)
@@ -349,7 +364,6 @@ private final class HistoryFiles: NSButton {
     @objc private func activate() { actionBlock?() }
     override var isFlipped:Bool { true }
     override func draw(_ dirtyRect:NSRect) {
-        let color: NSColor = kind=="A" ? tint : (kind=="D" ? routes[4] : routes[0])
         (isHighlighted ? focus : paper).setFill()
         let box=NSBezierPath(roundedRect:bounds.insetBy(dx:1,dy:1),xRadius:8,yRadius:8)
         box.fill()
@@ -357,19 +371,14 @@ private final class HistoryFiles: NSButton {
         let cy = bounds.midY
         color.withAlphaComponent(0.11).setFill()
         NSBezierPath(roundedRect:NSRect(x:12,y:cy-11,width:22,height:22),xRadius:5,yRadius:5).fill()
-        let letter: [NSAttributedString.Key:Any] = [.foregroundColor:color,.font:NSFont.monospacedSystemFont(ofSize:12,weight:.bold)]
-        (kind as NSString).draw(at:NSPoint(x:19,y:cy-7.5),withAttributes:letter)
-        let style=NSMutableParagraphStyle()
-        style.lineBreakMode = .byTruncatingMiddle
+        letter.draw(at:NSPoint(x:19,y:cy-7.5))
         let available=bounds.width-73
-        (name as NSString).draw(in:NSRect(x:45,y:cy-(caption.isEmpty ? 9:18),width:available,height:20),
-                                withAttributes:[.font:NSFont.monospacedSystemFont(ofSize:12.5,weight:.medium),.foregroundColor:ink,.paragraphStyle:style])
-        if !caption.isEmpty {
-            (caption as NSString).draw(in:NSRect(x:45,y:cy+2,width:available,height:18),withAttributes:[
-                .font:NSFont.systemFont(ofSize:11.5),.foregroundColor:secondary,.paragraphStyle:style])
+        guard available>0 else {return}
+        filename.draw(in:NSRect(x:45,y:cy-(caption.length==0 ? 9:18),width:available,height:20))
+        if caption.length>0 {
+            caption.draw(in:NSRect(x:45,y:cy+2,width:available,height:18))
         }
-        ("›" as NSString).draw(at:NSPoint(x:bounds.maxX-20,y:cy-13),withAttributes:[
-            .font:NSFont.systemFont(ofSize:18,weight:.medium),.foregroundColor:secondary])
+        Self.arrow.draw(at:NSPoint(x:bounds.maxX-20,y:cy-13))
     }
 }
 
@@ -416,6 +425,9 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private var stepHits=[Int:String]()
     private var versionTarget:String?
     private var requests=[ModelTarget]()
+    // A completion may still be pending after AppKit has dismissed the sheet.
+    private var activeForm:ModelForm?
+    private var activeTarget:ModelTarget?
     private lazy var modelButton=Click("",symbol:"pencil.circle") { [weak self] in self?.chooseModel() }
     private var modelItems=[HistoryStep]()
     private var agentTarget:String?
@@ -565,7 +577,11 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         canvas.needsLayout=true
     }
     func show(reminder:ModelTarget?=nil) {
-        if let target=reminder { requests.append(target) }
+        if let target=reminder {
+            guard activeTarget?.identifier != target.identifier,
+                  !requests.contains(where:{$0.identifier==target.identifier}) else {return}
+            requests.append(target)
+        }
         if !checking {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
@@ -573,7 +589,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         }
         canvas.layoutSubtreeIfNeeded()
         if checking && CommandLine.arguments.contains("--collaboration") { checkCollaboration();return }
-        if window.attachedSheet != nil { return }
+        if window.attachedSheet != nil || activeForm != nil { return }
         if reminder != nil {
             if refreshing {return}
             mode="archive";modes.selectedSegment=0;search.stringValue=""
@@ -861,7 +877,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         }
         canvas.needsLayout=true
         if checking && checkCopy==nil { check() }
-        else if !requests.isEmpty && !refreshing && window.attachedSheet==nil {
+        else if !requests.isEmpty && !refreshing && window.attachedSheet==nil && activeForm==nil {
             if mode != "archive" {
                 mode="archive";modes.selectedSegment=0;search.stringValue="";reload()
             } else { chooseModel(requests.removeFirst()) }
@@ -1170,7 +1186,8 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         details.setFrameSize(NSSize(width:width,height:y+10))
     }
     private func chooseModel(_ target:ModelTarget?=nil) {
-        guard !refreshing,!isClosing,window.attachedSheet==nil else {return}
+        guard !refreshing,!isClosing,window.attachedSheet==nil,activeForm==nil else {return}
+        activeTarget=target
         let projectID=ModelTarget.projectKey(project)
         let step=modelItems.first { item in target?.matches(projectID,item) ?? true }
         guard let step,let note=step.model_note,
@@ -1187,16 +1204,19 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         editModel(step,note,offerChoices:target==nil)
     }
     private func nextReminder() {
+        activeForm=nil
+        activeTarget=nil
         if !requests.isEmpty && !isClosing { reload() }
     }
     private func editModel(_ step:HistoryStep,_ note:LocalModelNote,offerChoices:Bool=false) {
-        guard saveLabel != nil,!refreshing,!isClosing,mode=="archive",selectionNode?.steps.contains(where:{$0.id==step.id})==true else { return }
+        guard saveLabel != nil,!refreshing,!isClosing,activeForm==nil,mode=="archive",selectionNode?.steps.contains(where:{$0.id==step.id})==true else { return }
         let others=offerChoices ? modelItems: []
         let form=ModelForm(project:project.title,step:step,others:others,language:language)
         submit(form)
     }
     private func submit(_ sheet:ModelForm) {
         guard let saveLabel else {return}
+        activeForm=sheet
         sheet.show(window) { [weak self] form,selected,request in
             guard let self,!self.isClosing else {return}
             guard let request else {self.nextReminder();return}
@@ -1204,10 +1224,12 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
                 guard let self,!self.isClosing else {return}
                 let result=data.flatMap { try? JSONDecoder().decode([String:String].self,from:$0) }?["status"]
                 if result=="saved" {
+                    self.activeForm=nil
+                    self.activeTarget=nil
                     if self.mode=="archive" && !self.refreshing {
                         self.versionTarget=selected.id
                         self.reload()
-                    }
+                    } else {self.nextReminder()}
                 } else if result=="invalid" {
                     form.invalid();self.submit(form)
                 } else {
@@ -1435,8 +1457,117 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         print("Collaboration controls OK")
         exit(0)
     }
+    // Drive the real queues and AppKit sheets against an isolated, in-memory save callback.
+    // No OS notifications, credentials, application activation or label writes.
+    private func checkBurst() {
+        // A sheet can hide most rows. Exercise the actual file renderer for the whole batch.
+        let size=NSSize(width:340,height:58)
+        guard let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:Int(size.width),pixelsHigh:Int(size.height),
+              bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0),
+              let context=NSGraphicsContext(bitmapImageRep:bitmap) else {exit(1)}
+        var paths=Set<String>()
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current=context
+        for node in graph.nodes {
+            for item in node.files {
+                let name=String(item.dropFirst(2))
+                paths.insert(name)
+                let button=HistoryFiles(item,hint:node.hints[name] ?? "") {}
+                button.setFrameSize(size)
+                button.draw(button.bounds)
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        guard paths.count==145 else {print("Unexpected rendered files",paths.count);exit(1)}
+        guard let folder=historyFolder,let raw=smallText(folder.appendingPathComponent("model-reminders.json"),max:16384),
+              let batch=try? JSONDecoder().decode(ModelBatch.self,from:Data(raw.utf8)) else {exit(1)}
+        let key=ModelTarget.projectKey(project)
+        let items=batch.rows.map { (ModelTarget(key,$0.id,$0.key),$0) }
+        var throttle=ModelThrottle()
+        guard let now=batch.rows.map({$0.time}).max(),items.count==8,
+              throttle.take(items,now:now,since:now-3600).count==2,
+              throttle.take(items,now:now+2,since:now-3600).isEmpty else {exit(1)}
+        for (target,row) in items {
+            guard let step=modelItems.first(where:{target.matches(key,$0)}),
+                  step.n==row.n,let note=step.model_note,let hint=note.hint,!hint.isEmpty else {exit(1)}
+            let form=ModelForm(project:project.title,step:step,others:[],language:language)
+            guard form.picker.isHidden,form.session.isHidden == (row.role=="child") else {exit(1)}
+        }
+        guard let first=items.first(where:{$0.1.client=="deepseek" && $0.1.role=="main"})?.0,
+              let second=items.first(where:{$0.1.client=="codex" && $0.1.role=="child"})?.0,
+              let third=items.first(where:{$0.1.client=="claude"})?.0 else {exit(1)}
+        var finishSave:((Data?)->Void)?
+        var writes=0
+        let view=HistoryWindow(project:project,language:language,request:request,saveLabel:{ data,finish in
+            guard let payload=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  payload["id"] as? String==first.step,payload["value"] as? String=="deepseek-v4-pro",
+                  payload["session"] as? Bool==true,payload["turn"] as? Bool==false else {exit(1)}
+            writes+=1;finishSave=finish
+        },report:{},protect:{},traces:{},closed:{})
+        view.checkCopy={ _ in false }
+        view.window.alphaValue=0
+        view.window.orderBack(nil)
+        let deadline=Date().addingTimeInterval(28)
+        func waitFor(_ test:@escaping ()->Bool,_ action:@escaping ()->Void) {
+            if Date()>deadline {print("Native burst check timed out",writes,view.requests.count);exit(1)}
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.06) {
+                if test() {action()} else {waitFor(test,action)}
+            }
+        }
+        func editor(_ target:ModelTarget)->ModelForm {
+            guard let sheet=view.window.attachedSheet,let form=view.activeForm,
+                  form.alert.window===sheet,form.picker.isHidden,form.field.stringValue.isEmpty,
+                  form.session.state == .off,view.selectionNode?.steps.contains(where:{$0.id==target.step})==true else {exit(1)}
+            form.field.stringValue="deepseek-v4-pro"
+            guard let data=form.payload(remove:false),let body=try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  body["id"] as? String==target.step else {exit(1)}
+            return form
+        }
+        view.show(reminder:first)
+        view.show(reminder:first)
+        waitFor({view.window.attachedSheet != nil}) {
+            let form=editor(first)
+            form.reuse.performClick(nil)
+            form.session.performClick(nil)
+            guard form.reuse.state == .off,form.session.state == .on else {exit(1)}
+            if let dest=ProcessInfo.processInfo.environment["TRAIL_BURST_PREVIEW"],
+               let content=form.alert.window.contentView {
+                content.wantsLayer=true
+                content.layer?.backgroundColor=NSColor.windowBackgroundColor.cgColor
+                content.layoutSubtreeIfNeeded()
+                if let rep=content.bitmapImageRepForCachingDisplay(in:content.bounds) {
+                    content.cacheDisplay(in:content.bounds,to:rep)
+                    try? rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:dest),options:.withoutOverwriting)
+                }
+            }
+            view.show(reminder:first)
+            view.show(reminder:second)
+            form.alert.buttons[0].performClick(nil)
+            waitFor({finishSave != nil}) {
+                view.show(reminder:second)
+                view.show(reminder:third)
+                guard view.requests.map({$0.step})==[second.step,third.step],!view.refreshing else {exit(1)}
+                finishSave?(Data(#"{"status":"saved"}"#.utf8))
+                waitFor({view.window.attachedSheet != nil}) {
+                    let child=editor(second)
+                    guard child.session.isHidden else {exit(1)}
+                    child.alert.buttons[1].performClick(nil)
+                    waitFor({view.window.attachedSheet != nil && view.activeForm !== child}) {
+                        let last=editor(third)
+                        last.alert.buttons[1].performClick(nil)
+                        waitFor({view.window.attachedSheet==nil && view.activeForm==nil}) {
+                            guard writes==1,view.requests.isEmpty,!view.refreshing else {exit(1)}
+                            print("Exact burst sheets OK")
+                            exit(0)
+                        }
+                    }
+                }
+            }
+        }
+    }
     private func check() {
         let flags=CommandLine.arguments
+        if flags.contains("--exercise-burst") { checkBurst();return }
         if flags.contains("--exercise-labels") {
             canvas.layoutSubtreeIfNeeded()
             guard modelItems.count>=2,!modelButton.isHidden,modelButton.frame.width>70,
@@ -1451,10 +1582,11 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             let form=ModelForm(project:project.title,step:first,others:modelItems,language:language)
             form.field.stringValue="gpt-5"
             form.reuse.state = .on
+            form.session.state = .on
             form.custom.state = .on
             form.picker.selectItem(at:modelItems.count-1)
             form.reset()
-            guard form.field.stringValue.isEmpty,form.reuse.state == .off,form.custom.state == .off,form.payload(remove:false)==nil else {exit(1)}
+            guard form.field.stringValue.isEmpty,form.reuse.state == .off,form.session.state == .off,form.custom.state == .off,form.payload(remove:false)==nil else {exit(1)}
             form.field.stringValue="星河-3"
             form.custom.state = .on
             guard let customBytes=form.payload(remove:false),

@@ -43,8 +43,10 @@ jobs:
           test_milestones.Collaboration.test_copies_only_generic_project_instructions
           test_watch.Watch.test_windows_status_sharing_races_are_bounded
           test_review_batch test_model_review test_capture_export test_evidence.Signals
-          test_model_evidence test_associations
+          test_model_evidence test_draft_models test_associations
           test_sources.Apps.test_kimi_model_on_step_end_no_new_steps_or_inferred_names
+          test_sources.Apps.test_kimi_generated_turn_is_not_a_scope_for_a_preference
+          test_segments.Segments.test_trim_downgrades_session_preference_to_step_without_resurrecting_it
           test_sources.Apps.test_zcode_long_turn_arrives_after_live_tool
           test_segments.Segments.test_kept_model_steps_follow_rewritten_shas_only
           test_segments.Segments.test_removed_receipt_is_not_still_the_model_of_an_unlabelled_step
@@ -188,6 +190,7 @@ jobs:
           if runtime=='mac':
               app=pathlib.Path('packages/trial/TrailHistory.app')
               subprocess.run([sys.executable,'-IB','tests/mac_ui.py',app],check=True)
+              subprocess.run([sys.executable,'-IB','tests/model_burst.py',app],check=True)
               (app.parent/'TrailHistory').symlink_to('TrailHistory.app/Contents/Resources/TrailHistory',target_is_directory=True)
       - if: runner.os != 'Linux'
         run: python -IB tests/desktop.py packages/trial/TrailHistory

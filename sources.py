@@ -64,14 +64,15 @@ def kimi(base,r,state,emit,mode,cache,classify):
                     if (o.get('time') or 0)<since:continue
                     if o.get('type')=='turn.prompt':
                         turn=o.get('turnId')
-                        if turn in (None,''):turn=o.get('promptId') or o['time']
+                        generated=turn in (None,'')
+                        if generated:turn=o.get('promptId') or o['time']
                         cursor['turn']=turn
                         inp=o.get('input',[])
                         if isinstance(inp,list):
                             text='\n'.join(x['text'] for x in inp if isinstance(x,dict) and x.get('type')=='text' and isinstance(x.get('text'),str))
                         else:text=inp if isinstance(inp,str) else ''
                         user=aid=='main' and (o.get('origin') or {}).get('kind')=='user'
-                        send(turn,'start',prompt=text if user else '',event_ms=o.get('time'))
+                        send(turn,'start',prompt=text if user else '',event_ms=o.get('time'),generated=generated)
                     if (o.get('type')=='turn.ended' and o.get('agentId')==aid and 'turn' in cursor
                             and str(o.get('turnId'))==str(cursor['turn'])):
                         send(cursor.pop('turn'),'stop',event_ms=o.get('time'))
@@ -312,12 +313,13 @@ class Reader:
         for label,path in self.paths.items():
             if label not in self.access:continue
             latest=None
-            def emit(agent,sid,turn,kind,mode,parent,prompt='',command='',code=None,output='',file='',event_ms=None,tool_error=None,original=None,selected=None):
+            def emit(agent,sid,turn,kind,mode,parent,prompt='',command='',code=None,output='',file='',event_ms=None,tool_error=None,original=None,selected=None,generated=False):
                 nonlocal dirty,latest
                 if not re.fullmatch('[A-Za-z0-9_-]{1,100}',str(sid)):return
                 data=r.extension('adapters').pulled(r.ROOT,sid,turn,kind,mode,parent,prompt,
                     command if isinstance(command,list) else classify(command),code,output,event_ms,tool_error)
                 r.extension('adapters').model_field(data,selected)
+                if generated:data['_generated_turn']=True
                 if original:data['_original']=original
                 if kind=='activity' and file and r.allowed(file):
                     if (not tool_error and (code is None or type(code) is int and code==0)

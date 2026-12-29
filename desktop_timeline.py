@@ -8,6 +8,8 @@ WORDS={
     '本人说明…':('Personal note…','本人說明…'),
     '单步更正…':('Override step…','單步更正…'),
     '本轮缺失步骤沿用（含后续）':('Use for missing steps in this turn, including future ones','本輪缺失步驟沿用（含後續）'),
+    '本主会话从本轮起沿用，手动换型时请更正':('Use from this turn in this main session. Correct it if you switch.','本主對話從本輪起沿用，手動換型時請更正'),
+    '本会话沿用':('Session preference','本對話沿用'),
     '保留未知':('Keep unknown','保留未知'),
     '型号未知':('Model unknown','型號未知'),
     '自定义型号（请勿输入密钥或内部地址）':('Custom model ID (no secrets or internal URLs)','自訂型號（請勿輸入密鑰或內部位址）'),
@@ -17,6 +19,7 @@ WORDS={
     '下拉项仅供参考，不确定可以取消。':('Suggestions only. Cancel if unsure.','下拉選項僅供參考，不確定可以取消。'),
     '已有客户端回执。可移除之前的本机补填。':('Client report received. You may clear the earlier local label.','已有用戶端回條。可移除之前的本機補填。'),
     '选择或输入公开型号':('Select or enter a public model ID','選擇或輸入公開型號'),
+    '默认保存在本机。投稿时可选择附到备注，不改变作者或验证结果。':('Saved locally. You can include it in draft notes. Authorship and checks stay unchanged.','預設儲存在本機。投稿時可選擇附到備註，不改變作者或驗證結果。'),
     '保存到本机':('Save locally','儲存至本機'),
     '撤回补填':('Clear label','撤回補填'),
     '取消':('Cancel','取消'),
@@ -997,7 +1000,8 @@ class TimelineView:
                 win.destroy()
                 self.label_model(selected,others)
             picker.bind('<<ComboboxSelected>>',switch)
-        text='已有客户端回执。可移除之前的本机补填。' if note['reported'] else '仅存本机，不改变作者或验证结果。'
+        text='已有客户端回执。可移除之前的本机补填。' if note['reported'] else (
+            '仅存本机，不改变作者或验证结果。' if note.get('manual') else '默认保存在本机。投稿时可选择附到备注，不改变作者或验证结果。')
         ttk.Label(body,text=self.project.cget('text')+'  ·  '+self.tr(text),wraplength=420).pack(anchor='w')
         if note.get('hint'):ttk.Label(body,text=note['hint'],wraplength=420).pack(anchor='w',pady=(6,0))
         if not note['reported']:ttk.Label(body,text=self.tr('选择或输入公开型号')).pack(anchor='w',pady=(10,0))
@@ -1010,12 +1014,17 @@ class TimelineView:
         if not note['reported']:
             ttk.Checkbutton(body,text=self.tr('自定义型号（请勿输入密钥或内部地址）'),variable=custom).pack(anchor='w')
         reuse=tk.BooleanVar(win,value=bool(note.get('can_turn') and note.get('turn')))
+        session=tk.BooleanVar(win,value=bool(note.get('can_session') and note.get('session')))
         if note.get('can_turn'):
-            ttk.Checkbutton(body,text=self.tr('本轮缺失步骤沿用（含后续）')+f" · {note['count']}",variable=reuse).pack(anchor='w')
+            ttk.Checkbutton(body,text=self.tr('本轮缺失步骤沿用（含后续）')+f" · {note['count']}",variable=reuse,
+                            command=lambda:session.set(False)).pack(anchor='w')
+        if note.get('can_session'):
+            ttk.Checkbutton(body,text=self.tr('本主会话从本轮起沿用，手动换型时请更正'),variable=session,
+                            command=lambda:reuse.set(False)).pack(anchor='w')
         hint=self.tr('下拉项仅供参考，不确定可以取消。')
         if note['value']=='unknown':hint=self.tr('已保留未知。知道型号后仍可填写。')
         if inherited:=note.get('inherited'):
-            hint=self.tr('本轮沿用')+' · '+(self.tr('型号未知') if inherited=='unknown' else inherited)
+            hint=self.tr('本会话沿用' if note.get('scope')=='session' else '本轮沿用')+' · '+(self.tr('型号未知') if inherited=='unknown' else inherited)
         status=ttk.Label(body,text=hint,wraplength=420)
         status.pack(anchor='w',pady=(0,8))
         bar=ttk.Frame(body)
@@ -1035,6 +1044,7 @@ class TimelineView:
                 finish(dict(status='invalid'))
                 return
             self.request(('model-note',dict(id=step['id'],value=value,previous=note['value'],custom=custom.get(),
+                session=bool(value and value!='unknown' and session.get()),was_session=bool(note.get('session')),
                 turn=bool(value and reuse.get()),was_turn=bool(note.get('turn')))),finish)
         def cancel():
             if not self.busy:win.destroy()

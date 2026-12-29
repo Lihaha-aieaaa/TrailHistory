@@ -11,7 +11,7 @@ def module(name,path):
     spec.loader.exec_module(mod)
     return mod
 
-def local_draft(r,share,link,folder,reviewed):
+def local_draft(r,share,link,folder,reviewed,choices):
     """Run the CLI transport against a loopback-only stand-in, never the live service."""
     import threading
     from http.server import BaseHTTPRequestHandler,HTTPServer
@@ -46,7 +46,12 @@ def local_draft(r,share,link,folder,reviewed):
         try:
             with patch.object(share,'SITE',site),patch.dict(os.environ,COMMONTRACES_TOKEN='fixture',
                                                             NO_PROXY='127.0.0.1',no_proxy='127.0.0.1'):
-                url=share.draft(r,link,folder,meta,lambda prompt:'DRAFT '+prompt.split()[-2])
+                expected=dict(meta)
+                expected['notes']+=' | Models for selected steps | '+choices[0].text
+                def approve(prompt):
+                    assert expected['notes'] in prompt
+                    return 'DRAFT '+prompt.split()[-2]
+                url=share.draft(r,link,folder,meta,approve,model_notes=choices)
                 assert url==site+'/item/fixture'
                 try:share.prepare_draft(r,link,folder,meta)
                 except ValueError:pass
@@ -57,7 +62,7 @@ def local_draft(r,share,link,folder,reviewed):
     assert [name for name,_ in requests]==['/api/upload','/object','/api/draft']
     assert requests[0][1]['bytes']==len(reviewed.encode('utf-8'))
     assert requests[1][1]==reviewed.encode('utf-8')
-    assert requests[2][1]==dict(meta,kind='trace',key='fixture')
+    assert requests[2][1]==dict(expected,kind='trace',key='fixture')
     assert r.extension('sent_reviews').snapshot(r,folder.name,verify=True)
     print('Loopback CLI delivery, exact reviewed content, receipt and duplicate refusal OK')
 
@@ -150,7 +155,18 @@ def client_drafts(r,share,*,with_model=True):
         raw=path.read_bytes()
         link=dict(agent=agent,session=sid,round=key,time=100+n,closed=True,mode=mode,edge='root',
                   **org.reference(r,agent,data))
+        link.update(confidence='independent',explicit_turn=True)
+        if agent=='deepseek':link.update(local_launcher='headless',mode='harness')
         r.write(r.HOME/'links'/(link['round']+'.json'),link)
+        # Most fixtures deliberately share a session ID. A different harness must
+        # never inherit a prior label, even with matching IDs and project.
+        r.snapshot(agent,key,'test','node --check exit=0',metadata_only=True)
+        model='示例型号 '+str(n)
+        assert r.extension('model_notes').save(r,dict(id=r.head(),value=model,custom=True,previous=''))['status']=='saved'
+        choices=r.extension('draft_models').options(r,link)
+        client=r.extension('adapters').CLIENTS[agent].title
+        entry='environment unknown' if mode=='app-cli' else 'CLI'
+        assert len(choices)==1 and choices[0].text==f'{client} / {entry} / main / {model} (user, step)'
         assert share.locate(r,link)==path
         _,_,payload=adapter.read(r,link,path,r.accepts_directory)
         if agent=='antigravity':payload=r.extension('trace_input').antigravity(ct,str(path),payload)
@@ -168,7 +184,7 @@ def client_drafts(r,share,*,with_model=True):
             ('omitme','fixture-not-for-export','reasoningContent','projectHash',str(project),'sessionId',sid,'attachment'))
         assert path.read_bytes()==raw
         print(agent,'original, local model, Gitleaks, no images, visible messages OK',flush=True)
-        local_draft(r,share,link,folder,text)
+        local_draft(r,share,link,folder,text,choices)
         assert path.read_bytes()==raw
 
 def run(base):
@@ -277,9 +293,15 @@ def run(base):
         rows.append(dict(type='response_item',payload=dict(type='message',role=role,content=[
             dict(type='input_text' if role=='user' else 'output_text',text='Please test this synthetic sample using node test.')])))
     file.write_text(''.join(json.dumps(a,ensure_ascii=False)+'\n' for a in rows),encoding='utf-8')
-    link=dict(agent='codex',session=sid,round='0123456789',time=12345,closed=True)
+    link=dict(agent='codex',session=sid,round='0123456789',time=12345,closed=True,
+              mode='cli',edge='root',confidence='independent',explicit_turn=True)
     (store/'links').mkdir(exist_ok=True)
     r.write(store/'links'/(link['round']+'.json'),link)
+    r.snapshot('codex',link['round'],'test','node --check exit=0',metadata_only=True)
+    label=dict(id=r.head(),value='Orion-7',custom=True,previous='')
+    assert r.extension('model_notes').save(r,label)['status']=='saved'
+    choices=r.extension('draft_models').options(r,link)
+    assert len(choices)==1 and 'Orion-7' in choices[0].text
     assert share.locate(r,link)==file
     assert share.cli('check',str(file))['allowed']
     print('CommonTraces 0.4.9 include, list and check OK')
@@ -322,7 +344,7 @@ def run(base):
             else:raise AssertionError('CLI did not accept the reviewed copy')
         assert file.read_bytes()==raw and cleaned.read_text(encoding='utf-8')==public
         print('Local masks preserved exactly up to the CLI draft transport boundary OK')
-        local_draft(r,share,link,folder,public)
+        local_draft(r,share,link,folder,public,choices)
         assert file.read_bytes()==raw
     (home/'test-only').touch()
     client_drafts(r,share,with_model=bool(os.environ.get('TEST_MODEL_ENV')))
@@ -342,6 +364,7 @@ def run(base):
         if cmd=='whoami':return dict(logged_in=True,name='fixture-user',site=share.SITE)
         if cmd=='upload':
             assert '--no-images' in args and not set(args)&{'--anonymous','--publish','--force'}
+            assert args[args.index('--notes')+1]=='验证 Windows 草稿 | Models for selected steps | Codex / CLI / main / Orion-7 (user, step)'
             sent.append(1)
             return dict(uploaded=True,images=0,anonymous=False,id='fixture',review_url='https://commontraces.org/draft/fixture')
         if cmd=='folders':return rules
@@ -350,7 +373,7 @@ def run(base):
         if cmd in ('model','gitleaks'):return dict(installed=True)
         raise AssertionError(cmd)
     def submit(confirm):
-        return share.draft(r,link,folder,meta,confirm)
+        return share.draft(r,link,folder,meta,confirm,model_notes=choices)
     def yes(prompt):return 'DRAFT '+prompt.split()[-2]
     with patch.object(share,'cli',local):
         def revoke(prompt):

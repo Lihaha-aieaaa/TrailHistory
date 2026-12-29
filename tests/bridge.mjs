@@ -291,6 +291,7 @@ try {
     "company/deepseek-v4-pro","gpt-5.4-private","https://example.invalid/model",{id:"deepseek-chat"}]){
     await step(mainAgent,13,model,true);
     assert.ok(!("model" in latest()));
+    assert.equal(latest().model_filtered,true);
   }
   await step(childAgent,12,"deepseek-reasoner");
   await hooks["agent/turn-stopping"]({agent:childAgent,turn:12});
@@ -338,6 +339,8 @@ try {
   assert.deepEqual(gaps.map(g=>g.turn_id).sort(),["4","71"]);
   for(const g of gaps)assert.deepEqual(Object.keys(g).sort(),["cwd","hook_event_name","session_id","turn_id"]);
   const fresh=instance();
+  await fresh.handlers["tools/post-execute"]({agent:{session},name:"bash",arguments:{command:"node --test"}},{value:{exitCode:0}},next);
+  assert.equal(latest().turn_id,"");
   const resumed={session,ctx:{agents:{turnBoundaryOf:()=>({lastTurn:71,openTurnStartSeq:8})}}};
   await fresh.handlers["tools/post-execute"]({agent:resumed,name:"bash",arguments:{command:"node --test"}},{value:{exitCode:0}},next);
   assert.equal(latest().turn_id,"71");

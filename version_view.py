@@ -227,11 +227,7 @@ def step(n,e,tests,group,t,names,notes,prompt,*,in_tree=False,turn_role=None):
     if e['source'] in names and e['source']!='git' and e.get('session') and not e.get('unconfirmed'):
         # Local timeline JSON retains separate facts even when there is no model ID.
         # Never treat an assigned role, parent, local label or alias as a receipt.
-        mode=e.get('client_mode') or e.get('mode')
-        launcher=e.get('local_launcher')
-        if mode not in ('cli','desktop/IDE','kimi-cli','kimi-app'):mode='unknown'
-        if e['source']=='deepseek':
-            mode={'desktop':'desktop','headless':'cli'}.get(launcher,'unknown')
+        mode=e.get('environment','unknown')
         role=turn_role or ('child' if e.get('edge') in ('native','call') or e.get('mode') in ('terminal-child','subagent') else 'unknown')
         receipt=exact or turn
         known=receipt and receipt not in ('multiple','filtered','partial')
@@ -247,7 +243,9 @@ def step(n,e,tests,group,t,names,notes,prompt,*,in_tree=False,turn_role=None):
         elif note['value']:
             info.append(t('本机补填','Local label','本機補填')+' · '+model_label(note['value'],t))
         elif note.get('inherited'):
-            info.append(t('本轮沿用','Turn label','本輪沿用')+' · '+model_label(note['inherited'],t))
+            scope=(t('本会话沿用','Session preference','本對話沿用')+f" #{note['anchor_step']}"
+                   if note.get('scope')=='session' else t('本轮沿用','Turn label','本輪沿用'))
+            info.append(scope+' · '+model_label(note['inherited'],t))
         else:info.append(t('缺型号 · 可选填','Missing model · optional','缺型號 · 可選填'))
     return dict(n=n,id=e['commit'],source=source,**extra,
                 action=t(*ACTIONS[action]) if action in ACTIONS else t('留档','Recorded','留檔'),
@@ -313,6 +311,7 @@ def evidence(r,t,links=None):
     quality=r.extension('quality')
     seen=set()
     for e in events:
+        e['environment']=catalog.environment(e['source'],e)
         if e.get('capture')=='partial':e['capture_detail']=t(*quality.PARTIAL)
         reason=quality.prompt_reason(e)
         if reason and reason!='stored':

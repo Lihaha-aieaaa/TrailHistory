@@ -183,10 +183,10 @@ private func caption(_ text:String,_ x:CGFloat,_ y:CGFloat,_ width:CGFloat,_ siz
     let style=NSMutableParagraphStyle()
     style.lineBreakMode = .byTruncatingTail
     style.alignment=alignment
-    let attributes:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:size,weight:weight),
-                                                  .foregroundColor:color,.paragraphStyle:style]
-    let h=ceil((text as NSString).size(withAttributes:attributes).height)
-    (text as NSString).draw(in:NSRect(x:x,y:round(y-h/2),width:width,height:h+2),withAttributes:attributes)
+    let label=NSAttributedString(string:text,attributes:[.font:NSFont.systemFont(ofSize:size,weight:weight),
+                                                         .foregroundColor:color,.paragraphStyle:style])
+    let h=ceil(label.size().height)
+    label.draw(in:NSRect(x:x,y:round(y-h/2),width:width,height:h+2))
 }
 private func badgeSize(_ text:String,_ maxWidth:CGFloat)->CGFloat {
     let w=ceil((text as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:11,weight:.semibold)]).width)

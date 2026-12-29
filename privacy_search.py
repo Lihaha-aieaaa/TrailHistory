@@ -90,6 +90,7 @@ def archive_for_review(r,events,scope):
     if scope:
         steps=sorted(scope['selected_round_steps']+scope['other_round_steps'])
         archive.archive(r,events,steps)
+        archive.model_refs=r.extension('draft_models').refs(events,steps)
     return archive
 
 def history(r):

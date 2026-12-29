@@ -656,7 +656,8 @@ def test(src,root):
             press('查看清洗结果')
             tick()
             return next(w for w in walk(window) if isinstance(w,tk.Toplevel) and '本地复核' in w.title())
-        fake_events=[dict(files=[]),dict(files=[]),dict(files=['M\tsrc/demo.py'])]
+        fake_events=[dict(files=[]),dict(files=[]),dict(files=['M\tsrc/demo.py'],commit='1'*40,
+                     round=fake_link['round'],source='claude',action='edit')]
         with patch.multiple(search,history=lambda _:fake_events,open_review=preview), \
              patch.multiple(jobs,start=start,status=lambda _:local), \
              patch.multiple(share,closed_sessions=lambda r,skipped:[fake_link],plan=lambda *a:coverage,
@@ -683,6 +684,51 @@ def test(src,root):
             assert tabs.index('current')==0 and tabs.index('end')==6
             assert [tabs.tab(i,'text') for i in range(6)]==['会话详情','检查结果','清洗原文','复核报告','额外遮盖','私有草稿']
             assert not any('private-marker' in w.get('1.0','end') for w in walk(page) if isinstance(w,tk.Text))
+            # Only synthetic selections. Exercise the actual composition and confirmation controls.
+            tabs.select(5)
+            window.update()
+            draft=tabs.nametowidget(tabs.tabs()[5])
+            notes=next(w for w in walk(draft) if isinstance(w,tk.Text))
+            notes.insert('1.0','Delivered.\nVerified.')
+            archive=runtime.extension('draft_models')
+            item=archive.Choice('Claude Code / CLI / main / Orion-7 (user, step)',('1'*40,))
+            prepared=[]
+            def check(r,link,view,meta,*,shown,model_notes,tr):
+                assert link==fake_link and view==folder and meta['notes']=='Delivered. Verified.'
+                prepared.append(model_notes)
+                return 'Preview\n'+archive.compose(meta['notes'],model_notes)+'\nDRAFT 123456 > ',lambda _:failure('unexpected send')
+            def select_model():
+                press('选择型号说明…')
+                tick()
+                dialog=window.grab_current()
+                listing=next(w for w in walk(dialog) if isinstance(w,tk.Listbox))
+                assert listing.get(0)==item.text and not listing.curselection()
+                listing.selection_set(0)
+                listing.event_generate('<<ListboxSelect>>')
+                window.update()
+                assert item.text in next(w for w in walk(dialog) if isinstance(w,tk.Text)).get('1.0','end')
+            with patch.object(archive,'options',return_value=(item,)),patch.object(share,'prepare_draft',check):
+                select_model()
+                window.grab_current().event_generate('<Escape>')
+                window.update()
+                if window.grab_current()!=page:
+                    dialog=window.grab_current()
+                    dialog.tk.call(dialog.protocol('WM_DELETE_WINDOW'))
+                assert window.grab_current()==page
+                select_model()
+                press('应用选择')
+                window.update()
+                assert notes.get('1.0','end-1c')=='Delivered.\nVerified.'
+                press('我已复核，确认发送私有草稿…')
+                tick()
+                dialog=window.grab_current()
+                text=next(w for w in walk(dialog) if isinstance(w,tk.Text))
+                assert text.cget('state')=='disabled' and item.text in text.get('1.0','end')
+                assert prepared==[(item,)]
+                target=next(w for w in walk(dialog) if isinstance(w,ttk.Button) and w.cget('text')=='发送私有草稿')
+                assert target.instate(['disabled'])
+                dialog.tk.call(dialog.protocol('WM_DELETE_WINDOW'))
+                assert window.grab_current()==page
             tabs.select(3)
             window.update()
             press('显示本机报告')

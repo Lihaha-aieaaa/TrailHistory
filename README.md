@@ -1,8 +1,8 @@
-# TrailHistory v1.0.0-rc.6 · build 2（预发布）
+# TrailHistory v1.0.0-rc.6 · build 3（预发布）
 
 **TrailHistory 给多模型协作的编程项目留一条能回看的本地时间线。** 在 macOS、Windows 或 Linux 上追踪源码版本、主会话与子代理、检查结果和复测过程。准备向 [CommonTraces](https://commontraces.org/) 分享时，按项目找到对应的真实会话，先在本机清洗、复核，再由本人决定是否发送无图私有草稿。
 
-**[下载 RC.6 build 2](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6.build.2)**　[Mac · Apple 芯片](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.2/TrailHistory-macOS-arm64.tar.gz) · [Windows x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.2/TrailHistory-Windows-x64.zip) · [Linux x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.2/TrailHistory-Linux-x64.tar.gz) · [NixOS 源码安装](#nixos) · [校验与首次启动](#首次打开被拦截怎么办)
+**[下载 RC.6 build 3](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6.build.3)**　[Mac · Apple 芯片](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.3/TrailHistory-macOS-arm64.tar.gz) · [Windows x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.3/TrailHistory-Windows-x64.zip) · [Linux x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.3/TrailHistory-Linux-x64.tar.gz) · [NixOS 源码安装](#nixos) · [校验与首次启动](#首次打开被拦截怎么办)
 
 **English**　Extract the entire desktop package, open the launcher and select English. Choose one project and review its files and folders. Source history stays local until you enable a separate connection. To upgrade, launch the new package and select “Upgrade from this package”. Never send a standalone report without inspecting its baseline and patches.
 
@@ -11,6 +11,8 @@
 [客户端支持矩阵](#客户端支持矩阵) · [复制给模型的提示词](#给执行任务的模型一段提示词) · [模型执行指南](AGENT_GUIDE.md) · [本地隐私复核](#先查隐私再决定分享什么) · [用信任的模型复核](#用信任的模型复核) · [DeepSeek Harness 插件安装与源码](plugins/deepseek/README.md)
 
 ## 试用 1.0 候选版
+
+**build 3**　[同一主会话可以少填几次](#哪些型号可以沿用)。时间线里补过型号，投稿时无需重填。打开「上传轨迹… → 查看清洗结果 → 私有草稿 → 选择型号说明…」，选好要分享的内容，核对完整备注后再决定是否发送。[查看例子和边界](#把补填型号带到私有草稿)
 
 **从 [RC.5 build 12](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.5.build.12) 升级**　沿用已有项目和钩子。RC.6 新增[提示词记录开关](#项目提示词与拒绝记录)、可选源码类型、逐文件隔离、按版本查看检查结果，以及[逐批授权的模型复核](#用信任的模型复核)。升级不会自动启用新的客户端，也不会清除以前保存的提示词。
 
@@ -134,12 +136,27 @@
 
 **型号缺失时**，「未报告型号」表示没有收到可用字段。「型号已过滤」表示收到的名称不在可识别的公开型号范围内，原名不保存。先[验证客户端接入](#验证客户端是否送达)，再按上表确认对应入口支持哪些信息。
 
-**补填或保留未知**　打开「留档版本 → 待补型号」，也可从具体步骤进入。先核对客户端、可见的运行入口、主会话或子代理、时间、会话和轮次。下拉项来自本项目同类记录。可以直接键入公开型号，尚未收录的新名称勾选「自定义型号」。仅用中英文、数字、空格和 . _ + -，2 到 48 个字符，最多 64 个 UTF-8 字节。不要填内部部署名、网址或密钥。
+**补填或保留未知**　打开「留档版本 → 待补型号」，也可从具体步骤进入。先核对客户端、可见的运行入口、主会话或子代理、时间、会话和轮次。下拉项仅取本项目同一客户端、会话、入口和角色中近期出现的已识别型号。可以直接键入公开型号，尚未收录的新名称勾选「自定义型号」。仅用中英文、数字、空格和 . _ + -，2 到 48 个字符，最多 64 个 UTF-8 字节。不要填内部部署名、网址或密钥。
 
 - 不知道就点「保留未知」，以后可以更正或撤回。点「取消」则保持待补。可在协作树搜索「缺型号」「型号未知」「本机补填」。纯文件变化只提供自愿说明，输入快慢、批量改动和默认模型都不能证明作者。
-- 默认只补这一步。仅在有明确轮次且没有冲突信号时，才可勾选沿用到本轮缺失步骤。限定同项目、同客户端、同会话和同轮次，不跨主对话、子代理或新一轮。新回执优先，冲突时停止沿用。撤回原标注会一并取消沿用。
+- 默认只补这一步。需要少填几次时，按下面的范围选一个。若客户端自己提供了型号，优先展示这次的回执。
 - Mac 菜单栏可选「缺型号时通知我」，默认关闭。只提醒启用后符合条件的新工具变更或验证。每轮最多一次，所有项目合计每 5 分钟最多两条。点击按项目、步骤和轮次核对，失效后不打开其他记录。纯文件变化不发通知。Windows 和 Linux 使用时间线内入口。
-- 本机时间线 JSON 中，带会话的客户端步骤提供 `execution`，分开记录客户端、已知入口、角色、轮次和型号证据。无法判断时保留 `unknown`。用户补填另存于 `model_note`，不会改写客户端回执、Git、离线报告或 CommonTraces 原件。会话原件可能自带型号，分享前仍需复核。
+- 本机时间线 JSON 中，带会话的客户端步骤提供 `execution`，分开记录客户端、已知入口、角色、轮次和型号证据。无法判断时保留 `unknown`。用户补填另存于 `model_note`，不会改写客户端回执、Git、离线报告或 CommonTraces 原件。会话原件可能自带型号，分享前仍需复核。补填仅在你[主动选择](#把补填型号带到私有草稿)后才会作为备注的一部分随这份草稿发出。
+
+### 哪些型号可以沿用
+
+| 你看到的入口 | 最长可选范围 | 需要核对什么 |
+| --- | --- | --- |
+| Codex CLI 或桌面 / IDE、Claude Code CLI | 当前独立主会话，从所选轮次起 | 有明确会话、轮次和入口。由其他模型发起的子调用不继承 |
+| DeepSeek Harness | 已识别入口的当前独立主会话 | 桥接能辨别 CLI 或桌面。检查每步选择，不能用插件的默认值代填。桌面接入仍待实机验证 |
+| Kimi Code CLI 或桌面 | 各自独立主会话 | 须有实际轮次号。缺号时生成的索引不能作为沿用依据 |
+| OpenCode、ZCode、已确认的子代理 | 有明确边界的当前轮次 | 不同代理、入口或任务可能用不同型号。上级的型号不代表子代理 |
+| Gemini CLI、Antigravity、未明确轮次或信号有冲突的步骤 | 单步 | 可保留未知。自动路由、默认值、时间接近都不能确定具体调用型号 |
+| 文件监听、第三方外部改动 | 单步的本人说明 | 不弹型号提醒，不参加会话沿用或投稿备注 |
+
+勾选「本主会话从本轮起沿用」后，已有的该轮及后续连续缺失步骤也会显示标注。它只属于这个项目、入口、主会话和协作链。两个主对话同时改同一文件，也不会互相代填。相同型号的明确回执优先显示，不影响后续沿用。出现不同、混合或已过滤的型号、调用关系变化、已知记录缺口或新的手填说明时停止沿用。分段清理后，保留下来的会话偏好只作为单步标注。
+
+如果客户端静默换型且没有上报，应用无法察觉。请从换型那一步打开「单步更正…」，填入新型号并按需重新选择范围。想撤回时，按「本会话沿用」旁的步骤号找到原标注，点「管理补填… → 撤回补填」。多条提醒被连续点开时，表单依次出现，不会覆盖正在填写的内容。
 
 对于以前手动关联的 Codex 对话，升级后首次后台刷新只补查已选会话的文件头。会话标识和文件身份一致、且明确是用户发起的桌面会话时，已有匹配会显示「Codex 桌面/IDE · 主会话」。不回扫旧对话，不从当前型号猜测历史型号。
 
@@ -312,7 +329,7 @@ trail-history associations --forget                 # 断开并清除此项目�
 
 ## 下载和安装
 
-RC.6 build 2 桌面包使用下表中的文件。首次运行请先[核对下载包和系统提示](#首次打开被拦截怎么办)。打开后核对完整版本号。[RC.4](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.4) 及以前的版本使用旧界面和入口。
+RC.6 build 3 桌面包使用下表中的文件。首次运行请先[核对下载包和系统提示](#首次打开被拦截怎么办)。打开后核对完整版本号。[RC.4](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.4) 及以前的版本使用旧界面和入口。
 
 | 系统 | 完整解压 | 打开 |
 | --- | --- | --- |
@@ -329,7 +346,7 @@ RC.6 build 2 桌面包使用下表中的文件。首次运行请先[核对下载
 
 ### 首次打开被拦截怎么办
 
-**先核对下载包。** 从[本仓库下载 RC.6 build 2](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6.build.2)。在压缩包所在文件夹打开终端（Mac 默认下载目录可先运行 `cd ~/Downloads`），只运行对应系统的一条命令。将输出的 64 个十六进制字符与 [RC.6 build 2 校验清单 SHA256SUMS.txt](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.2/SHA256SUMS.txt) 中同名文件的值逐位对照，忽略字母大小写。其他版本请用各自发布页的清单。若浏览器已自动解压且没保留原包，请重新下载并保留压缩包。
+**先核对下载包。** 从[本仓库下载 RC.6 build 3](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6.build.3)。在压缩包所在文件夹打开终端（Mac 默认下载目录可先运行 `cd ~/Downloads`），只运行对应系统的一条命令。将输出的 64 个十六进制字符与 [RC.6 build 3 校验清单 SHA256SUMS.txt](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.3/SHA256SUMS.txt) 中同名文件的值逐位对照，忽略字母大小写。其他版本请用各自发布页的清单。若浏览器已自动解压且没保留原包，请重新下载并保留压缩包。
 
 | 系统 | 在下载目录核对原始压缩包 |
 | --- | --- |
@@ -356,7 +373,7 @@ RC.6 build 2 桌面包使用下表中的文件。首次运行请先[核对下载
 
 若双击只显示脚本文本，在解压出的 `TrailHistory` 文件夹打开终端，运行 `bash ./TrailHistory.sh`。如提示找不到文件，先用 `ls` 确认能同时看到 `TrailHistory.sh` 和 `python` 目录。若提示 `Permission denied`，请检查是否完整解压、所在位置是否允许执行。不要用 `sudo` 启动或递归放宽权限。
 
-**NixOS** 请解压 [`TrailHistory-source.zip`](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.2/TrailHistory-source.zip)，在含 `default.nix` 的目录按 [Nix 构建步骤](#nixos) 启动。
+**NixOS** 请解压 [`TrailHistory-source.zip`](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.3/TrailHistory-source.zip)，在含 `default.nix` 的目录按 [Nix 构建步骤](#nixos) 启动。
 
 ## NixOS
 
@@ -470,7 +487,7 @@ tool="$HOME/.local/bin/trail-history"
 - 升级前先执行 `stop`，在新版本目录运行 `python -IB setup.py upgrade`，然后再执行 `start`。卸载用 `python -IB setup.py uninstall`，保留个人历史，可用 `python -IB setup.py restore` 恢复后重新启动。Linux 请将 `python` 换为 `python3`。
 - Windows 和 Linux 已测试本地 Git 推送、GitHub CLI 凭据助手、CommonTraces 目录筛选和合成数据检查。远端建库、浏览器授权和私有草稿发送使用测试替身，未向真实账号写入。
 
-[查看三端验证结果](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml) · [当前三端预发布版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6.build.2)
+[查看三端验证结果](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml) · [当前三端预发布版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6.build.3)
 
 ## 使用示例
 
@@ -492,6 +509,7 @@ tool="$HOME/.local/bin/trail-history"
 
 | 版本 | 主要变化 |
 | --- | --- |
+| **v1.0.0-rc.6 · build 3（预发布）** | 可按主会话沿用型号，区分同项目并发提醒。补填或回执可逐项选入草稿备注，预览全文。确认时重新检查撤回、冲突、授权与账号。 |
 | **v1.0.0-rc.6 · build 2（预发布）** | 新用户引导，本机补填、保留未知、可选的同轮沿用与 Mac 提醒，区分子代理和调用入口，识别范围内移动及批量删除。 |
 | **v1.0.0-rc.6 · build 1（预发布）** | 提示词记录开关与拒绝保护，可选文件类型，部分留档标记，检查结果与会话诊断，逐批授权的模型复核工具，跨平台升级回归及 PR 快检。 |
 | **v1.0.0-rc.5 · build 12（预发布）** | 新增按项目启用的 OpenCode 插件，关联原生子代理，核对工具结果和可单独清洗的主会话。升级不自动启用。 |
@@ -814,6 +832,24 @@ OpenCode、Claude Code、Codex、DeepSeek、Gemini、Antigravity、Kimi 和 ZCod
 
 「清洗原文」提供完整行及附加字段，务必逐行核对。仅在需要时展开「复核报告」，里面可能保留原始路径或敏感词。点「额外遮盖」只改这一份副本，改后需重新复核。「私有草稿」只对能发送的副本显示。核对账号和本次确认码后才会把无图清洗副本、标题、结果和备注发送到 CommonTraces。不会附带本机报告、留档或补丁，也不会自动公开。
 
+### 把补填型号带到私有草稿
+
+1. 在「留档版本 → 待补型号」里选择或输入型号。可保留未知，单步和整轮分别标注。保存不会发送任何内容。
+2. 打开同一项目的「上传轨迹…」，选择清洗结果或已有复核副本。核对整份原会话的清洗文本后，进入「私有草稿」。写好交付和验证情况，点「选择型号说明…」。默认全不选。点击条目选中，再点可取消。自定义型号也会原样放入备注，请避开内部名称和人名。
+3. 检查「最终备注预览」，点「应用选择」。随时可重新选择或清空。发送前还会显示目标账号、标题、结果和完整备注。合计最多 4,000 个字符，超出会提示缩短，不能静默截掉末尾。
+
+例如，选择一条本人补填和一条客户端回执后，页面会在你的备注末尾附上这段文字。
+
+```text
+| Models for selected steps | Codex / CLI / main / Orion-7 (user, step) | Codex / CLI / main / gpt-5 (client, turn)
+```
+
+`user` 表示本人补填，`client` 表示客户端上报。`step` 限单步，`turn` 限一轮，`session preference` 表示用户在某一轮设置的会话偏好，后续沿用不作为新的回执。`main` 是主会话，`child` 是子代理。相同的说明合并显示。仅选取当前项目、同一客户端和完整会话标识对应的留档证据。没有依据的入口或角色会写明未知，纯文件改动的本人说明、候选关联和其他会话不加入。说明不代表整份会话都用该型号，也不证明文件作者。
+
+型号说明只改这次投稿的备注。它不会改写清洗正文、原始会话或站点从原件解析的型号。说明不附加本机会话号、步骤号、提交号或路径。确认期间若撤回补填、同轮改用其他型号或收到改变证据的回执，请重新打开副本核对。取消本次发送可保留本机补填。撤回本机补填不会更改之前已发送的内容。
+
+### 定期清洗与中断恢复
+
 **定期清洗**　默认关闭。在「上传轨迹…」→「定期清洗…」逐项目开启。选择每隔 24 小时、累积 1 到 100 个不同会话，或先达到任一条件。后台留档运行时，按已有的完成事件排队，不遍历历史会话。只处理启用后新建、已结束并静置至少 10 分钟的独立 Codex 主会话。同一会话的多个待处理轮次合计一份。客户端在结束事件后继续写入时，按最后写入时间重新计算静置期，其他已达标的会话可先处理。挂起的跨客户端调用、子代理和历史补录跳过。自动任务在项目间串行，暂停项目或关闭设置会阻止新的清洗启动。已进入模型的任务可以完成。每项目最多排队 256 份并列出最近 64 次结果，列表更新不会删除旧副本。
 
 **关机、睡眠与重启**　睡眠期间仍存活的工作进程保有锁，唤醒后继续，不会仅因用时较长而另开一份。后台恢复后先检查进程锁和复核回执。已有完整回执的副本校验通过后直接恢复到结果列表。只有进度、部分文件或校验失败都不算完成。定期任务在确认中断后至少等 2 分钟，核对项目、权限和会话状态，仍符合条件才从头重试一次。其他待处理会话可以先做。手动任务和第二次中断须本人重新选择。已开始发送但结果未知时不自动重试，请先在网站查看。当前支持的 0.4.9 和 0.4.13 模块通过校验且模型环境就绪时，清洗在模型进程内处理输入，避免通过明文临时文件转交。其他安装方式可能保留工具自己的临时文件。中断后的不完整副本不能直接投稿。
@@ -866,6 +902,8 @@ OpenCode、Claude Code、Codex、DeepSeek、Gemini、Antigravity、Kimi 和 ZCod
 ```sh
 ~/.local/bin/trail-history share 0123456789 --draft 0123456789-xxxxxxxx --title "任务标题" --notes "要求。交付。已测与未测范围。" --outcome unsure
 ```
+
+要选入本会话的型号说明，可在同一条 `--draft` 命令末尾追加 `--with-model-notes`。按本次列出的编号用空格分隔选择，直接回车不附加。此选项仍需本人交互确认。日常留档、定期清洗和 `privacy --json` 都不会附加或上传补填内容。
 
 按终端提示核对摘要并输入确认词才会发送。只发送该份无图清洗会话及填写的元数据。不会附加补丁、源码包或 review 文件，没有自动上传、匿名和公开发布入口。草稿也将离开本机。上传结果不明时先在网站核对，避免重复。
 

@@ -8,7 +8,7 @@ import host,test_suite
 
 QUICK=['test_release','test_prompt_policy','test_partial_capture','test_quality',
        'test_milestones.Collaboration.test_copies_only_generic_project_instructions',
-       'test_evidence.Signals','test_versions.Analysis','test_model_evidence',
+       'test_evidence.Signals','test_versions.Analysis','test_model_evidence','test_draft_models',
        'test_invocations.Invocations.test_receipts_preserve_raw_edges_and_follow_prompt_removal',
        'test_associations.AssociationTests.test_interrupted_opt_out_cannot_restore_old_model_on_future_only_enable',
        'test_mask_tool','test_review_batch','test_model_review','test_prompt_audit',

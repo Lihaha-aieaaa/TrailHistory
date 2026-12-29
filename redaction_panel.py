@@ -290,6 +290,110 @@ def batch_dialog(page,tr,batch,reader,summary,authorize,approved):
     field.focus_set()
     return w
 
+def _draft_dialog(page,tr,title):
+    import tkinter as tk
+    from tkinter import ttk
+    win=tk.Toplevel(page)
+    win.title(tr(title))
+    win.transient(page)
+    win.geometry(f'{min(770,win.winfo_screenwidth()-52)}x{min(565,win.winfo_screenheight()-98)}')
+    win.grab_set()
+    def close(_=None):
+        win.destroy()
+        page.grab_set()
+    win.protocol('WM_DELETE_WINDOW',close)
+    win.bind('<Escape>',close)
+    body=ttk.Frame(win,padding=15)
+    body.pack(fill='both',expand=True)
+    buttons=ttk.Frame(body)
+    buttons.pack(side='bottom',fill='x',pady=(12,0))
+    ttk.Button(buttons,text=tr('取消'),command=close).pack(side='left')
+    return win,body,buttons,close
+
+def note_text(body,content=''):
+    from tkinter import ttk
+    from tkinter.scrolledtext import ScrolledText
+    style=ttk.Style(body)
+    text=ScrolledText(body,wrap='word',font='TkDefaultFont',height=4,width=44,exportselection=False,
+                      background=style.lookup('Paper.TFrame','background') or 'white',
+                      foreground=style.lookup('TLabel','foreground') or 'black')
+    text.insert('1.0',content)
+    text.pack(fill='both',expand=True)
+    return text
+
+def choose_models(page,tr,models,items,selected,notes,apply):
+    """Work on a fresh selection. Cancel, Escape or window close leave the form untouched."""
+    import tkinter as tk
+    from tkinter import ttk
+    win,body,buttons,close=_draft_dialog(page,tr,'选择型号说明')
+    ttk.Label(body,text=tr('只选这份会话里愿意分享的型号。点击选中，再点取消。自定义名称也会随备注发出。'),
+              wraplength=642,justify='left').pack(anchor='w')
+    ttk.Label(body,text=tr('user 为本人补填，client 为客户端上报。step 指单步，turn 指一轮，session preference 是会话偏好。'),
+              wraplength=640,justify='left',style='Small.TLabel').pack(anchor='w',pady=(4,8))
+    area=ttk.Frame(body)
+    area.pack(fill='both',expand=True)
+    style=ttk.Style(body)
+    listing=tk.Listbox(area,selectmode='multiple',exportselection=False,width=42,height=5,
+                       activestyle='dotbox',font='TkDefaultFont',selectbackground='#2458ac',selectforeground='white',
+                       background=style.lookup('Paper.TFrame','background') or 'white',
+                       foreground=style.lookup('TLabel','foreground') or 'black')
+    x=ttk.Scrollbar(area,orient='horizontal',command=listing.xview)
+    y=ttk.Scrollbar(area,command=listing.yview)
+    listing.configure(xscrollcommand=x.set,yscrollcommand=y.set)
+    x.pack(side='bottom',fill='x')
+    y.pack(side='right',fill='y')
+    listing.pack(expand=True,fill='both')
+    for i,item in enumerate(items):
+        listing.insert('end',item.text)
+        if item in selected:listing.selection_set(i)
+    caption=ttk.Label(body)
+    caption.pack(anchor='w',pady=(8,4))
+    preview=note_text(body)
+    def picked():return tuple(items[i] for i in listing.curselection())
+    def update(_=None):
+        selection=picked()
+        content=models.compose(notes(),selection)
+        caption.configure(text=tr('最终备注预览 · 已选 {n} 项 · {count}/4000').format(n=len(selection),count=len(content)))
+        preview.configure(state='normal')
+        preview.delete('1.0','end')
+        preview.insert('1.0',content)
+        preview.configure(state='disabled')
+        preview.yview_moveto(1)
+        submit.configure(state='normal' if not selection or len(content)<=models.LIMIT else 'disabled')
+    def save():
+        values=picked()
+        close()
+        apply(values)
+    submit=ttk.Button(buttons,text=tr('应用选择'),command=save,style='Primary.TButton')
+    submit.pack(side='right')
+    listing.bind('<<ListboxSelect>>',update)
+    listing.focus_set()
+    update()
+    return win
+
+def confirm_draft(page,tr,prompt,send):
+    """The full final text must be readable even on small screens with long notes."""
+    import tkinter as tk
+    from tkinter import ttk
+    win,body,buttons,close=_draft_dialog(page,tr,'仅发送无图私有草稿')
+    answer=tk.StringVar(win)
+    field=ttk.Entry(body,textvariable=answer,exportselection=False)
+    field.pack(side='bottom',fill='x',pady=(9,0))
+    text=note_text(body,prompt)
+    text.configure(state='disabled')
+    def accept():
+        value=answer.get()
+        close()
+        send(value)
+    submit=ttk.Button(buttons,text=tr('发送私有草稿'),style='Primary.TButton',command=accept,state='disabled')
+    submit.pack(side='right')
+    def validate(*_):
+        submit.configure(state='normal' if answer.get()=='DRAFT '+prompt.split()[-2] else 'disabled')
+    token=answer.trace_add('write',validate)
+    win.bind('<Destroy>',lambda event:answer.trace_remove('write',token) if event.widget is win else None,add='+')
+    field.focus_set()
+    return win
+
 def choose_advice(page,tr,codes,catalog,preview,show_line):
     import tkinter as tk
     from tkinter import ttk

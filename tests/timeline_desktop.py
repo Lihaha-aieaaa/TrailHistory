@@ -498,16 +498,19 @@ def test(src):
             assert not clipboard.mock_calls
         def exercise_labels(language):
             saved=['']
+            requests=[]
             def load_labels(*args):
                 if args[0]=='model-note':
                     _,request=args
                     assert request['id']==fixture(1)['steps'][0]['id'] and request['previous']==saved[0]
                     if request['value']=='星河-3':assert request['custom']
                     if request['value']=='invalid':return dict(status='invalid')
+                    requests.append(request)
                     saved[0]=request['value']
                     return dict(status='saved')
                 row=fixture(1)
-                row['steps'][0].update(model_note=dict(value=saved[0],choices=['gpt-5.4'],reported=False))
+                row['steps'][0].update(model_note=dict(value=saved[0],choices=['gpt-5.4'],reported=False,
+                    can_turn=True,can_session=True,count=3,session=bool(requests and requests[-1]['session'])))
                 return dict(rows=[row],refs=[],available=True,current='',truncated=False)
             view=desktop.open_window(root,'Labels',language,load_labels,lambda:None,graph)
             view.attributes('-alpha',0)
@@ -530,18 +533,24 @@ def test(src):
             wait(view)
             assert not saved[0] and field.winfo_exists()
             field.current(0)
+            custom,turn,session=[item for item in field.master.winfo_children() if isinstance(item,ttk.Checkbutton)]
+            assert not session.instate(['selected'])
+            turn.invoke()
+            session.invoke()
+            assert not turn.instate(['selected']) and session.instate(['selected'])
             press('保存到本机')
             wait(view)
-            assert saved[0]=='gpt-5.4'
+            assert saved[0]=='gpt-5.4' and requests[-1]['session'] and not requests[-1]['turn']
             field,press=open_dialog()
             assert field.get()==saved[0]
             press('撤回补填')
             wait(view)
-            assert not saved[0]
+            assert not saved[0] and requests[-1]['was_session'] and not requests[-1]['session']
             field,press=open_dialog()
+            [item for item in field.master.winfo_children() if isinstance(item,ttk.Checkbutton)][-1].invoke()
             press('保留未知')
             wait(view)
-            assert saved[0]=='unknown'
+            assert saved[0]=='unknown' and not requests[-1]['session']
             field,press=open_dialog()
             assert not field.get()
             next(item for item in field.master.winfo_children() if isinstance(item,ttk.Checkbutton)).invoke()

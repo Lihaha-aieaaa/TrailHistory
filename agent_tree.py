@@ -169,7 +169,9 @@ def step_rows(view,t,events,layout,groups,names,notes,prompts,roles):
             tags=[group,ACTIONS.get(e['action'],''),state,*view.STATES[state]]
             if (note:=step.get('model_note')) and not note.get('manual') and not note['reported']:
                 if 'unknown' in (note['value'],note.get('inherited')):tags.append('型号未知 型號未知 model-unknown')
-                elif note.get('inherited'):tags.append('本轮沿用 本輪沿用 turn-label '+note['inherited'])
+                elif note.get('inherited'):
+                    prefix='本会话沿用 本對話沿用 session-label ' if note.get('scope')=='session' else '本轮沿用 本輪沿用 turn-label '
+                    tags.append(prefix+note['inherited'])
                 else:tags.append('本机补填 本機補填 local-label '+note['value'] if note['value'] else '缺型号 缺型號 missing-model')
             if e.get('step_model'):tags.append(view.model_label(e['step_model'],t))
             if 'child_exit' in e:

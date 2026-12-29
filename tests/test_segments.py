@@ -67,6 +67,17 @@ class Segments(unittest.TestCase):
         self.assertNotIn('gpt-6',str(report.history(r)))
         self.assertNotIn('gpt-6',r.git('log','--format=%B'))
 
+    def test_trim_downgrades_session_preference_to_step_without_resurrecting_it(self):
+        labels=r.extension('model_notes')
+        for n in (1,2,3):
+            row=dict(cwd=str(r.ROOT),session_id='trial',turn_id=str(n),hook_event_name='UserPromptSubmit',prompt='Fix fixture')
+            if n==2:row['model']='claude-sonnet-4'
+            r.record('claude',r.extension('adapters').hook('claude',row,{}))
+            if n==1:
+                self.assertEqual(labels.save(r,dict(id=r.head(),previous='',value='claude-opus-5',session=True))['status'],'saved')
+        self.apply(6,6)
+        self.assertEqual(list(labels.read(r).values()),['claude-opus-5'])
+
     def test_kept_model_steps_follow_rewritten_shas_only(self):
         row=dict(cwd=str(r.ROOT),session_id='mixed',turn_id=1,hook_event_name='PostToolUse',tool_name='Bash',
                  tool_input=dict(command='pytest'),tool_response=dict(exit_code=0))

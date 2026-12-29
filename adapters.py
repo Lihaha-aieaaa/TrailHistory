@@ -59,6 +59,23 @@ def harness_profile(kind,value):
     """Only a known bundle class, never the user's profile name, paths or plugin list."""
     if kind=='deepseek' and value in ('desktop','headless'):return value
 
+def environment(client,record):
+    if client=='deepseek':
+        profile=harness_profile(client,record.get('local_launcher'))
+        return {'desktop':'desktop','headless':'cli'}.get(profile,'unknown')
+    mode=(record.get('client_mode') if record.get('edge')=='call' else None) or record.get('mode')
+    return mode if mode in ('cli','desktop/IDE','kimi-cli','kimi-app') else 'unknown'
+
+def preference_surface(link):
+    """Stable main-session surfaces; never infer a backend from the product name."""
+    client=link.get('agent')
+    if client=='deepseek' and link.get('mode')=='harness':
+        return harness_profile(client,link.get('local_launcher'))
+    if link.get('local_launcher'):return
+    mode=link.get('mode')
+    if mode in {'codex':('cli','desktop/IDE'),'claude':('cli',),'kimi':('kimi-cli','kimi-app')}.get(client,()):
+        return mode
+
 def add_flags(parser):
     parser.add_argument('--sources',action='store_true',help='Read future project prompts and tool metadata from Kimi Code and ZCode')
     for key in hooks()+optional():
@@ -338,6 +355,9 @@ def hook(kind,data,env):
                 raise ValueError('Missing agent identity')
     if row.get('hook_event_name')=='PostToolUse' and tool_failed(data):row['_failed']=True
     model_field(row,data.get('modelName' if kind=='antigravity' else 'model'))
+    if kind=='deepseek' and data.get('model_filtered') is True:
+        row.pop('_model',None)
+        row['_model_filtered']=True
     return row
 
 def identity(kind,data,origin):
