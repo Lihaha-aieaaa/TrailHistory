@@ -99,8 +99,8 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/oc" --no-audit --no-fund opencode-ai@1.19.6
           python -IB tests/opencode.py "$RUNNER_TEMP/oc/node_modules/.bin/opencode" "$GITHUB_WORKSPACE/client-fixture/node_modules/.bin/codex"
   portable-mac:
-    # Use the available arm64 pool for the app and full suite. Intel 26 covers foreign archives.
-    runs-on: macos-15
+    # Build and exercise the arm64 app on Apple Silicon. Intel covers foreign archives.
+    runs-on: macos-26
     timeout-minutes: 20
     steps: *portable-checks
   replay:
@@ -169,7 +169,7 @@ jobs:
         include:
           - {target: ubuntu-latest, platform: linux}
           - {target: windows-latest, platform: windows}
-          - {target: macos-15, platform: mac}
+          - {target: macos-26, platform: mac}
     runs-on: ${{ matrix.target }}
     timeout-minutes: 15
     steps:

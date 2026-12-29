@@ -960,6 +960,6 @@ OpenCode、Claude Code、Codex、DeepSeek、Gemini、Antigravity、Kimi 和 ZCod
 
 `tests/upgrades.py` 从 Git 历史提取 beta.3 至 RC.6 build 4 的 25 份旧程序，用临时目录验证保留配置、升级中断和续录。本地默认串行运行命令行检查，不打开窗口。完整回归可用 `python3 -IB test_suite.py --jobs 1` 降低并发。
 
-桌面验收会打开窗口，可能抢占键盘焦点。仅在专用桌面或 CI 运行 `tests/upgrades.py --desktop` 和其他界面测试。命令行通过不表示已验证按钮、提示或界面布局。CI 中升级验收显式启用桌面模式，最多并行 3 份。Windows 与 Linux 之间的重放独立进行，不必等 macOS 排队。macOS 15 运行核心检查和原生桌面包验收，macOS 26 Intel 验证跨平台重放。同一开发分支连续推送时，CI 只保留最新提交的运行。
+桌面验收会打开窗口，可能抢占键盘焦点。仅在专用桌面或 CI 运行 `tests/upgrades.py --desktop` 和其他界面测试。命令行通过不表示已验证按钮、提示或界面布局。CI 中升级验收显式启用桌面模式，最多并行 3 份。Windows 与 Linux 之间的重放独立进行，不必等 macOS 排队。macOS 26 的 Apple 芯片运行器负责核心检查和原生桌面包验收，Intel 运行器负责重放 Windows 和 Linux 的留档。同一开发分支连续推送时，CI 只保留最新提交的运行。
 
 本项目按 [MIT + No Capture License 1.1](LICENSE) 公开源码，标识为 `LicenseRef-MITNC-1.1`。该许可依据行为规定排除范围，不符合 OSI 开源定义。使用、修改及分发前请阅读完整条款和[上游说明](https://github.com/the-shop/mitnc/tree/v1.1)。独立重放包内的 LICENSE-TrailHistory 随 replay.py 提供，项目自身的源码和数据仍需单独确认分享权限。
