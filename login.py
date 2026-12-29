@@ -1,5 +1,5 @@
 """Non-interactive login entry point for Windows and XDG desktops."""
-import json,subprocess,sys
+import json,subprocess
 from pathlib import Path
 
 def main():
@@ -9,6 +9,4 @@ def main():
     if not cfg.get('autostart'):return
     with (base/'watch.log').open('ab') as log:
         subprocess.run([cfg['python'],'-IB',base/'recorder.py','start'],cwd=base,check=True,stdout=log,stderr=log)
-        if cfg.get('updates'):
-            subprocess.run([cfg['python'],'-IB',base/'update.py','--scheduled'],cwd=base,stdout=log,stderr=log)
 if __name__=='__main__':main()

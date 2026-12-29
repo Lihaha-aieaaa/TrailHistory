@@ -21,6 +21,8 @@ def run(r,tick=None):
     marker=r.HOME/'sources.enabled'
     poll_at=0;poll_delay=4
     report=r.extension('report')
+    storage=r.extension('storage')
+    limited=False
     protected=r.extension('file_guard').Observer(r)
     page=None;rendered=None;retry_page=0;revision=None
     def keep_partial(items):
@@ -40,15 +42,37 @@ def run(r,tick=None):
                 delay=min(900,delay*2 or 30) if err else 0
                 retry=now+delay;pending=None
             if page and page.done():
-                r.notice('report',page.exception())
-                if page.exception():retry_page=now+60
-                else:rendered,revision=page.result()
+                error=page.exception()
+                if not isinstance(error,storage.QuotaReached):
+                    r.notice('report',error)
+                    if error:retry_page=now+60
+                    else:rendered,revision=page.result()
                 page=None
-            if not (r.HOME/'paused').exists():
+            active=not ((r.HOME/'paused').exists() or os.path.lexists(r.BASE/'maintenance'))
+            last=None
+            if active:
                 try:protected.tick(now)
                 except Exception:
                     # An unreadable private record must never stop source capture.
                     r.notice('guard-watch',ValueError())
+                # Keep protecting user-selected files. Reuse the heartbeat and the
+                # usage cache, never walk the archive for every editor notification.
+                if (not limited or now>=beat) and (limited or storage.blocked(r)):
+                    try:
+                        with r.lock('capture.lock'):
+                            try:storage.guard(r)
+                            except storage.QuotaReached:
+                                limited=True
+                                if r.REPO:last=r.reconcile()
+                            else:
+                                limited=False
+                                audit=poll_at=retry_page=0
+                                observed=None
+                    except Exception as exc:
+                        limited=True
+                        r.notice('watch',exc)
+                    if limited:dirty_at=due=None
+            if active and not limited:
                 checked=False
                 try:
                     retry_blocked=blocked is not None and due is not None and now>=due
@@ -84,11 +108,11 @@ def run(r,tick=None):
                             if stamp is None:sources=None
                     if source_stamp and (now>=poll_at or capture_due):
                         try:
-                            if (r.HOME/'storage.issue').exists():r.extension('storage').guard(r)
                             if sources is None:sources=r.extension('sources').Reader(r)
                             changed=sources.poll()
                             poll_delay=4 if changed or due is not None else min(30,poll_delay*2)
                             r.notice('sources')
+                        except storage.QuotaReached:raise
                         except Exception as exc:
                             sources=None
                             r.notice('sources',exc)
@@ -110,6 +134,10 @@ def run(r,tick=None):
                     with r.lock('capture.lock'):last=r.reconcile()
                     # A quiet tick proves nothing about a previously missing root.
                     if checked:r.notice('watch')
+                except storage.QuotaReached:
+                    limited=True
+                    dirty_at=due=None
+                    beat=0
                 except r.SourceBlocked as exc:
                     # Keep the exact rejected metadata in memory. A notification alone
                     # must not reread a whole rejected batch every few seconds.
@@ -123,25 +151,25 @@ def run(r,tick=None):
                     audit=now+5
                     if due is not None:due=now+5
                     last=None
-                # A file created and removed across a crash can leave the
-                # old inventory identical to disk, even with no new events.
-                # Reconcile before rendering or syncing the interrupted head.
-                if last and last.get('recovered'):
-                    if due is None and blocked is None:
-                        dirty_at=now;due=now+(2 if watching else 3.1)
-                elif last:
-                    age=max(0,time.time()-last['time'])
-                    current=r.cached(r.HOME/'graph.json',{}).get('revision')
-                    if not page and now>=retry_page and (last['head']!=rendered or current!=revision) and age>=5:
+            # A file created and removed across a crash can leave the
+            # old inventory identical to disk, even with no new events.
+            # Reconcile before rendering or syncing the interrupted head.
+            if last and last.get('recovered'):
+                if not limited and due is None and blocked is None:
+                    dirty_at=now;due=now+(2 if watching else 3.1)
+            elif last:
+                age=max(0,time.time()-last['time'])
+                if not limited and not page and now>=retry_page and age>=5:
+                    if last['head']!=rendered or r.cached(r.HOME/'graph.json',{}).get('revision')!=revision:
                         page=jobs.submit(render,r,report,build)
-                    if r.REPO:
-                        if last['head']==r.synced():unsynced_at=None
-                        elif unsynced_at is None:unsynced_at=now
-                        if not pending and now>=retry and unsynced_at is not None and ((age>=8 and due is None) or now-unsynced_at>=90):
-                            pending=jobs.submit(r.sync);pushes+=1;unsynced_at=None;beat=0
+                if r.REPO:
+                    if last['head']==r.synced():unsynced_at=None
+                    elif unsynced_at is None:unsynced_at=now
+                    if not pending and now>=retry and unsynced_at is not None and ((age>=8 and due is None) or now-unsynced_at>=90):
+                        pending=jobs.submit(r.sync);pushes+=1;unsynced_at=None;beat=0
             now=time.monotonic()
             if now>=beat:
-                if now>=redact_at and due is None:
+                if active and not limited and now>=redact_at and due is None:
                     redact_at=now+60
                     if (r.HOME/'redactions.json').is_file():
                         try:
@@ -158,7 +186,7 @@ def run(r,tick=None):
             timeout=3 if watching else 1
             if due is not None and due>now:timeout=min(timeout,due-now)
             events=wait(timeout)
-            if events:
+            if events and active and not limited:
                 now=time.monotonic()
                 if dirty_at is None:dirty_at=now
                 due=min(now+2,dirty_at+20)

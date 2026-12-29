@@ -18,8 +18,8 @@ GIT_SHA='e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28'
 def config():
     return json.loads((STORE/'settings.json').read_bytes())
 
-def call(exe,*args):
-    result=subprocess.run([exe,'-IB',*args],cwd=SRC,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+def call(exe,*args,timeout=None):
+    result=subprocess.run([exe,'-IB',*args],cwd=SRC,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=timeout)
     if result.returncode:raise RuntimeError(result.stdout.decode('utf-8','replace')[-850:])
     return result.stdout.decode('utf-8','replace')
 
@@ -83,7 +83,10 @@ def install(root,scope,flags):
     args=['install',root,'--scanner',scanner,*flags]
     args+=['--scope='+item for item in scope]
     call(exe,SRC/'setup.py',*args)
-    if not MAC and '--autostart' not in flags:call(exe,STORE/'recorder.py','start')
+    if not MAC and '--autostart' not in flags:
+        try:call(exe,STORE/'recorder.py','start')
+        except (OSError,RuntimeError):return False
+    return True
 
 def local_module(name):
     spec=importlib.util.spec_from_file_location('desktop_'+name,SRC/(name+'.py'))
@@ -94,6 +97,7 @@ def local_module(name):
 catalog=local_module('adapters')
 languages=local_module('languages')
 dashboard=local_module('dashboard')
+updater=local_module('update')
 selection=local_module('scope')
 
 def recommended(rows):
@@ -169,14 +173,14 @@ def traces_panel(window,selected):
     runtime=desktop_runtime()
     target=runtime.extension('projects').bind(runtime,selected)
     if not hasattr(target.extension('share'),'require_project'):
-        raise ValueError('请先点击「检查并安装更新」。')
+        raise ValueError('请在「设置」中点击「检查更新」。')
     return target.extension('connections').open_panel(window,target,None,None,traces_only=True)
 
 def cleanup_panel(window,tr,selected='default',language='zh'):
     from tkinter import messagebox
     # An earlier installation only knows the old CLI reset. Never fall back to it.
     if not all((STORE/name).is_file() for name in ('owner_check.py','segments.py')):
-        messagebox.showinfo(tr('需要更新'),tr('请先点击「检查并安装更新」。'),parent=window)
+        messagebox.showinfo(tr('需要更新'),tr('请在「设置」中点击「检查更新」。'),parent=window)
         return
     runtime=desktop_runtime()
     registry=runtime.extension('projects')
@@ -233,7 +237,8 @@ def main():
             message='后台仍在完成写入。请稍后重试。如果正在升级，请从同一安装包重试。'
         messagebox.showerror('TrailHistory',tr(message),parent=window)
     window.report_callback_exception=error
-    if panel and sys.argv[4:5] in (['--protected'],['--traces']):
+    def pending():return os.path.lexists(STORE/'maintenance')
+    if panel and not pending() and sys.argv[4:5] in (['--protected'],['--traces']):
         # A shortcut may open a project panel, never choose files or send data.
         window.withdraw()
         if sys.argv[4]=='--traces':
@@ -255,7 +260,7 @@ def main():
     switch.pack(side='right',padx=6)
     def switch_language(event):
         languages.save(pref,code())
-        if (STORE/'settings.json').exists():manage()
+        if pending() or (STORE/'settings.json').exists():manage()
         else:
             def translate(parent):
                 for widget in parent.winfo_children():
@@ -283,7 +288,7 @@ def main():
     def open_page():
         name=current.get()
         if not (STORE/'version_view.py').is_file():
-            messagebox.showinfo(tr('需要更新'),tr('请先点击「检查并安装更新」。'))
+            messagebox.showinfo(tr('需要更新'),tr('请在「设置」中点击「检查更新」。'))
             return
         existing=timelines.get(name)
         if existing and existing.winfo_exists():
@@ -350,16 +355,12 @@ def main():
         if notes:=dashboard.capture_notes(info,tr):text+='\n\n'+notes
         if mode!='verify':text+='\n\n'+str(args[-1])
         messagebox.showinfo(tr('留档源码校验通过' if mode=='verify' else '已逐步校验并还原留档源码'),text)
-    updater=local_module('update')
-    scheduled=False
     active_tab=[0]
     def manage(event=None):
-        nonlocal scheduled
         for c in frame.winfo_children():c.destroy()
         frame.configure(padding=0)
-        cfg=config()
-        def run(*args):
-            return call(cfg['python'],*args)
+        def run(*args,timeout=None):
+            return call(cfg['python'],*args,timeout=timeout)
         def line(parent,pady=3):
             box=ttk.Frame(parent,style='Paper.TFrame')
             box.pack(fill='x',pady=pady)
@@ -373,6 +374,35 @@ def main():
             ctl=ttk.Button(parent,text=tr(text),command=fn,style=style)
             ctl.pack(side='left',fill='x',expand=True,padx=3,pady=2)
             return ctl
+        def busy(control,work,done):
+            dashboard.run_setup(window,control,tr,work,done,progress='正在检查并更新，请稍候…')
+        if pending():
+            if custom:
+                show('自定义留档正在维护。请在维护结束后刷新。如果操作已中断，请沿用原来的安装方式恢复。',13)
+                button('刷新',manage)
+                return
+            try:
+                state=updater.check_repair(STORE,SRC,updater.platform_host())
+                if not state: return manage()
+                cfg=config()
+                if not isinstance(cfg,dict) or not isinstance(cfg.get('python'),str) or not cfg['python']:
+                    raise ValueError('Incomplete configuration')
+            except (OSError,ValueError,KeyError,TypeError,RecursionError):
+                show('安装状态异常，请保留原目录，用同版或更新的完整安装包检查。')
+                button('刷新',manage)
+                return
+            label='修复中断的升级' if state['op']=='upgrade' else '继续完成安装'
+            reason=('升级未完成。请使用同一版或更新的完整安装包修复，保留原有项目、设置和历史。'
+                    if state['op']=='upgrade' else '安装或恢复未完成。继续使用原来的项目范围、客户端选择和设置完成注册。')
+            show(reason,13)
+            def repair():
+                if not messagebox.askyesno(tr(label),tr(reason),parent=window,default='no'):return
+                busy(control,lambda:run(SRC/'setup.py','repair'),manage)
+            if SRC!=STORE:control=button(label,repair)
+            else:show('请退出此窗口，从下载的完整安装包重新打开。')
+            button('刷新',manage)
+            return
+        cfg=config()
         if not custom and (STORE/'uninstalled').exists():
             show('已卸载，原来的历史和配置仍保留在本机。')
             button('恢复原有安装',lambda:(run(SRC/'setup.py','restore'),manage()))
@@ -381,20 +411,22 @@ def main():
         installed=updater.version(cfg['version'])
         newer=updater.newer_bundle(STORE,SRC,cfg['version'])
         target=VERSION+('  ·  build '+str(PACKAGE['build']) if cfg['version']==VERSION and newer else '')
+        def check_updates():
+            dashboard.update_panel(window,STORE,updater,tr,manage,custom=custom)
         def upgrade():
-            if newer:
-                title=tr('从当前安装包升级')
-                text='v'+cfg['version']+'  →  v'+target+'\n\n'+tr('保留本地历史、项目选择和配置。安装测试版后，自动更新将跟随测试版渠道。' if '-' in VERSION else '保留本地历史、项目选择和配置。')
-                if not messagebox.askyesno(title,text,parent=window,default='no'):return
-                run(SRC/'update.py','--from-package')
+            title=tr('从当前安装包升级')
+            text='v'+cfg['version']+'  →  v'+target+'\n\n'+tr('安装会暂时停止留档，保留历史和设置。请在当前任务完成后再安装。')
+            if not messagebox.askyesno(title,text,parent=window,default='no'):return
+            def done():
                 messagebox.showinfo(tr('升级完成'),'TrailHistory v'+config()['version'])
-            else:messagebox.showinfo('TrailHistory',run(STORE/'update.py')[-350:])
-            manage()
+                manage()
+            busy(update_button,lambda:run(SRC/'update.py','--from-package'),done)
         if newer and not custom:
             banner=ttk.Frame(frame,padding=(16,6))
             banner.pack(fill='x')
             ttk.Label(banner,text='v'+cfg['version']+'   →   v'+target).pack(side='left',padx=10)
-            ttk.Button(banner,text=tr('从当前安装包升级'),command=upgrade,style='Primary.TButton').pack(side='right')
+            update_button=ttk.Button(banner,text=tr('从当前安装包升级'),command=upgrade,style='Primary.TButton')
+            update_button.pack(side='right')
         modern=installed>=updater.version('0.7.0-beta.5')
         managed=installed>=updater.version('0.8.0')
         if modern:
@@ -459,7 +491,13 @@ def main():
             scope_actions=[(tr('范围与活动…'),lambda:scope_panel(window,row,tr))]
             if managed and not archived:
                 scope_actions.append((tr('GitHub Actions…'),lambda:dashboard.actions_panel(window,row,run,cli,tr)))
-            dashboard.action_group(details,tr('项目留档'),scope_actions,info=display)
+            storage=None
+            if 'storageBlocked' in row and row['state'] not in ('paused','archived'):
+                folder=Path(cfg.get('home',STORE))
+                if row['name']!='default':folder=folder/'projects'/row['name']
+                if folder.is_relative_to(HOME):folder=Path('%USERPROFILE%' if WIN else '~')/folder.relative_to(HOME)
+                storage=(tr('检查存储…'),lambda:dashboard.storage_panel(window,row['name'],folder,run,cli,tr,manage))
+            dashboard.action_group(details,tr('项目留档'),scope_actions,info=display,shortcut=storage)
         else:dashboard.action_group(details,tr('项目留档'),[],info=display)
         if modern and not archived:
             seen=row.get('clientEvents',{})
@@ -479,6 +517,8 @@ def main():
         def connect():
             r=desktop_runtime()
             def change(*args):
+                if updater.managed(STORE):
+                    return run(STORE/'setup.py','upgrade','--manage-watcher',*args)
                 restart=cfg['manual'] and not cfg.get('autostart') and updater.platform_host().stop_watcher(STORE,for_upgrade=True)
                 try:
                     run(STORE/'setup.py','upgrade',*args)
@@ -546,7 +586,7 @@ def main():
             action(project_actions,'恢复项目' if archived else '归档项目',archive)
         note(settings,tr('所有项目')+'  ·  TrailHistory '+cfg['version'])
         if custom:
-            action(line(settings),'GitHub Releases',lambda:webbrowser.open('https://github.com/'+updater.REPO+'/releases'))
+            action(line(settings),'检查更新',check_updates)
             return
         if cfg['manual']:
             service=line(settings)
@@ -557,12 +597,9 @@ def main():
                 run(SRC/'setup.py','uninstall')
                 manage()
         app_controls=line(settings)
-        if not newer:action(app_controls,'检查并安装更新',upgrade)
+        if not newer:action(app_controls,'检查更新',check_updates)
         action(app_controls,'卸载并保留历史',uninstall,'Risk.TButton')
-        if not newer and not scheduled and cfg.get('updates') and (STORE/'update.py').exists():
-            scheduled=True
-            subprocess.Popen([cfg['python'],'-IB',STORE/'update.py','--scheduled'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    if (STORE/'settings.json').exists():
+    if pending() or (STORE/'settings.json').exists():
         manage()
     else:
         show('选择一个项目开始留档',17)
@@ -633,7 +670,6 @@ def main():
             info_login.original='安装后将随登录启动。'
             info_login.pack(side='left',padx=(5,12))
         else:option(login,'autostart','登录桌面时启动留档',side='left',padx=(0,12))
-        option(login,'updates','允许自动更新（每天最多检查一次）',side='left')
         clients=dashboard.client_choices(options,tr,catalog)
         flags.update(clients)
         def begin():
@@ -646,15 +682,21 @@ def main():
             if WIN and not shutil.which('git') and not (TOOLS/'MinGit/cmd/git.exe').exists():
                 if not messagebox.askyesno(tr('需要 Git'),tr('下载并校验 Git for Windows 提供的 MinGit（约 53 MB）？仅安装在你的用户目录。')):return
             enabled=[key for key,value in clients.items() if value.get()]
+            def work():
+                nonlocal started
+                started=install(root,scope,opts)
             def done():
                 dashboard.client_notice(enabled,tr,catalog)
                 manage()
-                open_page()
-            dashboard.run_setup(window,start,tr,lambda:install(root,scope,opts),done)
+                if started is False:
+                    messagebox.showwarning('TrailHistory',tr('安装已完成，后台未能启动。请在「设置」中点「启动后台留档」。'),parent=window)
+                else:open_page()
+            started=None
+            dashboard.run_setup(window,start,tr,work,done)
         start=button('安装并打开时间线',begin)
         start.pack_configure(side='bottom',before=options)
         update_count()
-    if panel and sys.argv[4:5]==['--check-panel']:
+    if panel and sys.argv[-1:]==['--check-panel']:
         window.update_idletasks()
         if not window.winfo_children():raise ValueError('Empty panel')
         window.after(100,window.destroy)

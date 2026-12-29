@@ -1,7 +1,7 @@
 """An installation owns one legacy root and independent, opt-in project stores.
 Each process runs a single recorder context. No project switch mutates another context.
 """
-import argparse,contextlib,hashlib,importlib.util,json,os,re,subprocess,sys,time
+import argparse,contextlib,hashlib,importlib.util,json,os,re,subprocess,sys,tempfile,time
 from collections import Counter
 from pathlib import Path
 
@@ -84,11 +84,11 @@ def select(r,cwd):
     hits=[name for name,root in roots.items() if path.is_relative_to(root)]
     return hits[0] if len(hits)==1 else None
 
-def bind(r,name,cfg=None):
+def bind(r,name,cfg=None,*,staged=None):
     if name=='default':return r
     if cfg is None:cfg=entries(r).get(name)
     if not cfg:raise ValueError('Unknown project')
-    store=directory(r,name)
+    store=staged or directory(r,name)
     if not store.is_dir():raise ValueError('Missing project store')
     spec=importlib.util.spec_from_file_location('trail_project_'+name,r.BASE/'recorder.py')
     module=importlib.util.module_from_spec(spec)
@@ -99,19 +99,40 @@ def bind(r,name,cfg=None):
     spec.loader.exec_module(module)
     return module
 
-def hooks(r,tx,remove=False):
+def hooks(r,tx,remove=False,*,retry=False,adapter=None):
+    adapter=adapter or r.extension('hooks')
     for cfg in entries(r).values():
-        if not any(cfg.get(k) for k in r.extension('hooks').PROJECT_HOOKS) or cfg.get('archived'):continue
+        if not any(cfg.get(k) for k in adapter.PROJECT_HOOKS) or cfg.get('archived'):continue
         root=Path(cfg['root'])
         if not root.is_dir() or [root.stat().st_dev,root.stat().st_ino]!=cfg['identity']:
             raise ValueError('Registered root unavailable or replaced')
-        r.extension('hooks').update(dict(cfg,python=r.CFG['python']),r.BASE/'recorder.py',tx,remove)
+        adapter.update(dict(cfg,python=r.CFG['python']),r.BASE/'recorder.py',tx,remove,retry=retry)
+
+def baseline(project,items,*,retry):
+    """Resume after a hard exit without ever replacing a committed starting point."""
+    if retry and (project.HOME/'history.git').exists() and project.git('for-each-ref','--format=%(refname)','refs/heads'):
+        project.head()
+        project.git('fsck','--no-dangling')
+        with project.lock('capture.lock'):project.reconcile()
+    else:
+        project.scope.validate_initial(project,items)
+        project.snapshot('baseline','local','initial',initial=items)
+
+def skip_offline_events(project):
+    if (project.HOME/'sources.enabled').is_file() or (project.HOME/'association.json').is_file():
+        project.write(project.HOME/'resumed.json',dict(since=int(time.time()*1000)))
+
+def addition_key(r,cfg,a,folder):
+    # Match both the requested scope/consent and the actual reader cutoff files.
+    fields=[cfg,a.no_prompts,sorted(r.extension('adapters').requested_readers(a)),
+            r.extension('update').policy(folder,r.host)]
+    return hashlib.sha256(json.dumps(fields,sort_keys=True).encode()).hexdigest().encode()
 
 def add(r,a):
     root=Path(a.path).expanduser().resolve(strict=True)
     records=entries(r)
     store=directory(r,a.name)
-    if a.name in records or store.exists():raise ValueError('Project name in use')
+    if a.name in records:raise ValueError('Project name in use')
     roots=[r.ROOT,r.HOME,r.BASE,*(Path(c['root']) for c in records.values())]
     if (not root.is_dir() or root==root.parent or root==Path.home() or
             any(root.is_relative_to(p) or p.is_relative_to(root) for p in roots)):
@@ -123,19 +144,36 @@ def add(r,a):
              **r.extension('adapters').grants(a))
     r.scope.configure(cfg,a)
     with contextlib.ExitStack() as tx:
-        store.mkdir(parents=True,mode=0o700)
-        tx.callback(r.host.remove_tree,store)
+        marker=store/'adding'
+        retry=os.path.lexists(store)
+        if retry:
+            if not marker.is_file():raise ValueError('Project name in use')
+            key=r.host.read_stable(marker,r.host.regular_file(marker),64)
+            if key!=addition_key(r,cfg,a,store):
+                raise ValueError('Retry using the original project folder, scope and permissions')
+        else:
+            # Make privacy settings and the recovery marker visible together,
+            # before copying any source or registering a hook.
+            store.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=store.parent) as temp:
+                staged=Path(temp)/a.name
+                staged.mkdir(mode=0o700)
+                project=bind(r,a.name,cfg,staged=staged)
+                if a.no_prompts:set_prompts(project,False)
+                r.extension('client_access').initial_readers(project,a)
+                (staged/marker.name).write_bytes(addition_key(r,cfg,a,staged))
+                staged.rename(store)
+            tx.callback(r.host.remove_tree,store)
         project=bind(r,a.name,cfg)
-        if a.no_prompts:set_prompts(project,False)
-        r.extension('client_access').initial_readers(project,a)
         items=project.inventory()
-        r.scope.validate_initial(project,items)
-        project.snapshot('baseline','local','initial',initial=items)
-        project.extension('report').build(project,None,store,True)
-        r.extension('hooks').update(project.CFG,r.BASE/'recorder.py',tx)
+        baseline(project,items,retry=retry)
+        if not (store/'latest.html').is_file():project.extension('report').build(project,None,store,True)
+        r.extension('hooks').update(project.CFG,r.BASE/'recorder.py',tx,retry=retry)
+        if retry:skip_offline_events(project)
         records[a.name]=cfg
         r.write(r.HOME/'projects.json',records)
         tx.pop_all()
+    with contextlib.suppress(OSError):marker.unlink()
     print('Local only',a.name,len(items),'files',store/'latest.html')
     if a.claude:print('Review .claude/settings.local.json and restart Claude Code.')
     if a.codex:print('Review the three project hooks in Codex.')
@@ -193,7 +231,7 @@ def overview(r,records):
         missing=problem in ('project directory replaced','project not accessible or wrong root')
         code=codes.get(name)
         rows.append(dict(name=name,root=cfg['root'],displayTitle=display_title(cfg['root'],code),displayCode=code,
-                         hooks=hooks,protection=guard,rootUnavailable=missing,
+                         hooks=hooks,protection=guard,rootUnavailable=missing,storageBlocked=os.path.lexists(home/'storage.issue'),
                          traceReview=not (cfg.get('demo') or cfg.get('archived')),
                          scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
                          exclusions=cfg.get('excluded_files',[]),clientEvents=seen,optionalClients=optional,clientSummary=summary,
@@ -218,6 +256,8 @@ def main(r,argv):
     sub.add_parser('restore').add_argument('name')
     a=p.parse_args(argv)
     with r.lock('projects.lock'):
+        if a.op in ('add','archive','restore') and any(os.path.lexists(r.BASE/key) for key in ('maintenance','uninstalled')):
+            raise ValueError('Installation in progress')
         if a.op=='add':return add(r,a)
         records=entries(r)
         if a.op=='restore':
@@ -225,7 +265,7 @@ def main(r,argv):
             if not project.CFG.get('archived'):raise ValueError('Expected an archived project')
             project.inventory()
             with contextlib.ExitStack() as tx,project.lock('capture.lock'):
-                r.extension('hooks').update(project.CFG,r.BASE/'recorder.py',tx)
+                r.extension('hooks').update(project.CFG,r.BASE/'recorder.py',tx,retry=True)
                 records[a.name].pop('archived')
                 if not records[a.name].pop('paused_before_archive',False):
                     project.write(project.HOME/'resumed.json',dict(since=int(time.time()*1000)))
@@ -239,10 +279,15 @@ def main(r,argv):
             if project is r or project.CFG.get('archived'):raise ValueError('Expected an active additional project')
             r.extension('file_guard').ensure_cancellable(project.HOME)
             with contextlib.ExitStack() as tx,project.lock('capture.lock'):
-                if (project.HOME/'paused').exists():records[a.name]['paused_before_archive']=True
+                pause=project.HOME/'paused'
+                if os.path.lexists(pause):
+                    # An interrupted archive created its own pause. Old and
+                    # explicit pause files always keep the user's preference.
+                    with r.host.open_source(pause) as stream:
+                        if stream.read(10)!=b'"archive"':records[a.name]['paused_before_archive']=True
                 else:
-                    (project.HOME/'paused').touch()
-                    tx.callback((project.HOME/'paused').unlink)
+                    project.write(pause,'archive')
+                    tx.callback(pause.unlink)
                 if any(project.CFG.get(k) for k in r.extension('hooks').PROJECT_HOOKS):
                     root=project.ROOT
                     if [root.stat().st_dev,root.stat().st_ino]!=project.CFG['identity']:raise ValueError('Root replaced')
@@ -265,7 +310,7 @@ class Workers:
         self.next=0
     def tick(self):
         if (self.r.HOME/'uninstalled').exists() or (self.r.HOME/'stop.request').exists():return False
-        if time.monotonic()<self.next or (self.r.HOME/'maintenance').exists():return True
+        if time.monotonic()<self.next or os.path.lexists(self.r.HOME/'maintenance'):return True
         self.next=time.monotonic()+3
         r=self.r
         try:
@@ -315,7 +360,7 @@ def parent_edit(r,kind,event):
         except Exception as exc:target.notice('association',exc)
 
 def deliver(r,adapters,kind,raw):
-    if (r.HOME/'uninstalled').exists() or (r.HOME/'maintenance').exists():return
+    if (r.HOME/'uninstalled').exists() or os.path.lexists(r.BASE/'maintenance'):return
     try:
         event=adapters.hook(kind,raw,os.environ)
         name=select(r,event.get('cwd'))
@@ -335,7 +380,6 @@ def deliver(r,adapters,kind,raw):
 
 def dispatch(r,args):
     adapters=r.extension('adapters')
-    if args[:1]==['projects']:return main(r,args[1:])
     if args and args[0] in adapters.CLIENTS and adapters.CLIENTS[args[0]].delivery=='hook':
         if args==['opencode','--stream']:
             return r.extension('opencode_plugin').stream(r,lambda row:deliver(r,adapters,'opencode',row))
@@ -344,6 +388,12 @@ def dispatch(r,args):
         finally:
             if args[0] in ('gemini','antigravity'):print('{}')
         return
+    # A worker may supply its health heartbeat, and a stop must always
+    # override a temporary upgrade restart. Other commands await repair.
+    if os.path.lexists(r.BASE/'maintenance') and args not in (['watch'],['stop'],['--project','default','stop']):
+        if args[:1]==['--project'] and args[2:3]==['watch-worker']:return
+        raise ValueError('Installation in progress')
+    if args[:1]==['projects']:return main(r,args[1:])
     implicit=False
     if args[:1]==['--project']:
         if len(args)<2:raise ValueError('Expected project name')
@@ -354,6 +404,8 @@ def dispatch(r,args):
         implicit=True
         name=select(r,Path.cwd())
         if not name:name='default'
+    if os.path.lexists(r.BASE/'uninstalled') and args not in ([],['status'],['stop'],['log'],['prompts'],['-h'],['--help']):
+        raise ValueError('Restore this installation first')
     target=bind(r,name)
     if (implicit and args and args[0] not in ('status','-h','--help') and args not in (['clients'],['prompts'])
             and not target.accepts_directory(Path.cwd())):

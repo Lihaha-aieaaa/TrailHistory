@@ -35,6 +35,22 @@ class Scanner(unittest.TestCase):
                 self.assertEqual((folder/name).read_bytes(),b'fixture')
 
 class QuickChecks(unittest.TestCase):
+    def test_upgrade_trials_use_the_cli_unless_desktop_is_requested(self):
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('upgrade_trials',ROOT/'tests/upgrades.py')
+        trials=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(trials)
+        with patch.object(trials,'upgrade_ui') as ui,patch.object(trials.subprocess,'run') as run:
+            for interrupted in (False,True):
+                trials.apply_package(ROOT,'1.0.0-rc.6',repair=interrupted)
+                self.assertEqual(run.call_args.args[0],[sys.executable,'-IB',ROOT/'update.py','--from-package'])
+                self.assertTrue(run.call_args.kwargs['check'])
+            ui.assert_not_called()
+            self.assertEqual(run.call_count,2)
+            trials.apply_package(ROOT,'1.0.0-rc.6',desktop=True,repair=True)
+            ui.assert_called_once_with(ROOT,'1.0.0-rc.6',repair=True)
+            self.assertEqual(run.call_count,2)
+
     def test_public_collaboration_templates_do_not_veto_the_task(self):
         import prompt_policy
         readme=(ROOT/'README.md').read_text(encoding='utf-8')

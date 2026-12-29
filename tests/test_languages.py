@@ -33,6 +33,31 @@ class Languages(unittest.TestCase):
                 self.assertEqual(fields(key),fields(tw),key)
                 self.assertNotIn('<',en+tw)
 
+    def test_storage_alert_respects_other_states_and_uses_the_reported_limit(self):
+        import dashboard
+        states=dict(paused='已暂停',archived='已归档',attention='需要检查')
+        blocked=dict(state='attention',storageBlocked=True)
+        self.assertEqual(dashboard.project_status(blocked,states),dashboard.STORAGE_PAUSED)
+        self.assertEqual(dashboard.project_status(dict(state='attention'),states),'需要检查')
+        for state in ('paused','archived'):
+            self.assertEqual(dashboard.project_status(dict(blocked,state=state),states),states[state])
+        missing=dict(blocked,rootUnavailable=True)
+        self.assertEqual(dashboard.project_status(missing,states),'原项目目录不可用')
+        for alert in (dict(issue=True),dict(unread=1)):
+            self.assertEqual(dashboard.project_status(dict(missing,protection=alert),states),'请检查文件保护')
+        for lang in languages.NAMES:
+            def tr(key):return languages.translate(lang,key)
+            info=dict(usedBytes=12*1048576+524288,limitMiB=12,storageBlocked=True)
+            text=dashboard.storage_summary(info,tr)
+            self.assertIn('12.50 MiB',text)
+            self.assertIn('12 MiB',text)
+            self.assertIn(tr(dashboard.STORAGE_PAUSED),text)
+            self.assertIn(tr('重新核对'),text)
+            info.update(limitMiB=64,storageBlocked=False)
+            self.assertIn(tr('本地存储未达上限。'),dashboard.storage_summary(info,tr))
+            info.update(limitMiB=None)
+            self.assertEqual(dashboard.storage_summary(info,tr),tr('已用 {used} MiB · 未设本地上限').format(used='12.50'))
+
     def test_timeline_carries_local_controls_and_escapes_paths(self):
         import recorder as r,report,test_recorder
         case=test_recorder.Pilot()

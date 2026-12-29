@@ -32,7 +32,8 @@ def release(old,store,asset,target):
                    digest='sha256:'+hashlib.sha256(data).hexdigest())
         rows=[dict(tag_name='v'+target,draft=False,prerelease=True,assets=[entry])]
         old.fetch=lambda link:blob if link==url else json.dumps(rows).encode()
-        old.check(store)
+        item=old.check(store)
+        if hasattr(old,'install_checked'):old.install_checked(store,item)
     settings=(store/'settings.json').read_bytes()
     try:feed(data+b'!')
     except ValueError as err:assert 'digest' in str(err)
@@ -40,13 +41,15 @@ def release(old,store,asset,target):
     assert (store/'settings.json').read_bytes()==settings
     feed(data)
 
-def upgrade_ui(src,version):
+def upgrade_ui(src,version,*,repair=False):
     import tkinter as tk
     from tkinter import ttk,messagebox
     app=load(src,'launcher')
     confirmed=[]
     def answer(title,text,**kw):
-        assert version in text and app.VERSION in text and kw.get('default')=='no'
+        assert kw.get('default')=='no'
+        if repair:assert '升级未完成' in text
+        else:assert version in text and app.VERSION in text
         confirmed.append(title)
         return len(confirmed)==2
     messagebox.askyesno=answer
@@ -60,21 +63,38 @@ def upgrade_ui(src,version):
             for child in parent.winfo_children():
                 yield child
                 yield from walk(child)
-        button=next(w for w in walk(window) if isinstance(w,ttk.Button) and w.cget('text')=='从当前安装包升级')
+        action='修复中断的升级' if repair else '从当前安装包升级'
+        button=next(w for w in walk(window) if isinstance(w,ttk.Button) and w.cget('text')==action)
         manifest=app.STORE/'manifest.json'
         before=manifest.read_bytes()
         button.invoke()
         assert manifest.read_bytes()==before,'A cancelled upgrade changed the build'
+        assert (app.STORE/'maintenance').exists()==repair
         assert app.config()['version']==version and not errors,errors
+        ticks=[]
+        window.after_idle(lambda:ticks.append(True))
         button.invoke()
-        window.update_idletasks()
+        assert button.instate(['disabled'])
+        button.invoke()
+        until=time.monotonic()+100
+        while button.winfo_exists() and time.monotonic()<until and not errors:
+            window.update()
+            time.sleep(.02)
+        assert ticks and not button.winfo_exists(),errors
+        assert not (app.STORE/'maintenance').exists()
         assert len(confirmed)==2 and app.config()['version']==app.VERSION and not errors,errors
         assert any(isinstance(w,ttk.Treeview) and 'second' in w.get_children() for w in walk(window))
         window.destroy()
     tk.Tk.mainloop=drive
     app.main()
 
-def trial(src,prior,version,mode):
+def apply_package(src,version,*,desktop=False,repair=False):
+    # A transparent Tk window can still take keyboard focus on macOS.
+    # Use the same entrypoint as the confirm button unless testing the UI.
+    if desktop:return upgrade_ui(src,version,repair=repair)
+    subprocess.run([sys.executable,'-IB',src/'update.py','--from-package'],check=True,timeout=100)
+
+def trial(src,prior,version,mode,*,desktop=False):
     home=Path.home()
     assert home.name=='demo account' and home.parent==prior.parent
     store=home/'.local/share/trail-history'
@@ -140,7 +160,25 @@ def trial(src,prior,version,mode):
             chosen.write_bytes(b'let x=1\n')
         cli('start')
         wait(lambda:(store/'heartbeat.json').is_file() and (extra/'heartbeat.json').is_file())
-        if mode=='feed':
+        if mode=='interrupted':
+            # Kill a real installer after it switches the manifest. Only the
+            # complete package knows how to repair a mixed old/new runtime.
+            cut="""import os,sys,importlib.util
+spec=importlib.util.spec_from_file_location('installer',sys.argv[1])
+app=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(app)
+original=app.replace
+def write(tx,path,*args,**kwargs):
+    original(tx,path,*args,**kwargs)
+    if path.name=='manifest.json':os._exit(77)
+app.replace=write
+app.upgrade(manage=True)
+"""
+            child=subprocess.run([sys.executable,'-IB','-c',cut,src/'setup.py'],cwd=project,timeout=85)
+            assert child.returncode==77 and read(store/'maintenance')['restart']
+            assert not host.running(store)
+            apply_package(src,version,desktop=desktop,repair=True)
+        elif mode=='feed':
             old=load(store,'update')
             if old.version(target):
                 release(old,store,next(p/'TrailHistory-update.zip' for p in src.parents if (p/'TrailHistory-update.zip').is_file()),target)
@@ -148,8 +186,8 @@ def trial(src,prior,version,mode):
                 # Older clients cannot parse rc tags. Verify fail-closed, then open the new installer.
                 assert not old.candidate([dict(tag_name='v'+target,draft=False,prerelease=True)],version)
                 mode='legacy feed skipped + bundle'
-                upgrade_ui(src,version)
-        else:upgrade_ui(src,version)
+                apply_package(src,version,desktop=desktop)
+        else:apply_package(src,version,desktop=desktop)
         expected_build=read(src/'manifest.json')['build']
         wait(lambda:all((beat:=read(where/'heartbeat.json')).get('version')==target and
                         beat.get('package_build')==expected_build for where in (store,extra)))
@@ -183,7 +221,7 @@ def trial(src,prior,version,mode):
         cli('stop')
         run(store/'setup.py','uninstall')
 
-def main(src,jobs):
+def main(src,jobs,*,desktop=False):
     started=time.monotonic()
     exe=src/('python/python.exe' if os.name=='nt' else 'python/bin/python3.13')
     # Several RC.5 builds share their marketing version.
@@ -198,7 +236,8 @@ def main(src,jobs):
                            ('1.0.0-rc.5','43e308c29faf6b9cc2aa849676eeb3e5e566287f'),
                            ('1.0.0-rc.6','f2542aa5c4a74e7b7de812da2fbab5b51c0927e9'),
                            ('1.0.0-rc.6','2c1fd83ed75d77becfecee6fdd54d1d285689306'),
-                           ('1.0.0-rc.6','eb9807f5aebac10a5d0bfc9e68ccff1c7cb69a6e')]
+                           ('1.0.0-rc.6','eb9807f5aebac10a5d0bfc9e68ccff1c7cb69a6e'),
+                           ('1.0.0-rc.6','3e2f9884a85ffcac8c67a467fec20d878a23d143')]
     def check(entry):
         version,commit=entry
         with tempfile.TemporaryDirectory() as tmp:
@@ -214,20 +253,25 @@ def main(src,jobs):
             env.update(HOME=str(home),USERPROFILE=str(home),TEMP=str(root),TMP=str(root),TMPDIR=str(root),
                        APPDATA=str(home/'AppData/Roaming'),XDG_CONFIG_HOME=str(home/'.config'),XDG_DATA_HOME=str(home/'.local/share'))
             mode='feed' if version in ('0.7.0-beta.3','1.0.0-rc.2') else 'bundle'
-            subprocess.run([exe,'-IB',Path(__file__).resolve(),src,prior,version,mode],env=env,check=True,timeout=210)
+            if version=='1.0.0-rc.6' and json.loads((prior/'manifest.json').read_bytes())['build']==4:mode='interrupted'
+            flags=['--desktop'] if desktop else []
+            subprocess.run([exe,'-IB',Path(__file__).resolve(),src,prior,version,mode,*flags],env=env,check=True,timeout=210)
 
     # Each child has a separate home, prior release, temp tree and watcher.
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         list(pool.map(check,cases))
-    print(f'{len(cases)} upgrade cases passed in {time.monotonic()-started:.1f}s ({jobs} workers)')
+    route='desktop' if desktop else 'CLI'
+    print(f'{len(cases)} upgrade cases passed in {time.monotonic()-started:.1f}s ({jobs} workers, {route})')
 
 if __name__=='__main__':
-    if len(sys.argv)==5 and sys.argv[-1] in ('feed','bundle'):
-        trial(Path(sys.argv[1]),Path(sys.argv[2]),*sys.argv[3:])
-    else:
-        import argparse
-        parser=argparse.ArgumentParser(description=__doc__)
-        parser.add_argument('src',type=Path)
-        parser.add_argument('-j','--jobs',type=int,choices=range(1,5),default=3)
-        args=parser.parse_args()
-        main(args.src.resolve(),args.jobs)
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('src',type=Path)
+    parser.add_argument('case',nargs='*',help=argparse.SUPPRESS)
+    parser.add_argument('--desktop',action='store_true',help='Exercise actual windows and confirmation buttons. May take focus.')
+    parser.add_argument('-j','--jobs',type=int,choices=range(1,5),default=1)
+    args=parser.parse_args()
+    if not args.case:main(args.src.resolve(),args.jobs,desktop=args.desktop)
+    elif len(args.case)==3 and args.case[-1] in ('feed','bundle','interrupted'):
+        trial(args.src.resolve(),Path(args.case[0]),*args.case[1:],desktop=args.desktop)
+    else:parser.error('invalid upgrade trial')

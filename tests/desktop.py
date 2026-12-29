@@ -8,6 +8,151 @@ def load(name,src):
     spec.loader.exec_module(module)
     return module
 
+def check_updates(app,window,walk):
+    """Drive the real controls. A check can be closed while only metadata is in flight."""
+    from tkinter import ttk,messagebox
+    import threading
+    from unittest.mock import patch
+    ui=app.updater
+    current=app.config()['version']
+    build=app.PACKAGE['build']
+    base=app.STORE
+    settings=(base/'settings.json').read_bytes()
+    old=(base/'last.json').read_bytes()
+    def buttons(root):
+        return {w.cget('text'):w for w in walk(root) if isinstance(w,ttk.Button)}
+    def press(root,text):
+        buttons(root)[text].invoke()
+    def wait(condition):
+        until=time.monotonic()+8
+        while not condition() and time.monotonic()<until:
+            window.update()
+            time.sleep(.015)
+        assert condition()
+    def open_check():
+        press(window,'检查更新')
+        window.update()
+        return window.grab_current()
+    def labels(view):
+        return ' '.join(w.cget('text') for w in walk(view) if isinstance(w,ttk.Label))
+    waiting=threading.Event()
+    release=threading.Event()
+    def delay(*args):
+        waiting.set()
+        release.wait(5)
+        return b'[]'
+    with patch.object(ui,'fetch',side_effect=delay) as network,patch.object(ui,'install_checked') as installer:
+        view=open_check()
+        wait(waiting.is_set)
+        assert '安装更新' not in buttons(view)
+        press(view,'关闭')
+        assert not view.winfo_exists()
+        release.set()
+        installer.assert_not_called()
+        network.assert_called_once()
+    with patch.object(ui,'fetch',side_effect=[OSError('private-fixture'),b'[]']):
+        for phrase in ('无法检查更新','没有发现更高的兼容版本'):
+            view=open_check()
+            wait(lambda:phrase in labels(view))
+            assert 'private-fixture' not in labels(view) and '安装更新' not in buttons(view)
+            press(view,'关闭')
+    release=ui.Offer(current,'1.0.0',build,None,'https://github.com/'+ui.REPO+'/releases/download/v1.0.0/'+ui.ASSET,'sha256:'+'f'*64)
+    numbered=release._replace(target=current,build=build+1)
+    with patch.object(ui,'check',return_value=numbered),patch.object(app.webbrowser,'open') as web,patch.object(ui,'install_checked') as installer:
+        view=open_check()
+        wait(lambda:'稍后' in buttons(view))
+        assert '安装更新' not in buttons(view) and 'build '+str(build+1) in labels(view)
+        web.assert_not_called()
+        press(view,'查看更新说明')
+        web.assert_called_once_with(numbered.page)
+        press(view,'稍后')
+        installer.assert_not_called()
+    with patch.object(ui,'check',return_value=release),patch.object(ui,'install_checked') as installer,\
+             patch.object(messagebox,'askyesno',side_effect=[False,True]) as confirm,patch.object(messagebox,'showinfo'):
+        view=open_check()
+        wait(lambda:'安装更新' in buttons(view))
+        assert 'v1.0.0' in labels(view) and current in labels(view)
+        press(view,'安装更新')
+        assert confirm.call_args.kwargs['default']=='no'
+        installer.assert_not_called()
+        accept=buttons(view)['安装更新']
+        accept.invoke()
+        assert accept.instate(['disabled'])
+        accept.invoke()
+        wait(lambda:not view.winfo_exists())
+        installer.assert_called_once_with(base,release)
+        assert confirm.call_count==2
+    assert settings==(base/'settings.json').read_bytes() and old==(base/'last.json').read_bytes()
+    print('Manual updates, dismissible checks, offline retry, release notes, cancel and single confirmation OK')
+
+def check_storage(app,window,rows,walk,language='en'):
+    """Use the real manager and a delayed, project-scoped storage response."""
+    import threading
+    from tkinter import ttk
+    from unittest.mock import patch
+    def tr(key):return app.languages.translate(language,key)
+    def button(parent,key):
+        return next(w for w in walk(parent) if isinstance(w,ttk.Button) and w.cget('text')==tr(key))
+    def labels(parent):
+        return [w.cget('text') for w in walk(parent) if isinstance(w,ttk.Label)]
+    def update():
+        button(window,'刷新').invoke()
+        window.update()
+    def wait_ready():
+        until=time.monotonic()+5
+        while again.instate(['disabled']) and time.monotonic()<until:
+            window.update()
+            time.sleep(.01)
+        window.update()
+        assert not again.instate(['disabled'])
+    project=next(p for p in rows if p['name']=='second')
+    release=threading.Event()
+    calls=[]
+    def simulate(exe,cli,*args,timeout=None):
+        assert cli==app.STORE/'recorder.py'
+        if args==('projects','list','--json'):
+            assert timeout is None
+            return json.dumps(rows)
+        calls.append(args)
+        assert args==('--project','second','storage','--json') and timeout==55
+        if len(calls)==1:assert release.wait(4)
+        if len(calls)==3:raise subprocess.TimeoutExpired('private-marker',timeout)
+        blocked=len(calls)==1
+        project.update(storageBlocked=blocked,state='attention' if blocked else 'running')
+        return json.dumps(dict(usedBytes=(72 if blocked else 48)*1048576,limitMiB=64,storageBlocked=blocked))
+    with patch.object(app,'call',simulate):
+        for state in ('paused','archived','running'):
+            project.update(state=state,storageBlocked=True)
+            if state=='running':project.pop('storageBlocked') # Earlier recorder.
+            update()
+            assert all(w.cget('text')!=tr('检查存储…') for w in walk(window) if isinstance(w,ttk.Button))
+        project.update(storageBlocked=False)
+        update()
+        assert not calls
+        start=button(window,'检查存储…')
+        assert start.winfo_ismapped() and start.winfo_width()>=start.winfo_reqwidth()-2
+        start.invoke()
+        panel=window.grab_current()
+        again=button(panel,'正在核对…')
+        folder=Path('%USERPROFILE%' if app.WIN else '~')/app.STORE.relative_to(app.HOME)/'projects/second'
+        assert tr('留档目录')+'  ·  '+str(folder) in labels(panel)
+        assert again.instate(['disabled'])
+        again.invoke()
+        window.after_idle(release.set)
+        wait_ready()
+        assert len(calls)==1 and '●  '+tr(app.dashboard.STORAGE_PAUSED) in labels(window)
+        assert any('72.00 MiB' in t and '64 MiB' in t and tr('重新核对') in t for t in labels(panel))
+        again.invoke()
+        wait_ready()
+        assert len(calls)==2 and '●  '+tr('后台运行中') in labels(window)
+        assert any('48.00 MiB' in t and tr('本地存储未达上限。') in t for t in labels(panel))
+        again.invoke()
+        wait_ready()
+        assert len(calls)==3 and tr('无法检查存储。请稍后重试。') in labels(panel)
+        assert not any('private-marker' in t for t in labels(panel))
+        button(panel,'关闭').invoke()
+    update()
+
 def check_optional_clients(app,window):
     """Exercise opt-in and legacy views without opening a real client or writing settings."""
     import tkinter as tk
@@ -158,6 +303,7 @@ def test(src,root):
                     else:
                         assert control.winfo_height()>=control.winfo_reqheight()-2,control.cget('text')
                         assert control.winfo_width()>=control.winfo_reqwidth()-4,control.cget('text')
+        assert not any('自动更新' in w.cget('text') for w in walk(window) if isinstance(w,ttk.Checkbutton))
         window.geometry('756x560')
         window.update_idletasks()
         check_optional_clients(app,window)
@@ -430,6 +576,7 @@ def test(src,root):
             picker.selection_set(name)
             window.update()
         select('second')
+        check_storage(app,window,json.loads(app.call(app.config()['python'],app.STORE/'recorder.py','projects','list','--json')),walk)
         press('Client permissions…')
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
         options=[w for w in walk(panel) if isinstance(w,ttk.Checkbutton)]
@@ -953,6 +1100,7 @@ def test(src,root):
                                           app.STORE/'last.json',other_home/'last.json']}
         assert (app.STORE/'paused').is_file()
         section(2)
+        check_updates(app,window,walk)
         press('卸载并保留历史')
         if not app.MAC:assert not shortcut.exists()
         assert (app.STORE/'uninstalled').is_file() and not hook.exists() and not plugin.exists()
@@ -997,9 +1145,12 @@ def test(src,root):
         except ValueError:pass
         else:raise AssertionError('tamper accepted')
         before=(app.STORE/'last.json').read_bytes()
-        (app.STORE/'settings.json').write_text(json.dumps(dict(cfg,version='0.7.0-beta.3')))
+        (app.STORE/'settings.json').write_text(json.dumps(dict(cfg,version='0.7.0-beta.3',updates=True)))
+        (app.STORE/'manifest.json').write_text(json.dumps(dict(app.PACKAGE,version='0.7.0-beta.3',build=1)))
         update.fetch=lambda u:package if u==url else json.dumps(records).encode()
-        update.check(app.STORE)
+        offer=update.check(app.STORE)
+        assert app.config()['version']=='0.7.0-beta.3' and app.config()['updates']
+        update.install_checked(app.STORE,offer)
         assert app.config()==cfg and before==(app.STORE/'last.json').read_bytes()
         print('Desktop controls, bundled tools, upgrade and digest checks OK')
     finally:

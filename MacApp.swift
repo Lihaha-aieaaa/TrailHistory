@@ -85,13 +85,14 @@ struct Project: Decodable {
     let clientSummary: [ClientSummary]?
     let lastChange: Double?
     let associated: Bool?
-    let captureBlocked, rootUnavailable: Bool?
+    let captureBlocked, rootUnavailable, storageBlocked: Bool?
     let isolated: Int?
     let promptRecording: Bool?
     let displayTitle, displayCode: String?
     var title: String { displayTitle ?? URL(fileURLWithPath: root).lastPathComponent }
     var reminderEligible:Bool { !paused && state != "archived" && rootUnavailable != true }
     var paused: Bool { state == "paused" }
+    var storagePaused: Bool { state == "attention" && storageBlocked == true }
     var valid: Bool {
         name.range(of: "^[a-z][a-z0-9_-]{0,31}$", options: .regularExpression) != nil && root.hasPrefix("/")
     }
@@ -212,6 +213,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             return t("重点文件提醒 ","File alerts ","重點檔案提醒 ") + String(info.unread)
         }
         if project.rootUnavailable == true { return t("原项目目录不可用","Original folder unavailable","原專案目錄無法使用") }
+        if project.storagePaused { return t("本地存储达上限","Local storage limit reached","本機儲存達上限") }
         if project.captureBlocked == true && project.state == "attention" {
             if let n = project.isolated, n > 0 {
                 return t("部分留档 · 已隔离 \(n) 个文件","Partial capture · \(n) isolated","部分留檔 · 已隔離 \(n) 個檔案")
@@ -528,8 +530,13 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             self.refresh()
         }
     }
+    private func underMaintenance(_ folder:URL) -> Bool {
+        var marker = stat()
+        return lstat(folder.appendingPathComponent("maintenance").path,&marker) == 0
+    }
     func invoke(_ args: [String], input:Data?=nil, _ completion: @escaping (Data?) -> Void) {
-        guard let store else { completion(nil); return }
+        // A timeline opened before an upgrade may still request a project command.
+        guard let store, !underMaintenance(store) else { completion(nil); return }
         let command = store.appendingPathComponent("recorder.py")
         guard directPath(command) else { if checking { print("CLI path changed") }; completion(nil);return }
         DispatchQueue.global(qos:.userInitiated).async {
@@ -561,9 +568,10 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let newLanguage = smallText(shared.appendingPathComponent("trail-history-language")) ?? "zh"
         if newLanguage != language { language = newLanguage; buildMenus() }
         guard let store else { issue = true; display(); return }
-        installed = files.fileExists(atPath:store.appendingPathComponent("settings.json").path)
+        let maintenance = underMaintenance(store)
+        installed = !maintenance && files.fileExists(atPath:store.appendingPathComponent("settings.json").path)
             && !files.fileExists(atPath:store.appendingPathComponent("uninstalled").path)
-        if !installed { pendingChanges.removeAll(); projects = []; issue = false; display(); return }
+        if !installed { pendingChanges.removeAll(); projects = []; issue = false; display(maintenance:maintenance); return }
         busy = true
         invoke(["projects","list","--json"]) { [weak self] data in
             guard let self else { return }
@@ -649,6 +657,18 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         actions.addArrangedSubview(spacer())
         actions.addArrangedSubview(Click(t("项目设置…","Settings…","專案設定…"),symbol:"slider.horizontal.3") { [weak self] in self?.openManager(project.name) })
         var lines: [NSView] = [headline,summary]
+        if project.storagePaused {
+            let tip = t("源码留档已暂停。请将已核对的导出移出留档目录，再到「项目设置」检查存储。",
+                        "Source capture paused. Move reviewed exports out of the archive, then check storage in Settings.",
+                        "原始碼留檔已暫停。請將已核對的匯出檔移出留檔目錄，再到「專案設定」檢查儲存空間。")
+            if checking { print("Storage warning",health.stringValue,tip) }
+            let warning = NSTextField(wrappingLabelWithString:tip)
+            warning.font = .systemFont(ofSize:12)
+            warning.textColor = caution
+            warning.setContentCompressionResistancePriority(.required,for:.vertical)
+            warning.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+            lines.append(warning)
+        }
         // A new client or a new surface requires no change in the native app.
         // An older recorder supplies only hook IDs and receipt times.
         let enabled = project.clientSummary ?? (project.hooks + (project.optionalClients ?? [])).map {
@@ -707,7 +727,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         sample.widthAnchor.constraint(equalTo:row.widthAnchor,multiplier:0.44).isActive=true
         return row
     }
-    func display() {
+    func display(maintenance:Bool=false) {
         refreshTime = Date()
         let content = Surface()
         let band = Banner()
@@ -725,7 +745,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let title = label("TrailHistory",24,.bold,.white)
         let total = projects.filter { $0.state == "running" }.count
         let running = "\(total) / \(projects.count) " + t("正在运行","running","正在執行")
-        let firstRun = !installed && !issue && store.map { !files.fileExists(atPath:$0.appendingPathComponent("uninstalled").path) } == true
+        let firstRun = !installed && !issue && !maintenance && store.map { !files.fileExists(atPath:$0.appendingPathComponent("uninstalled").path) } == true
         let info = firstRun ? t("本地源码时间线","Local source history","本機原始碼時間軸") :
             t("项目留档","Project history","專案留檔") + "    ·    " + (projects.isEmpty ? "v"+appVersion : running)
         let header = stack([icon,stack([title,label(info,13,.regular,NSColor.white.withAlphaComponent(0.79))],vertical:true,spacing:3),spacer()])
@@ -764,13 +784,30 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let rows = stack(projects.map(card),vertical:true,spacing:12)
         if firstRun { rows.addArrangedSubview(welcome()) }
         else if projects.isEmpty {
-            let heading = issue ? t("未能读取项目状态","Cannot read local status","無法讀取專案狀態") :
-                t("从一个项目开始","Start with one project","從一個專案開始")
-            let text = issue ? t("请检查本机安装。原有留档未更改。","Check your installation. Existing archives are unchanged.","請檢查本機安裝。原有留檔未變更。") :
-                t("选择要记录的源码范围。默认保存在本机。","Choose the source files to record. Storage is local by default.","選擇要記錄的原始碼範圍。預設保留在本機。")
+            let heading, text: String
+            let customMaintenance = maintenance && store?.lastPathComponent != "trail-history"
+            if customMaintenance {
+                heading = t("自定义留档正在维护","Custom archive under maintenance","自訂留檔正在維護")
+                text = t("请等维护结束后重新检查。如果操作已中断，请沿用原来的安装方式恢复。","Check again after maintenance. If interrupted, recover using your original installation method.","請等維護結束後重新檢查。如果操作已中斷，請沿用原來的安裝方式還原。")
+            } else if maintenance {
+                heading = t("安装或升级尚未完成","Setup or upgrade incomplete","安裝或升級尚未完成")
+                text = t("如果操作已中断，请打开项目管理窗口修复。","If interrupted, open the project manager to repair the installation.","如果操作已中斷，請開啟專案管理視窗修復。")
+            } else if issue {
+                heading = t("未能读取项目状态","Cannot read local status","無法讀取專案狀態")
+                text = t("请检查本机安装。原有留档未更改。","Check your installation. Existing archives are unchanged.","請檢查本機安裝。原有留檔未變更。")
+            } else {
+                heading = t("从一个项目开始","Start with one project","從一個專案開始")
+                text = t("选择要记录的源码范围。默认保存在本机。","Choose the source files to record. Storage is local by default.","選擇要記錄的原始碼範圍。預設保留在本機。")
+            }
             let start = stack([label(heading,20,.semibold),label(text,14,.regular,.secondaryLabelColor)],vertical:true,spacing:14)
-            if store != nil {
-                start.addArrangedSubview(Click(t("设置或恢复项目…","Set up or restore…","設定或還原專案…"),symbol:"folder.badge.plus",primary:true) { [weak self] in self?.manage() })
+            if customMaintenance {
+                let title = t("重新检查","Check again","重新檢查")
+                start.addArrangedSubview(Click(title,symbol:"arrow.clockwise",primary:true) { [weak self] in self?.refresh() })
+                if checking { print("Maintenance",title) }
+            } else if store != nil {
+                let title = maintenance ? t("检查并修复…","Review and repair…","檢查並修復…") : t("设置或恢复项目…","Set up or restore…","設定或還原專案…")
+                start.addArrangedSubview(Click(title,symbol:maintenance ? "wrench" : "folder.badge.plus",primary:true) { [weak self] in self?.manage() })
+                if checking && maintenance { print("Maintenance",title) }
             }
             start.edgeInsets = NSEdgeInsets(top:50,left:8,bottom:8,right:8)
             rows.addArrangedSubview(start)

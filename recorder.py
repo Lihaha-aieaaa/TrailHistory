@@ -490,10 +490,16 @@ def remember_model_step(kind,task,commit,selection):
 
 def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=None,trigger=None,on_partial=None,selection=''):
     with lock('capture.lock'):
+        if kind!='baseline' and any(os.path.lexists(BASE/k) for k in ('maintenance','uninstalled')):raise RuntimeError('Installation in progress')
         path=HOME/'history.git'
         if not path.exists():
             if kind!='baseline':raise RuntimeError('baseline missing')
-            execute([GIT,'init','--bare','-b','main',str(path)])
+            # A partially initialized bare repository cannot be distinguished
+            # from a damaged archive. Publish only a complete, empty repo.
+            with tempfile.TemporaryDirectory(dir=HOME) as staging:
+                fresh=Path(staging)/'history.git'
+                execute([GIT,'init','--bare','--template=','-b','main',str(fresh)])
+                fresh.rename(path)
         inventory_path=HOME/'files.json'
         if host.linked(inventory_path):raise ValueError('Linked inventory')
         warning=HOME/'capture.issue'
@@ -618,7 +624,7 @@ def sync(force=False):
             target=head()
             if synced()==target and not force:return
         private()
-        if (HOME/'paused').exists():return
+        if (HOME/'paused').exists() or os.path.lexists(BASE/'maintenance'):return
         if synced()!=target:git('push',URL,target+':refs/heads/main',timeout=100)
         remote=git('ls-remote','--refs',URL,'refs/heads/main').split()
         if not remote or remote[0]!=target:raise RuntimeError('remote head mismatch')
@@ -654,7 +660,7 @@ def mark_bridge_gap(sid,turn):
         write(HOME/'graph.json',dict(revision=time.time_ns()))
 
 def record(kind,data,metadata_only=False):
-    if (HOME/'paused').exists() or kind not in extension('adapters').CLIENTS:return
+    if (HOME/'paused').exists() or os.path.lexists(BASE/'maintenance') or kind not in extension('adapters').CLIENTS:return
     if 'identity' in CFG and [ROOT.stat().st_dev,ROOT.stat().st_ino]!=CFG['identity']:return
     # A manually protected document may be outside the source file types.
     # Only the guard receives its exact target. Normal capture rules still apply.
@@ -667,6 +673,8 @@ def record(kind,data,metadata_only=False):
         if kind=='deepseek':mark_bridge_gap(data.get('session_id'),data.get('turn_id'))
         return
     try:
+        storage=extension('storage')
+        if storage.blocked(context()):storage.guard(context())
         if (data.get('hook_event_name') in (None,'PostToolUse') and
                 str(data.get('tool_name','')).lower() in ('read','read_file','glob','grep','list_dir','list_files','view_image')):
             # Most reads need no work. A native child may only ever read:
@@ -745,7 +753,7 @@ def record(kind,data,metadata_only=False):
                 try:extension('associations').hook(context(),kind,data,turn=e[1])
                 except Exception as exc:notice('association',exc)
         notice('hook')
-    except SourceBlocked:pass  # The shared rejection is cleared only by a verified capture.
+    except (SourceBlocked,storage.QuotaReached):pass  # A shared marker already explains why capture is blocked.
     except Exception as exc:notice('hook',exc)
 
 def package_build():
@@ -811,11 +819,16 @@ def command(argv):
         return print(json.dumps(extension('report').preview(context(),args.sha,args.task)))
     if args.action in ('start','stop'):
         if BASE!=HOME:raise ValueError('Run start/stop on the default installation')
-        if args.action=='stop':
-            with host.locked(BASE/'setup.lock',timeout=2):
+        with host.locked(BASE/'setup.lock',timeout=2):
+            if args.action=='stop':
                 extension('file_guard').before_shutdown(context())
-                return host.background(context(),args.action)
-        return host.background(context(),args.action)
+                if os.path.lexists(BASE/'maintenance'):
+                    state=extension('update').pending(BASE,host)
+                    if state and state['op']=='upgrade' and state['restart']:
+                        write(BASE/'maintenance',dict(state,restart=False))
+            elif os.path.lexists(BASE/'maintenance') or os.path.lexists(BASE/'uninstalled'):
+                raise ValueError('Installation unavailable')
+            return host.background(context(),args.action)
     if args.action=='watch':
         if (HOME/'uninstalled').exists():raise ValueError('Restore this installation first')
         if not (HOME/'history.git').exists() and (HOME/'previous.git').is_dir():
@@ -826,7 +839,7 @@ def command(argv):
         with host.locked(BASE/'projects.lock',timeout=2),lock('capture.lock'):
             if args.action=='pause':
                 extension('file_guard').ensure_cancellable(HOME)
-                (HOME/'paused').touch()
+                write(HOME/'paused','manual')
             elif (HOME/'paused').exists():
                 write(HOME/'resumed.json',{'since':int(time.time()*1000)})
                 (HOME/'paused').unlink(missing_ok=True)
@@ -834,7 +847,9 @@ def command(argv):
     elif args.action=='status':
         last=cached(HOME/'last.json',{})
         print('TrailHistory',VERSION,'build',package_build() or '-','runtime',build_id())
-        print('Paused' if (HOME/'paused').exists() or (HOME/'storage.issue').exists() else 'Enabled',URL)
+        limited=extension('storage').blocked(context())
+        print('Paused' if (HOME/'paused').exists() or limited else 'Enabled',URL)
+        if limited:print('Storage threshold reached. Check storage or export to another directory.')
         print('HEAD',head()[:12],'verified remote',(synced() or '-')[:12],'files',len(saved_inventory() or {}))
         print('Last step',last.get('tool'),last.get('step'),last.get('count'),'changed files')
         guard=extension('file_guard').summary(HOME)

@@ -287,6 +287,36 @@ class Projects(unittest.TestCase):
         self.assertFalse(rows[1]['sync'])
         self.assertNotIn('history.git',json.dumps(rows))
 
+    def test_storage_warning_is_independent_of_state_and_local_to_one_project(self):
+        self.add()
+        (self.second/'src/main.py').write_text('x=2')
+        self.cmd('--project','second','capture')
+        marker=self.other/'storage.issue'
+        r.write(marker,dict(time=time.time(),problem='private diagnostic'))
+        r.write(self.other/'usage.json',dict(time=time.time(),used=256*1048576))
+        before=marker.read_bytes()
+        for state in ('attention','paused','archived'):
+            if state=='paused':self.cmd('--project','second','pause')
+            if state=='archived':self.cmd('projects','archive','second')
+            default,second=json.loads(self.cmd('projects','list','--json'))
+            self.assertIs(default['storageBlocked'],False)
+            self.assertIs(second['storageBlocked'],True)
+            self.assertEqual(second['state'],state)
+            self.assertNotIn('private diagnostic',json.dumps(second))
+            self.assertEqual(marker.read_bytes(),before)
+        for path in (self.first,self.second,self.store/'reports',self.store/'projects/third',self.other/'reports'):
+            self.cmd('--project','second','report','--out',path,fail=True)
+        self.assertFalse((self.store/'reports').exists())
+        self.assertFalse((self.store/'projects/third').exists())
+        out=self.cmd('--project','second','report','--standalone','--out',self.root/'external')
+        self.assertTrue(Path(out.strip()).is_file())
+        self.assertEqual(marker.read_bytes(),before)
+        self.cmd('projects','restore','second')
+        data=json.loads(self.cmd('--project','second','storage','--json'))
+        self.assertIs(data['storageBlocked'],False)
+        self.assertFalse(marker.exists())
+        self.assertTrue((self.other/'paused').exists())
+
     def test_old_heartbeat_is_not_current(self):
         r.write(self.store/'heartbeat.json',dict(version='0.7.0-beta.3',time=time.time()))
         row=json.loads(self.cmd('projects','list','--json'))[0]
@@ -301,3 +331,59 @@ class Projects(unittest.TestCase):
         (self.store/'heartbeat.json').unlink()
         r.write(self.store/'reset.json',dict(phase='invalid'))
         self.assertEqual(json.loads(self.cmd('projects','list','--json'))[0]['state'],'attention')
+
+    def cut_registry(self,*args):
+        code="""import os,sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+import recorder as r
+original=r.write
+def cut(path,data):
+    if path.name=='projects.json':os._exit(77)
+    original(path,data)
+r.write=cut
+r.extension('projects').main(r,sys.argv[3:])
+"""
+        result=subprocess.run([sys.executable,'-IB','-c',code,self.store,*args],capture_output=True,timeout=40)
+        self.assertEqual(result.returncode,77,result.stderr)
+
+    def test_adding_a_project_after_interrupted_registration_is_scoped_and_idempotent(self):
+        args=['projects','add','second',str(self.second),'--scope','src','--codex','--no-prompts','--kimi']
+        self.cut_registry(*args)
+        self.assertTrue((self.other/'prompts.disabled').is_file())
+        hook=self.second/'.codex/hooks.json'
+        before=hook.read_bytes()
+        initial=r.read(self.other/'last.json')
+        self.assertNotIn('second',r.read(self.store/'projects.json',{}))
+        self.cmd(*args[:-2],fail=True)
+        self.cmd(*args[:-1],fail=True)
+        self.assertEqual(before,hook.read_bytes())
+        self.assertEqual(initial,r.read(self.other/'last.json'))
+        self.cmd(*args)
+        self.assertEqual(before,hook.read_bytes())
+        self.assertEqual(initial,r.read(self.other/'last.json'))
+        self.assertTrue((self.other/'prompts.disabled').exists())
+        self.assertIn('second',r.read(self.store/'projects.json',{}))
+        self.assertGreaterEqual(r.read(self.other/'resumed.json')['since'],r.read(self.other/'sources.enabled')['kimi'])
+        self.assertFalse((self.other/'adding').exists())
+        self.cmd(*args,fail=True)
+        (self.second/'src/main.py').write_bytes(b'x=3')
+        self.cmd('--project','second','capture')
+        self.assertNotEqual(initial,r.read(self.other/'last.json'))
+
+    def test_archive_and_restore_retry_preserve_manual_pause_and_hooks(self):
+        self.add()
+        hook=self.second/'.codex/hooks.json'
+        before=hook.read_bytes()
+        pause=self.other/'paused'
+        for manual in (False,True):
+            if manual:self.cmd('--project','second','pause')
+            self.cut_registry('projects','archive','second')
+            self.assertTrue(pause.exists())
+            self.cmd('projects','archive','second')
+            self.assertFalse(hook.exists())
+            self.cut_registry('projects','restore','second')
+            self.cmd('projects','restore','second')
+            self.assertEqual(before,hook.read_bytes())
+            self.assertEqual(pause.exists(),manual)
+            self.assertNotIn('archived',r.read(self.store/'projects.json')['second'])

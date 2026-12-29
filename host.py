@@ -151,7 +151,7 @@ def running(folder):
         with locked(folder/'watch.lock',timeout=0):return False
     except TimeoutError:return True
 
-def stop_watcher(folder,*,for_upgrade=False):
+def stop_watcher(folder,*,for_upgrade=False,before_stop=None):
     """Only a temporary stop may restart recording on an upgrade retry."""
     with locked(folder/'control.lock',timeout=20):
         stop=folder/'stop.request'
@@ -163,6 +163,7 @@ def stop_watcher(folder,*,for_upgrade=False):
             with open_source(stop) as f:resume=for_upgrade and f.read(len(intent)+1)==intent
         except FileNotFoundError:
             resume=for_upgrade and active
+        if before_stop:before_stop(resume)
         if active:
             if not for_upgrade:stop.unlink(missing_ok=True)
             if not stop.exists():

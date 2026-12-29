@@ -1,16 +1,18 @@
-# TrailHistory v1.0.0-rc.6 · build 4（预发布）
+# TrailHistory v1.0.0-rc.6 · build 5（开发中）
 
 **TrailHistory 给多模型协作的编程项目留一条能回看的本地时间线。** 在 macOS、Windows 或 Linux 上追踪源码版本、主会话与子代理、检查结果和复测过程。准备向 [CommonTraces](https://commontraces.org/) 分享时，按项目找到对应的真实会话，先在本机清洗、复核，再由本人决定是否发送无图私有草稿。
 
 **[下载 RC.6 build 4](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6.build.4)**　[Mac · Apple 芯片](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.4/TrailHistory-macOS-arm64.tar.gz) · [Windows x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.4/TrailHistory-Windows-x64.zip) · [Linux x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.4/TrailHistory-Linux-x64.tar.gz) · [NixOS 源码安装](#nixos) · [校验与首次启动](#首次打开被拦截怎么办)
 
-**English**　Extract the entire desktop package, open the launcher and select English. Choose one project and review its files and folders. Source history stays local until you enable a separate connection. To upgrade, launch the new package and select “Upgrade from this package”. Never send a standalone report without inspecting its baseline and patches.
+**English**　Starting with build 5, use Settings → Check for updates. Checking alone never installs an update. Extract the entire desktop package, open the launcher and select English. Choose one project and review its files and folders. Source history stays local until you enable a separate connection. To upgrade, launch the new package and select “Upgrade from this package”. Never send a standalone report without inspecting its baseline and patches.
 
-**繁體中文**　完整解壓縮桌面安裝包，開啟啟動器並選擇繁體中文。確認單一專案與記錄範圍。預設只在本機記錄。升級請從新安裝包選「從目前的安裝包升級」。獨立報告含基準原始碼與修補程式，分享前請先檢查。
+**繁體中文**　從 build 5 起，請到「設定 → 檢查更新」。查詢不會自動安裝。完整解壓縮桌面安裝包，開啟啟動器並選擇繁體中文。確認單一專案與記錄範圍。預設只在本機記錄。升級請從新安裝包選「從目前的安裝包升級」。獨立報告含基準原始碼與修補程式，分享前請先檢查。
 
 [客户端支持矩阵](#客户端支持矩阵) · [复制给模型的提示词](#给执行任务的模型一段提示词) · [模型执行指南](AGENT_GUIDE.md) · [本地隐私复核](#先查隐私再决定分享什么) · [用信任的模型复核](#用信任的模型复核) · [DeepSeek Harness 插件安装与源码](plugins/deepseek/README.md)
 
 ## 试用 1.0 候选版
+
+**build 5 正在验证**　上方链接仍为已发布的 build 4。新版由用户[手动检查并选择更新](#启动更新和重放)，增加[中断恢复](#升级与范围检查)和[达到本地存储上限后的导出](#存储与维护)，尚未发布。
 
 **build 4**　Mac 主窗口左下角可直接开启「缺型号时通知我」。同意一次就会记住，稍后在系统设置里允许通知也能自动生效。[提醒状态与菜单栏图标](#mac-上的型号提醒)
 
@@ -288,6 +290,9 @@ trail-history associations --forget                 # 断开并清除此项目�
 ## 升级与范围检查
 
 - **已有安装**　完整解压对应系统的新桌面包，打开表格中的启动文件，点击「从当前安装包升级」，核对前后版本再确认。取消会保留旧版本。升级后请使用新包的启动文件，原项目、历史、扫描规则、钩子及各项目暂停状态保留。程序更新不会下载新的 Python、Git 或扫描器。开发分支不会自动推送到已安装的客户端。
+- **安装或升级中断（build 5）**　重新打开同一版或更新的完整安装包。Mac 可先点「检查并修复…」。核对提示后选择「修复中断的升级」或「继续完成安装」。取消后保留原状态。修复期间暂停写入，保留已提交的留档和各项目原来的暂停选择。如果旧版没有保存中断前的状态，修复后请检查是否需要手动恢复。遇到权限不一致或回滚失败，请保留原目录，勿手动删除维护标记。
+- **自定义留档目录**　维护期间只显示状态，等原操作结束后点「重新检查」。如果操作已中断，请按原来的安装方式恢复。标准安装包不会接管自定义目录。
+- **添加项目中断（build 5）**　在「添加项目…」中选择相同的短名、目录、范围、客户端和提示词开关。已经提交的起点会保留。如果留档目录不能核对，程序会拒绝接管。卸载中断时，重新打开安装包，选择「恢复原有安装」可继续使用原项目。要完成卸载可重新执行卸载命令。
 - **后台繁忙**　有未完成的扫描、报告或同步时，升级可等待最多 4 分钟让监听器退出。若提示 `Busy: watch.lock`，请等写入结束后从同一新包重试。新包区分本次升级的临时停止与手动停止。旧版本留下的空停止请求无法判断原因，升级后请检查心跳，需要记录时点「启动后台留档」。单个项目的暂停和归档状态不受影响。
 - **检查一个项目**　在左侧选择项目，点「范围与活动…」查看目录、单文件、可选会话读取、同步状态及最近一次后台计数。暂停、继续、时间线、导出和清空按所选项目操作。「设置」页中「所有项目」的启停、升级和卸载作用于整个安装。归档项目只能查看和导出。
 - **减少无效读取**　刷新项目列表只读取本地状态。后台每约 10 秒合并保存一次统计。文件清单检查只核对元数据，源码读取次数和字节数单独显示。计数从本次后台启动开始，不含其他进程的钩子、手动命令、提示词和报告扫描。客户端重复发送同一轮、同一条已接收提示时跳过重复检查。
@@ -405,7 +410,10 @@ nix-build ./default.nix -o ./initial-runtime
 ## 启动、更新和重放
 
 - Windows 使用当前账号的启动文件夹，Linux 使用 XDG 桌面自启动，默认勾选。取消后仅在本次安装时启动，注销后可再打开启动器点击启动。macOS 使用用户级 LaunchAgent。无需管理员权限。
-- **自动更新默认关闭。** 启用后，打开管理界面时检查更新，Windows 和 Linux 开启登录自启时也会在登录时检查。每天最多自动检查一次，断网也计入一次尝试，恢复网络后可以手动重试。更新器读取本仓库的 GitHub Releases，核对发布资源的 SHA-256 后安装新版本。测试版可收到更新的测试版，正式版跳过预发布。更新针对留档程序，不升级 Python、Git 或 Gitleaks。同版启动器可用「检查并安装更新」手动检查 GitHub Releases。桌面入口和按钮随完整桌面包分发。
+- **更新由你决定（build 5 起）**　打开应用、登录电脑和启动后台都不会检查或安装程序更新。旧版的自动更新选择不再生效，登录时启动留档的设置仍保留。
+- **先查版本**　在管理窗口选择「设置 → 检查更新」。只有点击后才会向本仓库的 GitHub Releases 请求发布列表。可以关闭窗口或选择「稍后」，不会下载更新包、暂停记录或排队安装。查看更新说明会打开对应的 GitHub 页面。测试版可以看到兼容的测试版和正式版，正式版跳过预发布。
+- **等任务结束后再安装**　遇到可用的程序更新，点击「安装更新」并在确认框同意后才开始下载。程序核对所选版本、发布包摘要和当前安装状态，再暂时停止后台替换程序，保留历史和设置。安装失败请重新核对状态，不会在下次启动时自动重试。更新包不替换桌面外壳、Python、Git 或 Gitleaks。
+- **同一候选版的新 build**　例如从 RC.6 build 4 到 build 5，请使用 GitHub 发布页的完整桌面包。打开新包并点击「从当前安装包升级」，核对版本并确认。自定义留档目录仅显示手动更新说明，请沿用原本的安装方式，避免创建第二个留档目录。
 - **跨系统重放**　有源码变化后点击“导出独立报告”。核对权限后，将整个报告文件夹传到另一台机器。在已安装的管理界面选择“从独立报告还原源码”，指定报告目录和目标父目录。程序会校验每步源码树并写入新建的 `TrailHistory-restored` 目录，不覆盖已有目录。源码重放不包含运行环境、数据库或素材。报告内可能含私人源码，不能仅凭校验通过就认定其可信。
 - **卸载与恢复**　管理界面可停止留档并移除本工具的入口和钩子。历史、配置和运行工具保留在本机，重新打开新包，点「恢复原有安装」。恢复前已暂停的项目仍保持暂停。旧版卸载标记未记录主项目此前的暂停状态，恢复后可在主项目上点「继续此项目」。旧版恢复和升级是两步，恢复后仍需从新包升级。
 - 同一台机器上从旧版迁移请使用新版入口。升级和卸载前请结束活跃客户端任务。系统间传递源码请选择独立报告，安装目录含本机路径与文件系统标识。
@@ -467,7 +475,7 @@ trail-history --project default privacy --review 0123456789-abcdefgh --pick F2 -
 
 ## Windows 和 Linux 源码安装
 
-如选用源码版，请准备 Python 3.10+、Git 2.25+ 和支持 `dir` 的 Gitleaks。命令行可在安装时增加 `--autostart` 和 `--updates`。不加这两个参数时使用手动启动和更新。
+如选用源码版，请准备 Python 3.10+、Git 2.25+ 和支持 `dir` 的 Gitleaks。命令行安装时可增加 `--autostart`，随桌面登录启动留档。程序更新需手动操作，旧的 `--updates` 参数已停用。仅查询版本可运行 `python3 -IB ~/.local/share/trail-history/update.py --check`。
 
 **Windows PowerShell**
 
@@ -928,11 +936,15 @@ OpenCode、Claude Code、Codex、DeepSeek、Gemini、Antigravity、Kimi 和 ZCod
 
 `~/.local/bin/trail-history storage` 显示分项占用，默认不删除。加 `--compact` 做 Git 无损压缩，加 `--prune` 清理超过 90 天的旧轮次指针和没有留存提交或其他链接引用的旧索引。待清洗、清洗中和已有复核目录的轮次会保留，并保留这些会话的最新指针。清洗进程占用时请稍后再运行 `--prune`。历史、导出和清洗文件不自动删除。Kimi、ZCode 在来源可读时回收失效游标。
 
-纯本地模式默认 256 MiB 软阈值，包含默认目录内的报告和清洗文件。最多缓存 60 秒，单次写入可超出阈值。达到时停止新增并在 status 提示。移走已核对的导出后运行 storage --compact 刷新。暂停期间的中间步骤和提示无法保证补录。私有同步项目默认不设硬上限，也不再自动删除较早步骤。可在 settings.json 设置正数 limit_mib 并重启监听器。其他项目、安装回退目录、外部导出和 CommonTraces 自己的缓存不计入。
+纯本地模式默认 256 MiB 软阈值，包含默认目录内的报告和清洗文件。最多缓存 60 秒，单次写入可超出阈值。达到时暂停新增源码记录，并在项目状态和 `status` 提示。暂停期间的中间步骤和提示无法保证补录。私有同步项目默认不设硬上限，也不再自动删除较早步骤。可在 settings.json 设置正数 limit_mib 并重启监听器。其他项目、安装回退目录、外部导出和 CommonTraces 自己的缓存不计入。
+
+**达到上限后（build 5）**　仍能查看已留档的版本，并将独立报告保存到留档和已登记项目之外有足够剩余空间的目录。报告只包含之前已记录的内容。它可能包含完整源码，不要把它当作已脱敏的会话。移走自己已核对的导出文件后，打开项目存储提示，点「重新核对」。低于上限后，后台会在后续检查中恢复记录。不要移动程序内部的 Git 仓库、索引或复核文件。
+
+命令行可用 `trail-history --project default storage --json` 重新统计当前项目的占用，无需压缩或清理历史。额外项目将 `default` 替换为项目短名。存储受限期间不会按每次按键重新扫描，已设的重点文件保护继续检查。
 
 ## 安装与升级
 
-在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0、0.6.1、0.7.0-beta.1、0.7.0-beta.2、0.7.0-beta.3、0.7.0-beta.4、0.7.0-beta.5、0.7.0-beta.6、0.7.0、0.8.0、0.9.0、1.0.0-rc.1 至 1.0.0-rc.5 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时回滚，不能保证断电或系统强制终止时跨文件原子性。
+在新版解压目录执行 `python3 setup.py upgrade`，然后运行 `python3 setup.py check`。支持已启用的 0.3.0、0.4.0、0.5.0、0.5.1、0.6.0、0.6.1、0.7.0-beta.1、0.7.0-beta.2、0.7.0-beta.3、0.7.0-beta.4、0.7.0-beta.5、0.7.0-beta.6、0.7.0、0.8.0、0.9.0、1.0.0-rc.1 至 1.0.0-rc.6 安装或本版重装。前台手动模式需先停止 watch。安装目录为 ~/.local/share/trail-history。保留项目范围、历史、私有远端、钩子和扫描策略，设置迁移至 schema 1。后台模式重新注册并校验服务版本与模块摘要。使用 DeepSeek 时，下次重启相应客户端会加载新桥接。安装和升级在捕获到错误时尝试回滚，不能保证断电时跨文件原子性。build 5 新增 `python3 setup.py repair`，只从完整安装包运行。遇到故障请先核对原项目和授权，无需重新初始化历史。
 
 本分支为跨平台候选版。manifest.json 为版本与运行文件清单。仅在可信来源取得的包上运行安装器。
 
@@ -944,6 +956,10 @@ OpenCode、Claude Code、Codex、DeepSeek、Gemini、Antigravity、Kimi 和 ZCod
 
 可选的原生 Harness 检查需要 POSIX、Git、Gitleaks、兼容的 Node 和已安装的 DSH CLI。在仓库根目录运行 `python3 -IB tests/harness.py`，也可追加一个或多个可信的 dsh 可执行文件路径。脚本在临时 HOME 用 Harness 插件管理器离线安装本地插件包，核对双重注册和卸载，不读取日常 profile。脚本没有在线模型或图形界面的验收步骤。
 
-在完整源码目录用 `python3 -IB test_suite.py` 运行 macOS 单元和回归测试。使用 `node tests/bridge.mjs python3` 核对模拟桥接，`python3 -IB tests/portable.py` 核对跨平台留档和恢复。测试使用临时账号和合成项目，需要 Git、Gitleaks 和 Python。桌面包附带 `selftest.py`。CI 定义包括三端安装、升级、402 个文件的双向交叉重放及本机模拟模型。CI 配置本身不代表某个版本已经实测通过。`tests/upgrades.py` 从 Git 历史提取 beta.3 至 RC.6 build 3 的 24 份旧程序，用独立临时目录和模拟更新源验证。两组测试默认最多并行 3 份，均可加 `--jobs 1` 串行排查。Windows 与 Linux 之间的重放独立进行，不必等 macOS 排队。macOS 15 运行核心检查和原生桌面包验收，macOS 26 Intel 验证跨平台重放。同一开发分支连续推送时，CI 只保留最新提交的运行。
+在完整源码目录用 `python3 -IB test_suite.py` 运行 macOS 单元和回归测试。使用 `node tests/bridge.mjs python3` 核对模拟桥接，`python3 -IB tests/portable.py` 核对跨平台留档和恢复。测试使用临时账号和合成项目，需要 Git、Gitleaks 和 Python。桌面包附带 `selftest.py`。CI 定义包括三端安装、升级、402 个文件的双向交叉重放及本机模拟模型。CI 配置本身不代表某个版本已经实测通过。
+
+`tests/upgrades.py` 从 Git 历史提取 beta.3 至 RC.6 build 4 的 25 份旧程序，用临时目录验证保留配置、升级中断和续录。本地默认串行运行命令行检查，不打开窗口。完整回归可用 `python3 -IB test_suite.py --jobs 1` 降低并发。
+
+桌面验收会打开窗口，可能抢占键盘焦点。仅在专用桌面或 CI 运行 `tests/upgrades.py --desktop` 和其他界面测试。命令行通过不表示已验证按钮、提示或界面布局。CI 中升级验收显式启用桌面模式，最多并行 3 份。Windows 与 Linux 之间的重放独立进行，不必等 macOS 排队。macOS 15 运行核心检查和原生桌面包验收，macOS 26 Intel 验证跨平台重放。同一开发分支连续推送时，CI 只保留最新提交的运行。
 
 本项目按 [MIT + No Capture License 1.1](LICENSE) 公开源码，标识为 `LicenseRef-MITNC-1.1`。该许可依据行为规定排除范围，不符合 OSI 开源定义。使用、修改及分发前请阅读完整条款和[上游说明](https://github.com/the-shop/mitnc/tree/v1.1)。独立重放包内的 LICENSE-TrailHistory 随 replay.py 提供，项目自身的源码和数据仍需单独确认分享权限。

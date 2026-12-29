@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT))
 import host,test_suite
 
-QUICK=['test_release','test_prompt_policy','test_partial_capture','test_quality',
+QUICK=['test_updates','test_release','test_prompt_policy','test_partial_capture','test_quality',
        'test_milestones.Collaboration.test_copies_only_generic_project_instructions',
        'test_evidence.Signals','test_versions.Analysis','test_model_evidence','test_draft_models',
        'test_invocations.Invocations.test_receipts_preserve_raw_edges_and_follow_prompt_removal',

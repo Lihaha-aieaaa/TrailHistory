@@ -173,9 +173,15 @@ def export_parent(r,out):
     if r.BASE!=r.HOME:
         primary=r.read(r.BASE/'settings.json',{}).get('root')
         if primary:roots.append(Path(primary))
-    if any(out.is_relative_to(root) for root in roots):
+    inside=r.extension('file_guard').inside
+    if any(inside(out,root) for root in roots):
         raise ValueError('Choose an export folder outside registered projects')
-    return out
+    # The current quota excludes sibling stores and installer rollback copies.
+    # Neither is an external destination, even on case-insensitive volumes.
+    managed=inside(out,r.HOME)
+    if (inside(out,r.BASE) and not managed) or any(inside(out,r.HOME/d) for d in ('projects','rollback')):
+        raise ValueError('Choose an export folder outside other project stores and rollback copies')
+    return out,managed
 
 def selection(r,events,group=None,task_id=None):
     """Use one projection for both a preview and the actual export. No patch reads."""
@@ -212,11 +218,12 @@ def preview(r,group=None,task_id=None):
 
 def build(r,group,out,auto=False,standalone=False,task_id=None,*,running_build=None):
     if group and not re.fullmatch('[a-zA-Z0-9_-]{1,24}',group):raise ValueError('invalid task')
-    if not auto:out=export_parent(r,out)
+    managed=auto
+    if not auto:out,managed=export_parent(r,out)
     # Pin retained objects against compaction/cleanup, but never block new
     # snapshots while rendering HTML or running the privacy scanner.
     with r.lock('push.lock'):
-        r.extension('storage').guard(r)
+        if managed:r.extension('storage').guard(r)
         with r.lock('capture.lock'):
             actions=r.extension('actions')
             initial={}

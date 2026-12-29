@@ -4,6 +4,7 @@ import json,queue,re,threading,time
 CLIENT_CONSENT='可选接入 · 记录所选客户端的工具事件。提示词按项目设置记录。'
 CLIENT_NOTE='Kimi 和 ZCode 仅从启用后读取本项目事件。'
 PROMPT_NOTICE='关闭提示词记录会暂停本项目的会话清洗和草稿发送。重新开启后，关闭期间收到的会话不会自动恢复为可分享。'
+STORAGE_PAUSED='本地存储达上限 · 源码留档暂停'
 
 def capture_rows(base,optional,extensions):
     """Filter the initial top-level preview without probing the filesystem again."""
@@ -296,6 +297,14 @@ def theme(window,art):
     window.trail_icons=[tk.PhotoImage(data=base64.b64encode(art.png(n))) for n in (32,48,128)]
     return paper
 
+def project_status(row,states):
+    if row['state']=='attention' and row.get('storageBlocked'):
+        protection=row.get('protection') or {}
+        if protection.get('issue') or protection.get('unread'):return '请检查文件保护'
+        if row.get('rootUnavailable'):return '原项目目录不可用'
+        return STORAGE_PAUSED
+    return states[row['state']]
+
 def overview(parent,rows,current,states,tr,select):
     """Show the registered projects without reading any source files or client logs."""
     from pathlib import Path
@@ -332,7 +341,7 @@ def overview(parent,rows,current,states,tr,select):
     state=row['state']
     style=('Status.TLabel' if state=='running' else
            'Inactive.Status.TLabel' if state in ('paused','archived') else 'Warning.Status.TLabel')
-    ttk.Label(headline,text='●  '+tr(states[state]),style=style).pack(side='right',padx=(10,0))
+    ttk.Label(headline,text='●  '+tr(project_status(row,states)),style=style,wraplength=370).pack(side='right',padx=(10,0))
     ttk.Label(headline,text=name,style='Name.TLabel').pack(side='left',fill='x',expand=True)
     change=row.get('lastChange')
     meta=tr('文件数')+'  '+str(row['files'])+'    ·    '+tr('私有同步' if row['sync'] else '仅本地')
@@ -403,6 +412,100 @@ def modal(parent,title):
     box=ttk.Frame(win,padding=18)
     box.pack(fill='both',expand=True)
     return win,box
+
+def update_panel(parent,base,updater,tr,refresh,*,custom=False):
+    """An optional, dismissible lookup. Only a separate click can start installation."""
+    import webbrowser
+    from tkinter import ttk,messagebox
+    cfg,build=updater.installed(base)
+    current=cfg['version']
+    win,box=modal(parent,tr('检查更新'))
+    ttk.Label(box,text=tr('当前版本')+'   v'+current+'  ·  build '+str(build)).pack(anchor='w')
+    status=ttk.Label(box,text=tr('正在查询 GitHub 发布列表…'),wraplength=440,justify='left')
+    status.pack(fill='x',pady=(12,6))
+    hint=ttk.Label(box,text=tr('仅检查版本，不会下载或安装更新。'),style='Small.TLabel',wraplength=440,justify='left')
+    hint.pack(fill='x',pady=(0,16))
+    controls=ttk.Frame(box)
+    controls.pack(fill='x')
+    close=ttk.Button(controls,text=tr('关闭'),command=win.destroy)
+    close.pack(side='right')
+    close.focus_set()
+    results=queue.SimpleQueue()
+    def check():
+        try:results.put(updater.check(base))
+        except Exception:results.put(False)
+    def show_result():
+        try:item=results.get_nowait()
+        except queue.Empty:return win.after(80,show_result)
+        if item is False:
+            status.configure(text=tr('无法检查更新，请稍后重试。'))
+            return
+        if item is None:
+            status.configure(text=tr('没有发现更高的兼容版本。'))
+            return
+        title='v'+item.target+('  ·  build '+str(item.build) if item.build else '')
+        status.configure(text=tr('可用版本')+'   '+title)
+        close.configure(text=tr('稍后'))
+        ttk.Button(controls,text=tr('查看更新说明'),command=lambda:webbrowser.open(item.page)).pack(side='left',padx=(0,8))
+        if custom or item.build is not None:
+            hint.configure(text=tr('此版本需手动更新。请打开发布页，选择适合你的完整安装包。'))
+            return
+        warning=tr('安装会暂时停止留档，保留历史和设置。请在当前任务完成后再安装。')
+        hint.configure(text=warning)
+        def apply():
+            if not messagebox.askyesno(tr('安装更新'),title+'\n\n'+warning,parent=win,default='no'):return
+            def done():
+                win.destroy()
+                messagebox.showinfo(tr('升级完成'),'TrailHistory '+title,parent=parent)
+                refresh()
+            def install():
+                try:updater.install_checked(base,item)
+                except Exception:raise RuntimeError(tr('更新未完成。请重新检查版本，或用完整安装包检查安装状态。')) from None
+            run_setup(win,install_button,tr,install,done,progress='正在安装更新…')
+        install_button=ttk.Button(controls,text=tr('安装更新'),command=apply)
+        install_button.pack(side='left',padx=(0,8))
+    threading.Thread(target=check,daemon=True).start()
+    win.after(80,show_result)
+    return win
+
+def storage_summary(info,tr):
+    used=f"{info['usedBytes']/1048576:.2f}"
+    limit=info['limitMiB']
+    if limit is None:return tr('已用 {used} MiB · 未设本地上限').format(used=used)
+    total=tr('已用 {used} MiB · 本地上限 {limit} MiB').format(used=used,limit=limit)
+    if not info['storageBlocked']:return total+'\n\n'+tr('本地存储未达上限。')
+    return total+'\n\n'+tr(STORAGE_PAUSED)+'\n'+tr('请将已核对的导出文件移出留档目录，再点「重新核对」。仍可将独立报告导出到留档目录外。')
+
+def storage_panel(parent,name,archive,run,cli,tr,refresh):
+    """Only an explicit check measures this archive. Never compact or prune here."""
+    import subprocess
+    from tkinter import ttk
+    win,box=modal(parent,tr('检查存储…'))
+    ttk.Label(box,text=tr('项目')+'  ·  '+name,wraplength=460).pack(anchor='w')
+    ttk.Label(box,text=tr('留档目录')+'  ·  '+str(archive),wraplength=460,style='Small.TLabel').pack(anchor='w',pady=(4,0))
+    summary=ttk.Label(box,wraplength=460,justify='left')
+    summary.pack(fill='x',pady=12)
+    ttk.Label(box,text=tr('检查只更新用量和存储状态，不会删除或压缩文件。'),style='Small.TLabel',
+              wraplength=460).pack(anchor='w',pady=(0,12))
+    def check():
+        info=None
+        def work():
+            nonlocal info
+            try:info=json.loads(run(cli,'--project',name,'storage','--json',timeout=55))
+            except (OSError,RuntimeError,ValueError,subprocess.TimeoutExpired):pass
+        def done():
+            if info is None:
+                summary.configure(text=tr('无法检查存储。请稍后重试。'))
+                return
+            summary.configure(text=storage_summary(info,tr))
+            refresh()
+        summary.configure(text=tr('正在核对…'))
+        run_setup(win,again,tr,work,done,progress='正在核对…')
+    again=ttk.Button(box,text=tr('重新核对'),command=check)
+    again.pack(side='right')
+    ttk.Button(box,text=tr('关闭'),command=win.destroy).pack(side='right',padx=8)
+    check()
+    return win
 
 def privacy_panel(parent,row,run,cli,tr):
     """The overview has no filenames. Only this explicit action requests a location."""
@@ -486,7 +589,7 @@ def preview_panel(parent,row,run,cli,tr):
     ttk.Button(box,text=tr('关闭'),command=win.destroy).pack(anchor='e')
     return win
 
-def run_setup(parent,button,tr,work,done):
+def run_setup(parent,button,tr,work,done,*,progress='正在检查源码并创建本地基线…'):
     """Keep the event loop live. Freeze choices and keep the window until the write ends."""
     from tkinter import ttk
     if button.instate(['disabled']):return
@@ -510,7 +613,7 @@ def run_setup(parent,button,tr,work,done):
     root.tk.call('wm','protocol',root._w,'WM_DELETE_WINDOW',close)
     freeze(root)
     title=button.cget('text')
-    button.configure(text=tr('正在检查源码并创建本地基线…'))
+    button.configure(text=tr(progress))
     results=queue.SimpleQueue()
     def run():
         try:work()
@@ -529,6 +632,9 @@ def run_setup(parent,button,tr,work,done):
         button.configure(text=title)
         if error:
             msg=str(error)
+            if 'Retry using the original project folder' in msg:
+                raise ValueError(tr('上次添加未完成。请用原来的项目短名、文件夹、记录范围和客户端权限重试，并核对提示词开关。'))
+            if 'Project name in use' in msg:raise ValueError(tr('请使用未占用的小写项目短名。'))
             if 'The project or scope type changed' in msg:raise ValueError(tr('项目或所选范围已改变，请重新选择。'))
             if 'Choose an empty source directory' in msg:raise ValueError(tr('没有找到可记录的源码，请重新选择。'))
             raise error

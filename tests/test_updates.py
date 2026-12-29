@@ -55,27 +55,87 @@ class Updates(unittest.TestCase):
         with self.assertRaises(ValueError):update.unpack(data,'sha256:'+hashlib.sha256(data).hexdigest(),self.version,self.path)
         self.assertFalse((self.path/'settings.json').exists())
 
-    def test_failed_scheduled_check_is_rate_limited_but_manual_retry_works(self):
-        (self.path/'settings.json').write_text(json.dumps(dict(version=self.version,updates=True)))
-        host=update.platform_host()
-        with patch.object(update,'fetch',side_effect=[OSError('offline'),b'[]']) as fetch:
-            with self.assertRaises(OSError):update.apply_newer(self.path,True,host)
-            update.apply_newer(self.path,True,host)
-            self.assertEqual(fetch.call_count,1)
-            update.apply_newer(self.path,False,host)
-            self.assertEqual(fetch.call_count,2)
+    def settings(self,version='0.7.0-beta.4',build=1):
+        (self.path/'settings.json').write_text(json.dumps(dict(version=version,updates=True)))
+        (self.path/'manifest.json').write_text(json.dumps(dict(version=version,build=build)))
 
-    def test_update_check_never_touches_a_linked_timestamp(self):
-        (self.path/'settings.json').write_text(json.dumps(dict(version=self.version,updates=True)))
+    def test_scheduled_requests_are_inert_even_if_legacy_preference_is_true(self):
+        self.settings()
+        with patch.object(update,'fetch',return_value=b'[]') as fetch,patch.object(update,'install') as apply:
+            self.assertIsNone(update.check(self.path,scheduled=True))
+            fetch.assert_not_called()
+            apply.assert_not_called()
+            self.assertFalse((self.path/'update-check.txt').exists())
+
+    def test_manual_check_is_read_only_and_does_not_download_or_stop_anything(self):
+        self.settings()
+        before={p.name:p.read_bytes() for p in self.path.iterdir()}
+        with patch.object(update,'fetch',return_value=json.dumps([self.release]).encode()) as fetch,patch.object(update,'install') as apply:
+            item=update.check(self.path)
+            self.assertEqual(item.target,self.version)
+            fetch.assert_called_once_with('https://api.github.com/repos/'+update.REPO+'/releases?per_page=20')
+            apply.assert_not_called()
+        self.assertEqual(before,{p.name:p.read_bytes() for p in self.path.iterdir()})
+
+    def test_manual_retry_after_offline_check_and_obsolete_timestamp(self):
+        self.settings()
         outside=self.path/'unrelated'
         outside.write_bytes(b'sample')
         stamp=self.path/'update-check.txt'
         stamp.symlink_to(outside)
-        with patch.object(update,'fetch',return_value=b'[]') as fetch:
-            with self.assertRaises(ValueError):update.apply_newer(self.path,False,update.platform_host())
-            fetch.assert_not_called()
+        with patch.object(update,'fetch',side_effect=[OSError('offline'),b'[]']) as fetch:
+            with self.assertRaises(OSError):update.check(self.path)
+            self.assertIsNone(update.check(self.path))
+            self.assertEqual(fetch.call_count,2)
         self.assertTrue(stamp.is_symlink())
         self.assertEqual(outside.read_bytes(),b'sample')
+
+    def test_release_build_suffix_and_current_channel(self):
+        current='1.0.0-rc.6'
+        def release(tag):
+            entry=dict(self.release['assets'][0],browser_download_url=f'https://github.com/{update.REPO}/releases/download/{tag}/{update.ASSET}')
+            return dict(self.release,tag_name=tag,assets=[entry],prerelease=True)
+        self.settings(current,4)
+        rows=[release('v'+current+suffix) for suffix in ('','.build.4','.build.5','.build.12','.build.09','.build.0','.build.-1','.build.13/other')]
+        with patch.object(update,'fetch',return_value=json.dumps(rows).encode()):
+            item=update.check(self.path)
+            self.assertEqual(item.build,12)
+            self.assertEqual(item.target,current)
+            self.assertEqual(item.page,'https://github.com/'+update.REPO+'/releases/tag/v'+current+'.build.12')
+            with self.assertRaises(ValueError):update.install_checked(self.path,item)
+        self.assertIsNone(update.candidate(rows,current,12))
+        self.assertIsNone(update.candidate(rows,'1.0.0',1))
+        self.assertEqual(update.candidate([*rows,release('v1.0.0')],current,4).target,'1.0.0')
+
+    def test_confirmed_install_pins_offer_and_rereads_local_state(self):
+        self.settings()
+        data=json.dumps([self.release]).encode()
+        with patch.object(update,'fetch',return_value=data):
+            offer=update.check(self.path)
+        with patch.object(update,'fetch',return_value=b'changed') as fetch,patch.object(update,'install') as apply:
+            for invalid in (offer._replace(url='https://example.org/other'),offer._replace(target='0.7.0-beta.3')):
+                with self.assertRaises(ValueError):update.install_checked(self.path,invalid)
+            for marker in ('uninstalled','maintenance'):
+                path=self.path/marker
+                path.touch()
+                with self.assertRaises(ValueError):update.install_checked(self.path,offer)
+                path.unlink()
+            self.settings('0.7.0-beta.4',2)
+            with self.assertRaises(ValueError):update.install_checked(self.path,offer)
+            fetch.assert_not_called()
+            self.settings()
+            with self.assertRaisesRegex(ValueError,'digest'):update.install_checked(self.path,offer)
+            fetch.assert_called_once_with(offer.url)
+            apply.assert_not_called()
+
+    def test_login_never_runs_an_updater(self):
+        import login
+        (self.path/'settings.json').write_text(json.dumps(dict(updates=True,autostart=True,python='python')))
+        with patch.object(login,'__file__',str(self.path/'login.py')),patch.object(login.subprocess,'run') as run:
+            login.main()
+        self.assertEqual(run.call_count,1)
+        self.assertEqual(run.call_args.args[0][-1],'start')
+
     def test_offline_downgrade_and_reinstall(self):
         (self.path/'settings.json').write_text(json.dumps(dict(version=self.version,manual=True)))
         with patch.object(update.subprocess,'run') as run:
@@ -147,3 +207,21 @@ class Updates(unittest.TestCase):
         with self.assertRaises(ValueError):host.stop_watcher(self.path,for_upgrade=True)
         self.assertEqual(target.read_bytes(),b'private')
         self.assertTrue(stop.is_symlink())
+
+    def test_next_release_supports_rc6_without_another_version_list_edit(self):
+        for current in ('1.0.0-rc.1','1.0.0-rc.6','1.0.0-rc.11','1.0.0'):
+            self.assertTrue(update.migratable(current,'1.0.0'),current)
+        for current in (None,'-rc.6','1.0.0-rc.0','v1.0.0-rc.6','1.0.0-rc.01','1.0.0-rc.7','1.0.0','0.7.0-beta.7','0.1.0','2.0.0'):
+            self.assertFalse(update.migratable(current,'1.0.0-rc.6'),current)
+
+    def test_a_temporary_stop_interrupted_before_replacement_is_durable(self):
+        host=update.platform_host()
+        intent=self.path/'maintenance'
+        def remember(restart):
+            intent.write_text('restart' if restart else 'stopped')
+            raise InterruptedError('before worker stop')
+        with patch.object(host,'running',return_value=True):
+            with self.assertRaises(InterruptedError):
+                host.stop_watcher(self.path,for_upgrade=True,before_stop=remember)
+        self.assertEqual(intent.read_text(),'restart')
+        self.assertFalse((self.path/'stop.request').exists())

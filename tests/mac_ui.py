@@ -133,6 +133,22 @@ def main(bundle):
         def cli(*args):return run(exe,'-IB',store/'recorder.py',*args)
         cli('projects','add','second',second,'--scope','demo.py','--codex')
         cli('--project','second','pause')
+        # A partial standard installation must offer the bundled repair panel
+        # without asking the installed recorder to load any of its modules.
+        maintenance=store/'maintenance'
+        maintenance.touch(exist_ok=False)
+        recovery=run(entry,'--check-ui','--compact')
+        assert 'Maintenance 检查并修复…' in recovery and 'CLI status' not in recovery,recovery
+        assert 'projects 0 submenus 0' in recovery and maintenance.exists(),recovery
+        # A torn settings file must not route to first-run setup or a trace
+        # shortcut. Only the complete package can explain the pending state.
+        settings=store/'settings.json'
+        saved=settings.read_bytes()
+        settings.write_bytes(b'{')
+        run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'default','--traces','--check-panel')
+        assert maintenance.exists() and settings.read_bytes()==b'{'
+        settings.write_bytes(saved)
+        maintenance.unlink()
         # Record a real detour and a return. Build a separate local Git chain without networking.
         def commit():
             run('/usr/bin/git','-C',primary,'add','--','main.js')
@@ -161,8 +177,15 @@ def main(bundle):
             assert 'reminder controls true' in output,output
             env.pop('TRAIL_UI_PREVIEW',None)
             env['TRAIL_THEME']='dark' if lang=='en' else 'light'
+            # The paused sibling keeps its own state. Refresh never rechecks usage.
+            flags=[folder/'storage.issue' for folder in (store,store/'projects/second')]
+            for flag in flags:flag.touch(exist_ok=False)
             compact=run(entry,'--check-ui','--compact')
             assert '630 x 378' in compact and 'layout true' in compact,compact
+            warning={'en':'Local storage limit reached Source capture paused','zh':'本地存储达上限 源码留档已暂停',
+                     'zh-Hant':'本機儲存達上限 原始碼留檔已暫停'}[lang]
+            assert compact.count('Storage warning')==1 and warning in compact,compact
+            for flag in flags:flag.unlink()
             graph=run(entry,'--check-ui','--timeline','--compact')
             assert 'Graph archive nodes 5 lanes 2' in graph and 'ok true' in graph,graph
             env['TRAIL_UI_FIXTURE']=collaboration_fixture(lang)
@@ -184,6 +207,17 @@ def main(bundle):
         marker.write_text('custom-recorder')
         old=store.with_name('custom-recorder')
         store.rename(old)
+        assert 'projects 2 submenus 1' in run(entry,'--check-ui')
+        (old/'maintenance').touch(exist_ok=False)
+        for lang,label in [('zh','重新检查'),('zh-Hant','重新檢查'),('en','Check again')]:
+            (old.parent/'trail-history-language').write_text(lang)
+            recovery=run(entry,'--check-ui')
+            assert 'Maintenance '+label in recovery and 'CLI status' not in recovery,recovery
+            assert 'projects 0 submenus 0' in recovery and (old/'maintenance').exists()
+        run(exe,'-IB',src/'launcher.py','--mac-panel',old.name,'default','--check-panel')
+        run(exe,'-IB',src/'launcher.py','--mac-panel',old.name,'default','--protected','--check-panel')
+        assert not store.exists() and (old/'maintenance').read_bytes()==b''
+        (old/'maintenance').unlink()
         assert 'projects 2 submenus 1' in run(entry,'--check-ui')
         run(exe,'-IB',src/'launcher.py','--mac-panel',old.name,'default','--check-panel')
         old.rename(store)

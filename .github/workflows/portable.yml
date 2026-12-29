@@ -41,6 +41,9 @@ jobs:
         run: >-
           python -IB dev.py test_prompt_policy test_prompt_audit test_partial_capture test_mask_tool
           test_milestones.Collaboration.test_copies_only_generic_project_instructions
+          test_install_recovery test_quota test_updates
+          test_projects.Projects.test_adding_a_project_after_interrupted_registration_is_scoped_and_idempotent
+          test_projects.Projects.test_archive_and_restore_retry_preserve_manual_pause_and_hooks
           test_watch.Watch.test_windows_status_sharing_races_are_bounded
           test_review_batch test_model_review test_capture_export test_evidence.Signals
           test_model_evidence test_draft_models test_associations
@@ -213,10 +216,10 @@ jobs:
         run: xvfb-run -a python -IB tests/removal_panel.py packages/trial/TrailHistory
       - name: Upgrade retained previous versions on Windows and macOS
         if: runner.os != 'Linux'
-        run: python -IB tests/upgrades.py packages/trial/TrailHistory
+        run: python -IB tests/upgrades.py packages/trial/TrailHistory --desktop -j 3
       - name: Upgrade retained previous versions on Linux
         if: runner.os == 'Linux'
-        run: xvfb-run -a python -IB tests/upgrades.py packages/trial/TrailHistory
+        run: xvfb-run -a python -IB tests/upgrades.py packages/trial/TrailHistory --desktop -j 3
       - name: Retain the tested desktop package
         uses: actions/upload-artifact@v6
         with:
