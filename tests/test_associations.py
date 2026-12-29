@@ -101,21 +101,21 @@ class AssociationTests(unittest.TestCase):
         self.change()
         self.lineage.bind(r,self.path,history=True,models=True)
         self.assertNotIn('model',self.hint())
-    def test_wrong_thread_and_stale_turn_cannot_reuse_model(self):
+    def test_wrong_thread_cannot_reuse_model(self):
         self.context(age=6)
         self.tool()
         self.receipt(thread='other')
         self.change()
         self.lineage.bind(r,self.path,history=True,models=True)
         self.assertNotIn('model',self.hint())
-        self.lineage.forget(r)
-        self.logs_init()
+    def test_stale_turn_cannot_reuse_model(self):
         self.context(age=6)
         self.append('event_msg',dict(type='task_complete',turn_id='trial-turn'),age=5)
         self.append('event_msg',dict(type='task_started',turn_id='later'),age=4)
         self.append('response_item',dict(type='custom_tool_call',name='exec',input=self.call,
                                         call_id='sample-001',turn_id='trial-turn'),age=1)
         self.receipt()
+        self.change()
         self.lineage.bind(r,self.path,history=True,models=True)
         self.assertNotIn('model',self.hint())
     def test_model_history_respects_pause_boundary_and_cannot_read_old_bodies(self):
@@ -175,19 +175,27 @@ class AssociationTests(unittest.TestCase):
             self.lineage.record(r,[item],models={(sha,'model.js'):'gpt-5'})
         self.lineage.record(r,[item],models={})
         self.assertNotIn('patch_model',r.read(r.HOME/'candidates.json')[key])
-    def test_structural_brackets_may_supply_a_candidate_but_never_outside_scope(self):
+    def test_structural_brackets_may_supply_a_candidate(self):
         self.context(age=180)
         self.tool()
         self.change()
         self.lineage.bind(r,self.path,history=True,models=True)
         self.assertEqual(self.hint().get('model'),'gpt-6.3-astra')
-        self.lineage.forget(r)
-        self.logs_init()
+    def test_outside_context_cannot_supply_a_model_for_a_matching_patch(self):
+        # Keep the call before its own Git snapshot even on slow workers.
         self.context(directory=self.root/'different')
         self.tool()
         self.receipt()
+        self.change()
         self.lineage.bind(r,self.path,history=True,models=True)
-        self.assertNotIn('model',self.hint())
+        hint=self.hint()
+        self.assertEqual(hint['evidence'],'patch')
+        self.assertNotIn('model',hint)
+    def test_later_call_cannot_claim_an_earlier_patch(self):
+        self.change()
+        self.tool(age=-3)
+        self.lineage.bind(r,self.path,history=True,models=True)
+        self.assertEqual(self.lineage.status(r)['candidates'],0)
     def test_model_retrospective_never_uses_preconsent_or_paused_context(self):
         self.context()
         self.lineage.bind(r,self.path)
