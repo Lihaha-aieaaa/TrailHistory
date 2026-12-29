@@ -73,70 +73,146 @@ final class ModelAlerts:NSObject,UNUserNotificationCenterDelegate {
     private var timer:Timer?
     private var throttle=ModelThrottle()
     private var stamps=[String:String]()
-    private let pref=shared.appendingPathComponent("trail-history-model-alerts")
-    private var since=0
-    private var enabled:Bool {since>0}
+    private let pref=ReminderPreference(shared.appendingPathComponent("trail-history-model-alerts"))
     private let center=UNUserNotificationCenter.current()
     private let defaults=UserDefaults.standard
+    private var generation=0
+    private var querying=false
+    private var requesting=false
+    private var posting=false
+    private var writeFailed=false
+    private var wanted:Bool {pref.wanted}
+    var active:Bool {pref.since != nil}
+    var checkingPermission:Bool {wanted && pref.permission == .unchecked}
+    var state:NSControl.StateValue {active ? .on : wanted ? .mixed : .off}
+
     init(_ app:Trail) {
         self.app=app
         super.init()
         center.delegate=self
-        if directPath(pref),let saved=smallText(pref),let value=Int(saved),value>0 {
-            since=value
+        if wanted {
             throttle.seen=defaults.dictionary(forKey:"modelReminderSeen") as? [String:Int] ?? [:]
             throttle.last=defaults.integer(forKey:"modelReminderLast")
-            schedule()
+            start()
         }
     }
-    func menuItem()->NSMenuItem {
-        let title=app!.t("缺型号时通知我","Notify me of missing models","缺型號時通知我")
-        let item=NSMenuItem(title:title,action:#selector(toggle),keyEquivalent:"")
-        item.target=self
-        item.state=enabled ? .on:.off
-        return item
+    var caption:String {
+        guard let app else {return ""}
+        if writeFailed {return app.t("型号提醒 · 存储异常","Reminders · Save failed","型號提醒 · 儲存異常")}
+        if !wanted {return app.t("缺型号时通知我","Notify me of missing models","缺型號時通知我")}
+        if active {return app.t("型号提醒 · 已开启","Model reminders · On","型號提醒 · 已開啟")}
+        if requesting || checkingPermission {return app.t("型号提醒 · 请求中","Model reminders · Requesting","型號提醒 · 請求中")}
+        return app.t("型号提醒 · 等待系统允许","Model reminders · Awaiting permission","型號提醒 · 等待系統允許")
     }
-    @objc private func toggle() {
+    func configure() {
         guard let app else {return}
-        if enabled {
-            do {try files.removeItem(at:pref)} catch {
-                app.alert(app.t("未能关闭提醒。","Could not disable reminders.","未能關閉提醒。"));return
-            }
-            since=0;timer?.invalidate();timer=nil;stamps.removeAll();throttle=ModelThrottle()
-            center.removeAllDeliveredNotifications()
-            defaults.removeObject(forKey:"modelReminderSeen")
-            defaults.removeObject(forKey:"modelReminderLast")
-            return
-        }
         let panel=NSAlert()
-        panel.messageText=app.t("开启型号提醒？","Enable model reminders?","開啟型號提醒？")
-        panel.informativeText=app.t("通知预览可能显示项目短编号、客户端、角色、步骤号和时间。只提醒新调用，不显示项目名、文件名或对话。","Previews may show a project code, client, role, step and time for new calls. No project names, file names or chat text.","通知預覽可能顯示專案短編號、用戶端、角色、步驟號和時間。只提醒新呼叫，不顯示專案名、檔名或對話。")
-        panel.addButton(withTitle:app.t("开启","Enable","開啟"))
+        if !wanted {
+            panel.messageText=app.t("开启型号提醒？","Enable model reminders?","開啟型號提醒？")
+            panel.informativeText=app.t("通知只显示新调用的项目短编号、客户端、角色、步骤号和时间。系统暂未允许时会记住选择，允许后自动生效。","Previews may show a project code, client, role, step and time for new calls. Your choice is saved even if macOS allows notifications later.","通知只顯示新呼叫的專案短編號、用戶端、角色、步驟號和時間。系統暫未允許時會記住選擇，允許後自動生效。")
+            panel.addButton(withTitle:app.t("开启","Enable","開啟"))
+        } else {
+            panel.messageText=caption
+            let help=app.t("在「系统设置 → 通知 → TrailHistory」中允许通知。放行后会自动提醒新调用，无需再次开启。","Allow TrailHistory in System Settings → Notifications. New calls will be eligible automatically.","在「系統設定 → 通知 → TrailHistory」中允許通知。允許後會自動提醒新呼叫，無需再次開啟。")
+            if active {
+                panel.informativeText=app.t("每轮最多提醒一次，所有项目合计每 5 分钟最多两条。关掉此处的提醒后，系统授权不会自动打开它。","At most two per five minutes across all projects, once per turn. Turning reminders off here overrides macOS permission.","每輪最多提醒一次，所有專案合計每 5 分鐘最多兩條。在這裡關閉後，系統授權不會自動開啟。")
+            } else if writeFailed {
+                panel.informativeText=app.t("无法更新本机偏好，提醒已暂停。请检查可用空间和偏好文件。","Cannot update local preferences. Reminders are paused. Check disk space and file permissions.","無法更新本機偏好，提醒已暫停。請檢查可用空間和偏好檔案。")
+            } else {panel.informativeText=help}
+            panel.addButton(withTitle:app.t("打开通知设置","Notification Settings","打開通知設定"))
+            panel.addButton(withTitle:app.t("关闭提醒","Turn Off Reminders","關閉提醒"))
+        }
         panel.addButton(withTitle:app.t("取消","Cancel","取消"))
         NSApp.activate(ignoringOtherApps:true)
-        guard panel.runModal() == .alertFirstButtonReturn else {return}
-        center.requestAuthorization(options:[.alert]) { [weak self] allowed,_ in
+        let choice=panel.runModal()
+        do {
+            if !wanted && choice == .alertFirstButtonReturn {
+                try pref.enable()
+                start(request:true)
+            } else if wanted && choice == .alertSecondButtonReturn {
+                try pref.disable()
+                generation += 1
+                querying=false;requesting=false;posting=false;writeFailed=false
+                timer?.invalidate();timer=nil
+                discard()
+                app.updateReminderControls()
+            } else if wanted && choice == .alertFirstButtonReturn {
+                openSettings()
+            }
+        } catch {app.alert(app.t("无法保存提醒偏好。请检查可用空间和权限。","Cannot save reminder preferences. Check space and permissions.","無法儲存提醒偏好。請檢查可用空間及權限。"))}
+    }
+    private func openSettings() {
+        let pane:String
+        if #available(macOS 13,*) {
+            pane="com.apple.Notifications-Settings.extension?id="+(Bundle.main.bundleIdentifier ?? "")
+        } else {pane="com.apple.preference.notifications"}
+        if let url=URL(string:"x-apple.systempreferences:"+pane),NSWorkspace.shared.open(url) {return}
+        if let app {app.alert(app.t("请在系统设置 → 通知中选择 TrailHistory。","Select TrailHistory in System Settings → Notifications.","請在系統設定 → 通知中選擇 TrailHistory。"))}
+    }
+    private func start(request:Bool=false) {
+        timer?.invalidate()
+        timer=Timer.scheduledTimer(withTimeInterval:30,repeats:true) { [weak self] _ in self?.refresh(poll:true) }
+        timer?.tolerance=4
+        app?.updateReminderControls()
+        refresh(request:request)
+    }
+    // A settings change in another app has no reliable foreground callback.
+    // Reuse the existing timer; while blocked, never open project markers.
+    func refresh(request:Bool=false,poll:Bool=false) {
+        guard wanted,!querying else {return}
+        querying=true
+        let token=generation
+        center.getNotificationSettings { [weak self] settings in
             DispatchQueue.main.async {
-                guard let self,let app=self.app,!self.enabled else {return}
-                guard allowed else {
-                    app.alert(app.t("系统通知未开启。仍可在时间线补填。","Notifications unavailable. Use the timeline to add a model.","系統通知未開啟。仍可在時間軸補填。"));return
+                guard let self,self.generation==token,self.wanted else {return}
+                self.querying=false
+                if settings.authorizationStatus == .notDetermined && self.requesting {return}
+                if settings.authorizationStatus == .notDetermined && request {
+                    self.requesting=true
+                    self.app?.updateReminderControls()
+                    self.center.requestAuthorization(options:[.alert]) { [weak self] _,error in
+                        DispatchQueue.main.async {
+                            guard let self,self.generation==token,self.wanted else {return}
+                            self.requesting=false
+                            self.refresh()
+                            if error != nil,let app=self.app {
+                                app.alert(app.t("系统无法完成授权。已记住提醒选择。请将 TrailHistory 放入「应用程序」并重新打开，再检查系统通知设置。","macOS could not finish authorization. Your choice is saved. Move TrailHistory to Applications, reopen it and check Notifications.","系統無法完成授權。已記住提醒選擇。請將 TrailHistory 放入「應用程式」並重新打開，再檢查系統通知設定。"))
+                            }
+                        }
+                    }
+                    return
                 }
-                do {
-                    let start=Int(Date().timeIntervalSince1970)+1
-                    try String(start).write(to:self.pref,atomically:true,encoding:.utf8)
-                    self.since=start
-                    self.schedule()
-                } catch { app.alert(app.t("无法保存偏好。","Could not save preference.","無法儲存偏好。")) }
+                let permission:ReminderPreference.Permission
+                switch settings.authorizationStatus {
+                case .authorized,.provisional:
+                    permission=settings.alertSetting == .disabled && settings.notificationCenterSetting == .disabled ? .denied : .allowed
+                case .notDetermined:permission = .unknown
+                default:permission = .denied
+                }
+                let wasActive=self.active
+                let firstCheck=self.checkingPermission
+                let now=Int(Date().timeIntervalSince1970)
+                do {try self.pref.apply(permission,now:now);self.writeFailed=false}
+                catch {self.writeFailed=true}
+                if (wasActive || firstCheck) && !self.active {
+                    self.generation += 1;self.posting=false;self.requesting=false;self.discard()
+                }
+                self.app?.updateReminderControls()
+                if firstCheck {self.app?.drainReminders()}
+                if poll,let since=self.pref.since {self.check(now:now,since:since)}
             }
         }
     }
-    private func schedule() {
-        timer=Timer.scheduledTimer(withTimeInterval:30,repeats:true) { [weak self] _ in self?.check() }
-        timer?.tolerance=4
+    private func discard() {
+        stamps.removeAll()
+        throttle=ModelThrottle()
+        center.removeAllDeliveredNotifications()
+        defaults.removeObject(forKey:"modelReminderSeen")
+        defaults.removeObject(forKey:"modelReminderLast")
+        app?.discardPendingReminders()
     }
-    private func check() {
-        guard enabled,let app,let store=app.store,!app.busy,!app.issue else {return}
-        let now=Int(Date().timeIntervalSince1970)
+    private func check(now:Int,since:Int) {
+        guard !posting,let app,let store=app.store,!app.busy,!app.issue else {return}
         var items=[(ModelTarget,ModelBatch.Row)]()
         for p in app.projects where p.reminderEligible {
             let folder=p.name=="default" ? store:store.appendingPathComponent("projects/"+p.name)
@@ -151,7 +227,12 @@ final class ModelAlerts:NSObject,UNUserNotificationCenterDelegate {
             for row in batch.rows.prefix(32) { items.append((ModelTarget(key,row.id,row.key),row)) }
         }
         guard !items.isEmpty else {return}
+        let previous=throttle.last
         let selected=throttle.take(items,now:now,since:since)
+        let token=generation
+        var pending=selected.count
+        var accepted=false
+        posting=pending>0
         defaults.set(throttle.seen,forKey:"modelReminderSeen")
         defaults.set(throttle.last,forKey:"modelReminderLast")
         for (target,row) in selected {
@@ -160,18 +241,41 @@ final class ModelAlerts:NSObject,UNUserNotificationCenterDelegate {
             let time=DateFormatter.localizedString(from:Date(timeIntervalSince1970:Double(row.time)),dateStyle:.none,timeStyle:.short)
             content.title="\(row.clientTitle!) · \(role) · #\(row.n) · \(time)"
             content.body=target.badge(in:app.projects)+app.t("未收到具体型号。点此选择或输入，可跳过。","Missing model. Click to select or type one. Optional.","未收到具體型號。點此選擇或輸入，可跳過。")
-            center.add(UNNotificationRequest(identifier:target.identifier,content:content,trigger:nil),withCompletionHandler:nil)
+            center.add(UNNotificationRequest(identifier:target.identifier,content:content,trigger:nil)) { [weak self] error in
+                DispatchQueue.main.async {
+                    guard let self else {return}
+                    guard self.generation==token,self.active else {
+                        self.center.removeDeliveredNotifications(withIdentifiers:[target.identifier])
+                        return
+                    }
+                    pending-=1
+                    if error==nil {accepted=true}
+                    else {
+                        self.throttle.seen.removeValue(forKey:target.project+target.turn)
+                        self.stamps.removeAll()
+                        self.defaults.set(self.throttle.seen,forKey:"modelReminderSeen")
+                    }
+                    if pending==0 {
+                        self.posting=false
+                        if !accepted {
+                            self.throttle.last=previous
+                            self.defaults.set(previous,forKey:"modelReminderLast")
+                            self.refresh()
+                        }
+                    }
+                }
+            }
         }
     }
     func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler done:@escaping (UNNotificationPresentationOptions)->Void) {
-        done([.banner,.list])
+        DispatchQueue.main.async { [weak self] in done(self?.active==true ? [.banner,.list] : []) }
     }
     func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,withCompletionHandler done:@escaping ()->Void) {
         let identifier=response.notification.request.identifier
         let open=response.actionIdentifier==UNNotificationDefaultActionIdentifier
         DispatchQueue.main.async { [weak self] in
             defer {done()}
-            if open,let target=ModelTarget(identifier),self?.enabled==true {self?.app?.openReminder(target)}
+            if open,let target=ModelTarget(identifier),self?.wanted==true {self?.app?.openReminder(target)}
         }
     }
 }

@@ -98,6 +98,11 @@ def main(bundle):
     exe=src/'python/bin/python3.13'
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp).resolve()
+        repo=Path(__file__).resolve().parents[1]
+        test=root/'reminder-preferences'
+        subprocess.run(['/usr/bin/xcrun','swiftc','-swift-version','5',repo/'MacLocalFiles.swift',repo/'MacReminderPreference.swift',
+                        repo/'tests/mac_reminders.swift','-o',test],check=True)
+        subprocess.run([test],check=True)
         home=root/'sample desktop'
         home.mkdir()
         env=dict(HOME=str(home),TMPDIR=str(root),PATH='/usr/bin:/bin:/usr/sbin:/sbin',LANG='en_US.UTF-8')
@@ -107,7 +112,9 @@ def main(bundle):
                 flags=' '.join(args[1:]) if args[:2]==(entry,'--check-ui') else 'command'
                 raise RuntimeError(f'{flags} exited {proc.returncode}\n{proc.stdout[-900:]}\n{proc.stderr[-900:]}')
             return proc.stdout
-        assert 'projects 0' in run(entry,'--check-ui')
+        first=run(entry,'--check-ui')
+        assert 'projects 0' in first and 'system status item absent' in first,first
+        assert not (home/'.local/share/trail-history-model-alerts').exists()
         store=home/'.local/share/trail-history'
         primary=root/'Hiking Simulator'
         primary.mkdir()
@@ -151,6 +158,7 @@ def main(bundle):
                 env['TRAIL_UI_PREVIEW']=str(Path(os.environ['TRAIL_PREVIEWS'])/('mac-'+lang+'.png'))
             output=run(entry,'--check-ui')
             assert 'projects 2 submenus 2' in output,output
+            assert 'reminder controls true' in output,output
             env.pop('TRAIL_UI_PREVIEW',None)
             env['TRAIL_THEME']='dark' if lang=='en' else 'light'
             compact=run(entry,'--check-ui','--compact')

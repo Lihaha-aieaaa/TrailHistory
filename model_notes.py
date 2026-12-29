@@ -273,10 +273,12 @@ def publish_hints(r,events,links):
     path=r.HOME/REMINDERS
     try:
         pref=r.BASE.parent/'trail-history-model-alerts'
-        if not pref.is_file() or r.host.linked(pref) or r.host.linked(path):return
-        since=int(r.host.read_stable(pref,r.host.regular_file(pref),24))
+        raw=r.host.read_stable(pref,r.host.regular_file(pref),24).strip()
+        # Require the same positive decimal timestamp as the native preference.
+        if not raw.isdigit() or raw.startswith(b'0'):return
+        since=int(raw)
         now=int(time.time())
-        if not 0<since<=now:return
+        if since>now or r.host.linked(path):return
         data=reminders(r,events,links,since,now)
         if data:
             if not path.is_file() or path.stat().st_size>16384 or r.cached(path,{}).get('rows')!=data:

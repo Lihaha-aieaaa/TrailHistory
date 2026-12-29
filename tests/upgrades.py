@@ -61,7 +61,10 @@ def upgrade_ui(src,version):
                 yield child
                 yield from walk(child)
         button=next(w for w in walk(window) if isinstance(w,ttk.Button) and w.cget('text')=='从当前安装包升级')
+        manifest=app.STORE/'manifest.json'
+        before=manifest.read_bytes()
         button.invoke()
+        assert manifest.read_bytes()==before,'A cancelled upgrade changed the build'
         assert app.config()['version']==version and not errors,errors
         button.invoke()
         window.update_idletasks()
@@ -111,7 +114,10 @@ def trial(src,prior,version,mode):
         assert b'exercise local code' in cli('trace',next((store/'links').glob('*.json')).stem)
         policy=store/'gitleaks.toml'
         policy.write_bytes(policy.read_bytes()+b'\n# retain custom scan policy\n')
-        saved={p:p.read_bytes() for p in [project/'.codex/hooks.json',second/'.claude/settings.local.json',
+        # The app preference lives beside (not inside) the selected project store.
+        reminders=store.parent/'trail-history-model-alerts'
+        reminders.write_text('0' if mode=='feed' else '1000')
+        saved={p:p.read_bytes() for p in [reminders,project/'.codex/hooks.json',second/'.claude/settings.local.json',
                store/'last.json',extra/'last.json',store/'files.json',extra/'files.json',policy,
                *(store/'links').glob('*.json')]}
         cfg=read(store/'settings.json')
@@ -126,6 +132,7 @@ def trial(src,prior,version,mode):
             (chosen/'unselected.py').write_bytes(b'unselected')
             run(src/'setup.py','upgrade',fail=True)
             assert read(store/'settings.json')==cfg and read(store/'projects.json')==registry
+            assert read(store/'manifest.json')==read(prior/'manifest.json')
             assert not (store/'maintenance').exists()
             assert (store/'recorder.py').read_bytes()==(prior/'recorder.py').read_bytes()
             (chosen/'unselected.py').unlink()
@@ -190,7 +197,8 @@ def main(src,jobs):
                            ('1.0.0-rc.5','e83e60546ca1efbef9f02523522786bb66ffc9d1'),
                            ('1.0.0-rc.5','43e308c29faf6b9cc2aa849676eeb3e5e566287f'),
                            ('1.0.0-rc.6','f2542aa5c4a74e7b7de812da2fbab5b51c0927e9'),
-                           ('1.0.0-rc.6','2c1fd83ed75d77becfecee6fdd54d1d285689306')]
+                           ('1.0.0-rc.6','2c1fd83ed75d77becfecee6fdd54d1d285689306'),
+                           ('1.0.0-rc.6','eb9807f5aebac10a5d0bfc9e68ccff1c7cb69a6e')]
     def check(entry):
         version,commit=entry
         with tempfile.TemporaryDirectory() as tmp:

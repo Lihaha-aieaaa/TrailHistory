@@ -436,6 +436,12 @@ class Evidence(unittest.TestCase):
             events=report.history(r,local=True,links=links)
             notes.publish_hints(r,events,links)
             self.assertFalse(path.exists())
+            # Pending OS permission must not process events or write per-project markers.
+            with patch.object(notes,'reminders',side_effect=AssertionError):
+                for invalid in ('0','-1','','invalid','01','+1','1_1',str(int(time.time())+3600)):
+                    pref.write_text(invalid)
+                    notes.publish_hints(r,events,links)
+                    self.assertFalse(path.exists())
             pref.write_text(str(int(time.time())-100))
             notes.publish_hints(r,events,links)
             self.assertEqual(r.read(path)['rows'][0]['id'],r.head())

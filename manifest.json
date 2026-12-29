@@ -1,6 +1,6 @@
 {
   "version": "1.0.0-rc.6",
-  "build": 3,
+  "build": 4,
   "runtime": [
     "recorder.py",
     "capture.py",

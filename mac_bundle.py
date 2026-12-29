@@ -51,7 +51,8 @@ def build(folder,runtime,version):
         iconset.mkdir()
         compiler=['/usr/bin/xcrun','swiftc','-target','arm64-apple-macosx'+MINIMUM,'-swift-version','5',
                   '-file-prefix-map',str(ROOT)+'=.']
-        run(*compiler,'-O','MacApp.swift','MacTimeline.swift','MacAgents.swift','MacModelAlerts.swift','-o',mac/'TrailHistory')
+        run(*compiler,'-O','MacApp.swift','MacTimeline.swift','MacAgents.swift','MacModelAlerts.swift',
+            'MacLocalFiles.swift','MacReminderPreference.swift','-o',mac/'TrailHistory')
         artwork.iconset(iconset)
         (resources/'Route.png').write_bytes(artwork.png(64,True))
         run('/usr/bin/iconutil','-c','icns',iconset,'-o',resources/'TrailHistory.icns')

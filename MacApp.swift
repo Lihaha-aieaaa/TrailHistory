@@ -51,19 +51,6 @@ let caution = NSColor(name:nil) { appearance in
         NSColor(srgbRed:0.65,green:0.32,blue:0.02,alpha:1)
 }
 
-// Foundation rewrites /private/tmp to /tmp. Use the same canonical paths as the recorder.
-func directPath(_ file: URL) -> Bool {
-    guard let resolved = realpath(file.path, nil) else { return false }
-    defer { free(resolved) }
-    return String(cString:resolved) == file.path
-}
-
-func smallText(_ file: URL, max: Int = 64) -> String? {
-    guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]),
-          values.isRegularFile == true, values.isSymbolicLink == false, (values.fileSize ?? max+1) <= max else { return nil }
-    return try? String(contentsOf: file, encoding: .utf8).trimmingCharacters(in:.whitespacesAndNewlines)
-}
-
 // An existing custom installation can opt in with a single store name. Never discover other folders.
 func selectedStore() -> URL? {
     let setting = shared.appendingPathComponent("trail-history-desktop-store")
@@ -193,7 +180,11 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     let store = selectedStore()
     var language = "zh"
     var window: NSWindow!
-    var status: NSStatusItem!
+    private var status: NSStatusItem?
+    private let statusMenu=NSMenu()
+    private let routeIcon=NSImage(contentsOf:resources.deletingLastPathComponent().appendingPathComponent("Route.png"))
+    private weak var reminderMenu:NSMenuItem?
+    private weak var reminderButton:NSButton?
     private var modelAlerts:ModelAlerts?
     private var queuedTargets=[ModelTarget]()
     var projects = [Project]()
@@ -254,24 +245,35 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             NSApp.appearance = NSAppearance(named:preview=="light" ? .aqua : .darkAqua)
         }
         window.center()
-        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        if checking { status.isVisible = false }
-        if let icon = NSImage(contentsOf:resources.deletingLastPathComponent().appendingPathComponent("Route.png")) {
-            icon.size = NSSize(width:19,height:19)
-            icon.accessibilityDescription = "TrailHistory"
-            icon.isTemplate = true
-            status.button?.image = icon
-        } else { status.button?.title = "TH" }
-        status.button?.toolTip = "TrailHistory"
-        let menu = NSMenu()
-        menu.delegate = self
-        status.menu = menu
-        if !checking {modelAlerts=ModelAlerts(self)}
+        routeIcon?.size = NSSize(width:19,height:19)
+        routeIcon?.accessibilityDescription = "TrailHistory"
+        routeIcon?.isTemplate = true
+        statusMenu.delegate=self
+        // Hiding even a temporary status item persists in the user's AppKit defaults.
+        if !checking {
+            let item=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
+            item.autosaveName="TrailHistoryMain"
+            // A new name inherits the unnamed item's hidden state until it has
+            // its own value. Repair this once, then respect later user choices.
+            let defaults=UserDefaults.standard
+            if !defaults.bool(forKey:"namedStatusItemConfigured") {
+                if !item.isVisible {item.isVisible=true}
+                defaults.set(true,forKey:"namedStatusItemConfigured")
+            }
+            item.button?.image=routeIcon
+            item.button?.toolTip="TrailHistory"
+            item.menu=statusMenu
+            status=item
+            modelAlerts=ModelAlerts(self)
+            NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(wake),name:NSWorkspace.didWakeNotification,object:nil)
+        }
         buildMenus()
         refresh()
         if !checking && !CommandLine.arguments.contains("--menu-only") { show() }
     }
+    @objc private func wake() { modelAlerts?.refresh(poll:true) }
     func applicationDidBecomeActive(_ notification: Notification) {
+        modelAlerts?.refresh()
         if window != nil && !checking && window.isVisible && !busy && Date().timeIntervalSince(refreshTime)>2 { refresh() }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -327,6 +329,32 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         result.representedObject = project
         return result
     }
+    private var reminderTitle:String {
+        modelAlerts?.caption ?? t("缺型号时通知我","Notify me of missing models","缺型號時通知我")
+    }
+    @objc private func configureReminders() {modelAlerts?.configure()}
+    @objc private func restoreIcon() {
+        status?.isVisible=true
+        if status?.isVisible != true {
+            alert(t("请在系统设置 → 菜单栏中允许 TrailHistory。","Allow TrailHistory in System Settings → Menu Bar.","請在系統設定 → 選單列中允許 TrailHistory。"))
+        }
+    }
+    func updateReminderControls() {
+        let caption=reminderTitle
+        reminderMenu?.isHidden = !installed
+        if reminderMenu?.title != caption+"…" {reminderMenu?.title=caption+"…"}
+        let state=modelAlerts?.state ?? .off
+        if reminderMenu?.state != state {reminderMenu?.state=state}
+        if let button=reminderButton,button.title != caption {
+            button.title=caption
+            button.toolTip=caption
+            button.setAccessibilityLabel(caption)
+        }
+    }
+    func discardPendingReminders() {
+        queuedTargets.removeAll()
+        for timeline in timelines.values {timeline.discardPendingReminders()}
+    }
     func buildMenus() {
         let main = NSMenu()
         let app = NSMenu()
@@ -338,6 +366,10 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         app.addItem(.separator())
         app.addItem(item(openTitle,#selector(show),key:"1"))
         app.addItem(item(manageTitle,#selector(manage),key:","))
+        let reminders=item(reminderTitle+"…",#selector(configureReminders))
+        app.addItem(reminders)
+        reminderMenu=reminders
+        app.addItem(item(t("显示菜单栏图标","Show Menu Bar Icon","顯示選單列圖示"),#selector(restoreIcon)))
         app.addItem(item(t("刷新","Refresh","重新整理"),#selector(reload),key:"r"))
         app.addItem(.separator())
         app.addItem(withTitle:t("隐藏 TrailHistory","Hide TrailHistory","隱藏 TrailHistory"),
@@ -359,7 +391,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
                         action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
         NSApp.windowsMenu = windows
         NSApp.mainMenu = main
-        populate(status.menu!)
+        populate(statusMenu)
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         populate(menu)
@@ -385,7 +417,11 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             menu.addItem(parent)
         }
         if !projects.isEmpty { menu.addItem(.separator()) }
-        if installed,let modelAlerts {menu.addItem(modelAlerts.menuItem())}
+        if installed {
+            let reminder=item(reminderTitle+"…",#selector(configureReminders))
+            reminder.state=modelAlerts?.state ?? .off
+            menu.addItem(reminder)
+        }
         if store != nil { menu.addItem(item(manageTitle,#selector(manage))) }
         menu.addItem(item(quitTitle,#selector(quit)))
     }
@@ -421,9 +457,11 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         queuedTargets.append(target)
         refresh()
     }
-    private func drainReminders() {
+    func drainReminders() {
+        guard !queuedTargets.isEmpty,!busy,modelAlerts?.checkingPermission != true else {return}
         let items=queuedTargets
         queuedTargets=[]
+        guard modelAlerts?.active==true else {return}
         for target in items {
             guard let p=projects.first(where:{ModelTarget.projectKey($0)==target.project && $0.reminderEligible}) else {
                 alert(t("原项目不可用或已暂停。","Original project unavailable or paused.","原專案不可用或已暫停。"));continue
@@ -701,7 +739,20 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             header.addArrangedSubview(Click(manageTitle,symbol:"gearshape") { [weak self] in self?.manage() })
         }
         header.appearance = NSAppearance(named:.darkAqua)
-        let footer = stack([label(t("关闭窗口后，仍可从菜单栏打开。","Close the window and reopen it from the menu bar.","關閉視窗後，仍可從選單列打開。"),12,.regular,secondary),
+        let left:NSView
+        if installed {
+            let button=Click(reminderTitle,symbol:"bell") { [weak self] in self?.configureReminders() }
+            button.controlSize = .regular
+            button.font = .systemFont(ofSize:12,weight:.medium)
+            button.toolTip=reminderTitle
+            button.setContentCompressionResistancePriority(.required,for:.horizontal)
+            reminderButton=button
+            left=button
+        } else {
+            left=label(t("关闭窗口后，仍可从菜单栏打开。","Close the window and reopen it from the menu bar.","關閉視窗後，仍可從選單列打開。"),12,.regular,secondary)
+        }
+        updateReminderControls()
+        let footer = stack([left,
                             spacer(),label("v"+appVersion+"  ·  build "+String(appBuild),12,.regular,secondary)])
         let y = scroll?.contentView.bounds.origin.y ?? 0
         let list = NSScrollView()
@@ -754,17 +805,20 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let alerts=projects.compactMap { $0.protection }.filter { $0.alert }
         let unread=alerts.reduce(0) { $0+$1.unread }
         let badge=alerts.isEmpty ? "" : (unread==0 ? " !" : " • \(unread)")
-        status.length=badge.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
-        if let button=status.button {
+        status?.length=badge.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
+        if let button=status?.button {
             button.imagePosition = button.image==nil ? .noImage : (badge.isEmpty ? .imageOnly : .imageLeading)
             button.title = (button.image==nil ? "TH":"")+badge
             button.toolTip = "TrailHistory  ·  "+info+(badge.isEmpty ? "":"  ·  "+protectedTitle+badge)
         }
         if checking {
-            populate(status.menu!)
-            let actions = status.menu!.items.filter { $0.submenu != nil }
+            populate(statusMenu)
+            let actions = statusMenu.items.filter { $0.submenu != nil }
             let sizesOK = rows.arrangedSubviews.allSatisfy { $0.bounds.width > 440 && $0.bounds.height >= 80 }
-            let enabled = status.button?.image != nil && status.menu?.delegate != nil && !issue && sizesOK
+            let controlsOK = !installed || (reminderButton?.title==reminderTitle && reminderButton?.window===window &&
+                reminderMenu?.isHidden==false && statusMenu.item(withTitle:reminderTitle+"…") != nil)
+            if status==nil {print("system status item absent; reminder controls",controlsOK)}
+            let enabled = status==nil && routeIcon != nil && statusMenu.delegate != nil && !issue && sizesOK && controlsOK
                 && actions.count == projects.filter({ $0.state != "archived" }).count
                 && zip(actions,projects.filter { $0.state != "archived" }).allSatisfy { action, project in
                     let menu=action.submenu

@@ -581,6 +581,7 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         projectLabel.toolTip=project.title
         projectLabel.setAccessibilityLabel(project.title)
     }
+    func discardPendingReminders() {requests.removeAll()}
     func show(reminder:ModelTarget?=nil) {
         if let target=reminder {
             guard activeTarget?.identifier != target.identifier,
