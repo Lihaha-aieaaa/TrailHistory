@@ -1,8 +1,8 @@
-# TrailHistory v1.0.0-rc.6 · build 1（源码开发版）
+# TrailHistory v1.0.0-rc.6 · build 1（预发布）
 
 **TrailHistory 给多模型协作的编程项目留一条能回看的本地时间线。** 在 macOS、Windows 或 Linux 上追踪源码版本、主会话与子代理、检查结果和复测过程。准备向 [CommonTraces](https://commontraces.org/) 分享时，按项目找到对应的真实会话，先在本机清洗、复核，再由本人决定是否发送无图私有草稿。
 
-**版本说明**　RC.6 尚未发版。下面的下载按钮仍提供 RC.5 build 12，[该包的使用说明](https://github.com/Lihaha-aieaaa/TrailHistory/blob/f23fd816f8b13dbf4108980f30e520b8ad6d0c2d/README.md)与当前源码有差别。试用 RC.6 源码前可先[跑隔离快检](CONTRIBUTING.md)。历史标签和已发布下载保持原样。
+**[下载 RC.6 build 1](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6)**　[Mac · Apple 芯片](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6/TrailHistory-macOS-arm64.tar.gz) · [Windows x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6/TrailHistory-Windows-x64.zip) · [Linux x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6/TrailHistory-Linux-x64.tar.gz) · [NixOS 源码安装](#nixos) · [校验与首次启动](#首次打开被拦截怎么办)
 
 **English**　Extract the entire desktop package, open the launcher and select English. Choose one project and review its files and folders. Source history stays local until you enable a separate connection. To upgrade, launch the new package and select “Upgrade from this package”. Never send a standalone report without inspecting its baseline and patches.
 
@@ -12,9 +12,9 @@
 
 ## 试用 1.0 候选版
 
-**[下载 RC.5 build 12（Mac、Windows、Linux）](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.5.build.12)** · [首次打开被拦截怎么办](#首次打开被拦截怎么办)
+**从 [RC.5 build 12](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.5.build.12) 升级**　沿用已有项目和钩子。RC.6 新增[提示词记录开关](#项目提示词与拒绝记录)、可选源码类型、逐文件隔离、按版本查看检查结果，以及[逐批授权的模型复核](#用信任的模型复核)。升级不会自动启用新的客户端，也不会清除以前保存的提示词。
 
-请核对并完整解压下载包，再打开[对应启动器](#下载和安装)。旧版自动更新器会跳过 rc 标签，已有安装请打开**新包**（Mac 点「管理项目…」），点击「从当前安装包升级」。程序包不包含用户设置、项目、会话或留档。无需登录即可记录、分析和重放源码。
+请核对并完整解压下载包，再打开[对应启动器](#下载和安装)。部分旧版更新器会跳过 rc 标签，已有安装请打开**新包**（Mac 点「管理项目…」），点击「从当前安装包升级」。程序包不包含用户设置、项目、会话或留档。无需登录即可记录、分析和重放源码。
 
 - **回到某一步**　在管理界面导出独立报告，选「仅校验」检查全链，或选「按步骤还原…」。0 表示起点，步骤号来自时间线。结果写到新建目录，不覆盖现有文件。管理界面只运行本包内的校验器。
 - **核对证据**　打开时间线看命令摘要、退出码、源码变化和调用关系。工具中断即使附带退出码 0 也会显示为工具异常。外部适配器报告的数值保留为上报值，结果未确认。
@@ -24,29 +24,76 @@
 
 ## 客户端支持矩阵
 
-以下按 RC.6 源码的**实际启动入口**列出能力。先在项目里[验证接入](#验证客户端是否送达)。没有客户端事件也能留档所选源码，但仅凭文件变化无法确定作者、模型或测试结果。
+**第一次用，先验证一个入口。** 只想回看代码，可跳过客户端接入。要知道谁启动了测试、子代理做了什么、哪次失败后通过，请按你**发出任务的入口**选行。例如在 Antigravity 里选 Gemini，请看 Antigravity 行。在 OpenCode 里选 DeepSeek，请看 OpenCode 行。
 
-| 客户端与接入方式 | 主会话、子代理与调用 | 型号来源 | 检查退出码 | 私有草稿可用的原件 | 验证范围 |
-| --- | --- | --- | --- | --- | --- |
-| Codex CLI · 项目钩子 | 主、子，能核对派发或跨客户端调用 | 钩子 | 实测 0、1 | 独立的 rollout 文件 | 三端回环，Mac 另测子代理 |
-| Codex 桌面 / IDE · 项目钩子 | 按会话头和代理标识区分主、子 | 钩子 | 有工具回执时可记 | 能核对项目的 rollout | Mac 的 app-server，未验完整界面 |
-| [Codex 跨目录关联](#父目录对话与迟到的编辑事件) · 手动选文件 | 显示文件候选，不建立调用关系 | 需另行同意，仅显示与补丁同轮的候选型号 | 不补录 | 所选文件仅供本机关联 | Mac 上 Codex CLI 0.180.0 从父目录回环，另有[冲突和撤销测试](tests/test_associations.py) |
-| Claude Code CLI · 项目钩子 | 主、原生子代理，可关联 Codex 或 DSH 的调用 | 钩子 | 实测失败为 1，成功也可能缺码 | 主会话 JSONL | 三端回环，Mac 另测子代理 |
-| Gemini CLI · 项目钩子 | 主会话，可核对上游调用 | 0.74.1 实测未报告，有明确的 model 字段时可读 | 可读工具回执，样本覆盖 | 带项目指纹的主会话 JSONL | 三端回环验证提示和原件 |
-| Antigravity CLI / 桌面 · 项目钩子 | 可区分主、子，根会话号无法确定直接上级 | 回调 | 识别指定格式的结果 | 单工作区根会话 SQLite | **仅协议和格式样本** |
-| [OpenCode CLI](#opencode-快速接入) · 项目插件 | 主、原生子代理，1.x 可关联直接启动的 Codex CLI | 插件 | 实测 0、1 | 默认库主会话，跳过后台任务 | Mac 回环，Linux CI 测 1.19.6 |
-| OpenCode 桌面 / 常驻服务 | 取决于项目插件是否收到事件 | 插件 | 有回执时可记 | 仅同一默认库规则 | 未实测，2.x 仅验独立 CLI |
-| [DeepSeek Harness（DSH）CLI](plugins/deepseek/README.md) · 桥接 | 主、原生子代理，可核对 Codex 调用和重试 | 每步模型选择 | 实测 0、1 | 独立根会话，v4 日志或 v3 分段库 | Mac 回环及真实 Shell，含应用随附 CLI |
-| DSH 桌面聊天 · 已有桥接 | 主、子关系待验 | 以桥接事件为准 | 以回执为准 | 桌面流程待验 | **仅模拟事件，界面不提供新接入** |
-| Kimi Code CLI · 可选读取器 | 主、子，跨客户端启动仅作候选 | 对应代理的步骤结束事件，按轮汇总 | 实测缺码 | 主代理 wire 1.5 | Mac 回环 |
-| Kimi 桌面 · 可选读取器 | 主、子，与 CLI 分开核对 | 同上 | 实测缺码 | 主代理 wire 1.5 | Mac 桌面内核回环 |
-| ZCode CLI / 桌面 · 可选读取器 | 主、子，跨客户端启动仅作候选 | 主会话消息的模型选择 | 实测可读 | 默认库独立交互会话 | Mac 终端和桌面协议回环，共用库无法区分窗口 |
-| [第三方适配器 v1](#第三方工具接入) · 手动启用 | 仅按外部会话和轮次分组 | 无 | 外部上报，结果待核 | 无 | 协议样本 |
-| [模型自述](#一条有用的改动说明) · 手动提交 | 角色自填，不建立调用关系 | 自填或未知 | 仅文字说明 | 无 | [合成样本](tests/test_milestones.py) |
+1. [下载并解压](#下载和安装)，用没有私人资料的小项目试用。只勾选需要记录的目录和客户端。提示词可在安装时关闭，[关闭后该项目暂停清洗和发送](#项目提示词与拒绝记录)。
+2. **重开目标客户端的项目**，按下表检查授权。进入 TrailHistory「项目与会话 → 验证接入…」，保持窗口打开。
+3. 在客户端运行一条你熟悉的检查，再点「重新核对」。**看「本次核对」有无新事件**，接着在时间线检查命令和结果。仅看到「钩子已写入」或「发现本地索引」还不能确认接入成功。
 
-- **怎样读证据**　客户端报告的型号不能验证实际后端。父子关系需有明确的会话或调用证据，手动接力只表示人工声明。缺码显示 `exit=?`，工具异常即使返回 0 也不算通过。DSH 的 CLI 和桌面共用项目接收权限，需分别加载桥接。
-- **哪些能发私有草稿**　[定位到原件](#会话诊断与原件定位)只说明有可核对的来源。请确认项目已授权、最新轮次已结束、目录符合 CommonTraces 规则。按[各客户端的分享范围](#本地证据与会话分享)在本机清洗整份真实会话并逐行复核。本人确认有权分享、核对账号和本次确认码后才发送无图私有草稿。时间线、补丁、自述和测试样本不能当作真实会话上传。
-- **测试边界**　回环使用真实客户端和本机固定回复。[三端 CI](.github/workflows/portable.yml) 在 macOS、Windows 和 Linux 运行 [Codex、Claude Code、Gemini CLI](tests/clients.py)，Linux 另测 [OpenCode](tests/opencode.py)。各端覆盖的步骤不同。内核、协议和[格式样本](tests/test_trace_samples.py)不覆盖完整桌面操作、真实账号或线上投稿。详见[实测版本和限制](#实测范围)。
+[按入口接入](#按入口接入) · [查型号与子代理](#型号子代理与检查结果) · [复制试用任务](#试一次失败与重试) · [排查接入](#接入排查) · [哪些会话能分享](#本地证据与会话分享)
+
+### 按入口接入
+
+**新项目**在安装或「添加项目…」时选择。下表的命令行参数适用于源码安装的 `setup.py install` 或 [`projects add`](#多项目管理)，桌面用户不需要另跑安装命令。
+
+**已有项目**先选对项目，再看「项目与会话」。标准安装的默认项目可在「项目钩子与分享…」勾选尚未接入的项目钩子，点「接入勾选的客户端」。已登记的额外项目及旧版自定义安装没有这个补装入口。不要把另一个项目的配置复制过来，也不用为补钩子删除历史。Kimi、ZCode 用「客户端权限…」，DeepSeek Harness 首次接入按下表操作。
+
+| 在哪里发任务 | 怎么接入这个项目 | 第一次核对什么 |
+| --- | --- | --- |
+| Codex CLI、桌面或 IDE | 选 Codex（`--codex`）。核对 `.codex/hooks.json`，在客户端审阅项目信任和三个钩子 | 新对话直接打开项目根目录。核对 `UserPromptSubmit`、`PostToolUse`、`Stop`。从父目录开的旧聊天见[跨目录关联](#父目录对话与迟到的编辑事件) |
+| [Claude Code CLI](#claude-code-快速接入) | 选 Claude Code（`--claude`）。核对 `.claude/settings.local.json`，允许项目配置生效 | 重启 CLI 后运行检查。使用原生子代理时，再看协作树里的父轮次 |
+| Gemini CLI | 选 Gemini CLI（`--gemini`）。检查 `.gemini/settings.json` | 在受信任的项目里新开一轮，核对 `BeforeAgent`、`AfterTool`、`AfterAgent` 对应的事件。缺型号也可能已接入 |
+| Antigravity | 选 Antigravity（`--antigravity`）。核对 `.agents/hooks.json` | 先用单工作区做一轮，只看 Antigravity 自己是否有新事件。单独看到 Codex 子进程不算 |
+| [OpenCode](#opencode-快速接入) | 选 OpenCode（`--opencode`）。检查 `.opencode/plugins/trailhistory.js`。使用本机常驻服务时，重启加载插件的服务 | 项目、插件和记录器须在同一台执行机器上可用。先查主会话事件，再试原生子任务。网页连接远端时，本机不会自动得到远端记录 |
+| [DeepSeek Harness CLI](https://github.com/Lihaha-aieaaa/trailhistory-deepseek-bridge#readme) | 在已登记的项目根目录运行 `trail-history clients --enable deepseek`，或首次安装加 `--deepseek`。再按[桥接安装说明](plugins/deepseek/README.md)在实际使用的 `headless` 配置中加载一次插件 | 重启该配置后运行检查。仅开启接收权限不会装插件。桌面与 CLI 分别加载，共用项目接收权限。新桌面聊天尚待验收 |
+| Kimi Code CLI、桌面 | 在「客户端权限…」启用 Kimi Code（`--kimi`）。使用默认本机存储 | 从启用后新建的会话测试。CLI 和桌面分别看收件时间，读取可能稍有延迟 |
+| ZCode CLI、桌面 | 在「客户端权限…」启用 ZCode（`--zcode`）。使用默认本机数据库 | 完成一轮后再核对。两个入口可能共用数据库，只能确认 ZCode 事件，不能由此推断窗口或 GLM 型号 |
+
+### 型号、子代理与检查结果
+
+表中**回环**指真实客户端连接本机固定回复服务。**内核或协议**只验了客户端内部入口。**样本**只测试了事件或文件格式。三端桌面包通过验收，不代表每款第三方客户端都在三个系统上跑过。型号来自客户端报告，无法独立验证服务商实际采用的后端。
+
+| 实际入口 | 型号证据 | 主会话、子代理与调用 | 检查结果 | 验证范围 |
+| --- | --- | --- | --- | --- |
+| Codex CLI | 钩子上报 | 可按派发和调用号关联 | 实测 0、1 | 三端回环，Mac 另测原生子代理 |
+| Codex 桌面 / IDE | 钩子上报 | 按会话头与代理标识区分 | 有回执时可记 | Mac 的 app-server，未验完整窗口 |
+| [Codex 跨目录](#父目录对话与迟到的编辑事件) | 单独同意后显示补丁同轮的候选型号 | 文件候选，不建立父子关系 | 不补录 | Mac 0.180.0 父目录回环，另测[冲突和撤销](tests/test_associations.py) |
+| Claude Code CLI | 钩子上报 | 主、原生子代理，可核对由 Codex 或 DSH 发起的调用 | 实测失败 1，成功有时缺码 | 三端回环，Mac 另测子代理 |
+| Gemini CLI 0.74.1 | 现有三个钩子未报型号 | 主会话，可核对上游调用 | 支持部分工具回执 | 三端回环验证提示和原件，退出码有样本覆盖 |
+| Antigravity CLI / 桌面 | 回调中的型号 | 有根会话线索时可辨主、子，不能确定直接上级 | 仅指定回执格式 | 仅协议和单工作区格式样本 |
+| OpenCode 1.x CLI | 插件的模型字段 | 主、原生子代理，直接启动 Codex CLI 可按调用号关联 | 实测 1 → 0 | Mac 1.18.15、1.19.6，Linux CI 1.19.6 |
+| OpenCode 1.19.6 常驻服务 | 插件的模型字段 | 原生子代理与直接启动的 Codex 可分开核对 | 实测同会话失败、修复后通过 | Mac 本机 `serve`，分别用 `run --attach` 和 HTTP 发任务 |
+| OpenCode 2.6.7 独立 CLI | 服务端步骤事件 | 可识别原生子任务。跨客户端 Shell 调用缺可靠编号 | 已测失败与重试 | Mac `run --standalone` |
+| OpenCode 桌面 / Web / 2.x 常驻服务 | 取决于实际加载的插件 | 需要相应事件 | 有回执时才可记 | 各入口待独立实测 |
+| DeepSeek Harness CLI | 每步模型选择 | 主、原生子代理，实测调用 Codex 失败和重试 | 实测 0、1 | Mac 回环及真实 Shell，含应用随附的 CLI |
+| DeepSeek Harness 桌面聊天 | 看实际桥接事件 | 桌面父子关系待验 | 看实际回执 | 仅模拟事件，界面仅可撤销已有授权 |
+| Kimi Code CLI / 桌面 | 对应代理的步骤结束事件，按轮汇总 | 可区分主、子，跨客户端启动仅作候选 | 实测缺数值退出码 | Mac CLI 及桌面内核回环，分开收件 |
+| ZCode CLI / 桌面 | 主会话消息的模型选择 | 可区分主、子，不把主会话型号填给子代理 | 实测可读 | Mac CLI 与桌面协议回环 |
+| [第三方适配器 v1](#第三方工具接入) | 无 | 外部会话和轮次分组 | 上报结果待核 | 协议样本 |
+| [模型自述](#一条有用的改动说明) / 文件监听 | 自填或未知 | 只能补充说明或确认文件变化 | 不生成测试结论 | 不能用来确认作者 |
+
+### 试一次失败与重试
+
+准备一个空白的练习项目，在项目里新建空文件 `demo.js`。登记时选中它并启用目标客户端。本机需有 Node.js。把下面这段交给已授权的客户端。会执行一次预期失败的语法检查，别在正式项目上试。
+
+> 仅在这个练习项目里操作。如果 demo.js 已有内容就停止。先写入 `const = 1;` 并单独运行 `node --check demo.js`。看到语法错误后，改为 `const value = 1;`，再单独运行相同命令。分别报告两次结果，不要安装依赖、提交或上传。
+
+在「留档版本」里选择对应版本，检查「参与者与分工」和「步骤与验证」。能上报数值退出码的入口应能看到首次失败 `1` 和复测成功 `0`。若只看到最后一版，请核对两次工具事件是否都送达。文件监听可能合并短时间内的保存。示例只验证语法和收件，不说明项目其他测试通过。
+
+若使用 OpenCode 1.19.6，可另开一轮派发原生子任务。两个客户端均获授权、Codex CLI 可用且同意调用时，再让 OpenCode 直接运行一次 `codex exec`。在「协作树」分别查原生子代理和跨客户端调用的上级轮次。同一任务里的多份真实会话仍需分别复核，不把它们拼成一个 trace。
+
+### 接入排查
+
+| 看到的情况 | 下一步 |
+| --- | --- |
+| 只有「文件监听」或「待新事件」 | 确认当前项目未暂停、目标入口已启用。保持验证窗口打开，在同一个项目新开一轮，重开客户端或常驻服务后再试 |
+| 「缺少钩子文件」或「钩子不匹配」 | 按上表核对项目文件。OpenCode 还检查本机运行目录中的 `opencode.mjs`。先核对安装版本，不覆盖其他人的钩子 |
+| 「未报告型号」或「型号已过滤」 | 查看[型号来源与限制](#这一步是谁做的为什么改)。前者缺字段，后者未通过名称过滤。同轮换模型时按步骤查看，不用客户端名代填 |
+| 有事件却没有明确作者或上级 | 对照派发、调用号和补丁证据。并发写入、复合脚本或沙箱隔离都可能只留下候选线索 |
+| `exit=?` 或外层成功、子任务失败 | 检查真正执行命令的子轮次。缺码、被拒、取消或超时都不能作为通过依据 |
+| 找不到能清洗的会话 | 查看「原始会话…」，再按[各入口的原件条件](#本地证据与会话分享)检查授权、目录、结束信号和原件。OpenCode 后台回传及不能独立还原的分支会跳过 |
+
+[实测版本与平台](#实测范围) · [如何核对新事件](#验证客户端是否送达) · [命令行参数](#安装时可选项) · [给执行模型的指南](AGENT_GUIDE.md)
 
 ## 日常打开与查看
 
@@ -105,7 +152,7 @@ https://raw.githubusercontent.com/Lihaha-aieaaa/TrailHistory/main/AGENT_GUIDE.md
 复制下面这段，把方括号里的内容换成实际情况。
 
 ```text
-我在 [系统与芯片] 打开 TrailHistory [版本]，提示 [已遮盖个人信息的报错]。
+我在 [系统与芯片] 打开 TrailHistory [版本]，提示 [已遮盖姓名和路径的报错]。
 请先读下面指南里的「用户求助首次启动时」，帮我核对下载包和启动入口，告诉我下一步点哪里、怎样确认成功。
 https://raw.githubusercontent.com/Lihaha-aieaaa/TrailHistory/main/AGENT_GUIDE.md
 只排查启动，不要替我放行、改安全设置、读会话或上传。
@@ -150,7 +197,7 @@ https://raw.githubusercontent.com/Lihaha-aieaaa/TrailHistory/main/AGENT_GUIDE.md
 
 ## 验证客户端是否送达
 
-1. 初次安装或添加项目时按需勾选客户端。已有项目在「项目与会话 → 客户端权限…」分别启停 Kimi 与 ZCode。DSH 桌面适配尚未完成，界面不提供新接入。已授权的桥接继续按原配置接收，可在此取消勾选并保存。默认项目的其他钩子在「项目钩子与分享…」设置。
+1. 初次安装或添加项目时按需勾选客户端。已有项目在「项目与会话 → 客户端权限…」分别启停 Kimi 与 ZCode。DSH 桌面适配尚未完成，界面不提供新接入。已授权的桥接继续按原配置接收，可在此取消勾选并保存。标准安装的默认项目可在「项目钩子与分享…」补装其他钩子。详见[按入口接入](#按入口接入)。
 2. 点「验证接入…」，在目标客户端直接打开对应项目，照常完成一轮工作。回到窗口点「重新核对」。窗口只检查已启用的接入，按需核对项目钩子文件、索引存在性和本地收件时间，不读取会话正文或调用模型。两次检查之间新送达的事件按类型显示，读取器延迟补到的旧事件不算新事件。接入检查不发测试提示，也不新增后台轮询。
 3. **看清证据**　钩子文件存在还需在客户端确认授权。Kimi Code 的桌面和 CLI 分开验收，ZCode 的两种入口可能共用数据库。DeepSeek Harness 需在实际使用的配置中加载桥接并重启。工具已收到某种事件不代表每一步都有记录，也无法证明后端模型、具体窗口、文件作者或完整会话。请在时间线核对测试、退出码与文件。事件按收件顺序留档，ZCode 可能在工具结束后才提交对应提示词。
 4. 命令行可用 `trail-history --project default clients --check` 查看本机证据。用 `clients --enable kimi --disable zcode --enable deepseek` 只调整指定入口。停用后不会补录停用期间的新事件。DeepSeek 只更改本项目接收权限，不修改 Harness 的配置。
@@ -257,7 +304,7 @@ trail-history associations --forget                 # 断开并清除此项目�
 
 ## 下载和安装
 
-RC.5 桌面包使用下表中的文件。首次运行请先[核对下载包和系统提示](#首次打开被拦截怎么办)。打开后核对完整版本号。[RC.4](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.4) 及以前的版本使用旧界面和入口。
+RC.6 build 1 桌面包使用下表中的文件。首次运行请先[核对下载包和系统提示](#首次打开被拦截怎么办)。打开后核对完整版本号。[RC.4](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.4) 及以前的版本使用旧界面和入口。
 
 | 系统 | 完整解压 | 打开 |
 | --- | --- | --- |
@@ -274,7 +321,7 @@ RC.5 桌面包使用下表中的文件。首次运行请先[核对下载包和�
 
 ### 首次打开被拦截怎么办
 
-**先核对下载包。** 从[本仓库下载 build 12](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.5.build.12)。在压缩包所在文件夹打开终端（Mac 默认下载目录可先运行 `cd ~/Downloads`），只运行对应系统的一条命令。将输出的 64 个十六进制字符与 [build 12 校验清单 SHA256SUMS.txt](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.5.build.12/SHA256SUMS.txt) 中同名文件的值逐位对照，忽略字母大小写。其他版本请用各自发布页的清单。若浏览器已自动解压且没保留原包，请重新下载并保留压缩包。
+**先核对下载包。** 从[本仓库下载 RC.6 build 1](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6)。在压缩包所在文件夹打开终端（Mac 默认下载目录可先运行 `cd ~/Downloads`），只运行对应系统的一条命令。将输出的 64 个十六进制字符与 [RC.6 build 1 校验清单 SHA256SUMS.txt](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6/SHA256SUMS.txt) 中同名文件的值逐位对照，忽略字母大小写。其他版本请用各自发布页的清单。若浏览器已自动解压且没保留原包，请重新下载并保留压缩包。
 
 | 系统 | 在下载目录核对原始压缩包 |
 | --- | --- |
@@ -301,7 +348,7 @@ RC.5 桌面包使用下表中的文件。首次运行请先[核对下载包和�
 
 若双击只显示脚本文本，在解压出的 `TrailHistory` 文件夹打开终端，运行 `bash ./TrailHistory.sh`。如提示找不到文件，先用 `ls` 确认能同时看到 `TrailHistory.sh` 和 `python` 目录。若提示 `Permission denied`，请检查是否完整解压、所在位置是否允许执行。不要用 `sudo` 启动或递归放宽权限。
 
-**NixOS** 请解压 [`TrailHistory-source.zip`](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.5.build.12/TrailHistory-source.zip)，在含 `default.nix` 的目录按 [Nix 构建步骤](#nixos) 启动。
+**NixOS** 请解压 [`TrailHistory-source.zip`](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6/TrailHistory-source.zip)，在含 `default.nix` 的目录按 [Nix 构建步骤](#nixos) 启动。
 
 ## NixOS
 
@@ -410,12 +457,12 @@ tool="$HOME/.local/bin/trail-history"
 
 - 修改并保存一个纳入范围的文件，等待约 15 秒，再打开或刷新 `~/.local/share/trail-history/latest.html`。Linux 无桌面环境时可直接用 `"$tool" --project default log` 查看近期变化。
 - 两个平台使用轮询。运行 `start` 后可以关掉启动它的终端，注销或重启后需再次运行 `start`。运行 `stop` 停止监听，使用 `watch` 可改为前台运行。一次启动即可监听所有已登记项目。macOS 默认仍由 LaunchAgent 管理。
-- 上面的命令只记录源码。若需要客户端事件，请在首次安装命令中按需加 `--codex`、`--claude`、`--gemini` 或 `--antigravity`，检查项目钩子再授权。启用后默认记录通过筛查的提示词，加 `--no-prompts` 可关闭。客户端授权由使用者控制。
+- 上面的命令只记录源码。若需要客户端事件，请在首次安装命令中按需加 `--codex`、`--claude`、`--opencode`、`--gemini` 或 `--antigravity`，检查项目钩子再授权。启用后默认记录通过筛查的提示词，加 `--no-prompts` 可关闭。客户端授权由使用者控制。
 - 导出时在 PowerShell 运行 `& $tool --project default report --standalone`，Linux 运行 `"$tool" --project default report --standalone`。独立报告含受监控的基线源码，请勿直接公开。
 - 升级前先执行 `stop`，在新版本目录运行 `python -IB setup.py upgrade`，然后再执行 `start`。卸载用 `python -IB setup.py uninstall`，保留个人历史，可用 `python -IB setup.py restore` 恢复后重新启动。Linux 请将 `python` 换为 `python3`。
 - Windows 和 Linux 已测试本地 Git 推送、GitHub CLI 凭据助手、CommonTraces 目录筛选和合成数据检查。远端建库、浏览器授权和私有草稿发送使用测试替身，未向真实账号写入。
 
-[查看三端验证结果](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml) · [macOS 正式发布页](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v0.6.1)
+[查看三端验证结果](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml) · [当前三端预发布版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6)
 
 ## 使用示例
 
@@ -437,7 +484,7 @@ tool="$HOME/.local/bin/trail-history"
 
 | 版本 | 主要变化 |
 | --- | --- |
-| **v1.0.0-rc.6 · build 1（源码开发版）** | 提示词记录开关与拒绝保护，可选文件类型，部分留档标记，检查结果与会话诊断，逐批授权的模型复核工具，跨平台升级回归及 PR 快检。 |
+| **v1.0.0-rc.6 · build 1（预发布）** | 提示词记录开关与拒绝保护，可选文件类型，部分留档标记，检查结果与会话诊断，逐批授权的模型复核工具，跨平台升级回归及 PR 快检。 |
 | **v1.0.0-rc.5 · build 12（预发布）** | 新增按项目启用的 OpenCode 插件，关联原生子代理，核对工具结果和可单独清洗的主会话。升级不自动启用。 |
 | **v1.0.0-rc.5 · build 11（开发分支）** | 修复意外退出后遗漏的删除、特殊文件名、改名统计、短用户名误拦和清洗队列漏项。发送前复核项目范围，回执不完整时禁止清理。新增跨客户端的原始会话选择、无图清洗和私有草稿复核。Harness 桥接增加入口核对、重复加载保护和受限的子轮验证回执。 |
 | **v1.0.0-rc.5 · build 10（预发布）** | 本机清洗结果默认按轮次阅读，可跳转工具调用与返回、疑点、缺口和原文。外部模型可按代号提议遮盖，本机逐项预览后确认。私有草稿另页确认。 |
@@ -483,13 +530,13 @@ tool="$HOME/.local/bin/trail-history"
 
 ## OpenCode 快速接入
 
-1. 使用 RC.5 build 12 或更新的程序。安装或添加项目时选择 **OpenCode**。已有默认项目在「项目钩子与分享…」里勾选并接入，也可在新版源码目录运行 `python3 -IB setup.py upgrade --enable opencode`。仅对希望记录的项目开启。接入后会保存通过筛查的主会话提示词，已配置私有同步的项目也会同步这些记录。
+1. 使用 RC.5 build 12 或更新的程序。安装或添加项目时选择 **OpenCode**。标准安装的默认项目可在「项目钩子与分享…」里勾选并接入，或在匹配版本的源码目录运行 `python3 -IB setup.py upgrade --enable opencode`。仅对希望记录的项目开启。接入后会保存通过筛查的主会话提示词，已配置私有同步的项目也会同步这些记录。
 2. 在项目根目录核对 `.opencode/plugins/trailhistory.js`，重新打开受信任的项目。插件按用户目录加载 TrailHistory 随附的适配器，找不到安装或项目未授权时跳过。无需编辑全局 OpenCode 配置。安装遇到同名第三方插件会停止，卸载保留被改写的入口。
 3. 点「验证接入…」，从该项目执行一轮实际任务，例如让 OpenCode 运行已有测试。点「重新核对」，在时间线看退出码与主、子轮次。若只有文件变化，检查插件是否启用、启动目录是否属于所选范围。不要扩大到上级目录。
 
-**支持范围。** macOS 上实测 1.18.15、1.19.6 和独立运行的 2.6.7 CLI。1.x 使用 [项目插件](https://opencode.ai/docs/plugins/)，2.x 使用 [服务端插件](https://opencode.ai/docs/build/plugins/server) 的项目事件。2.x 的 `run --standalone` 已验证，常驻服务和图形界面尚未实测。升级 TrailHistory 后请重启使用中的 OpenCode 客户端或服务，让它加载新插件。
+**支持范围。** macOS 上实测 1.18.15、1.19.6 和独立运行的 2.6.7 CLI。1.x 使用 [项目插件](https://opencode.ai/docs/plugins/)，2.x 使用 [服务端插件](https://opencode.ai/docs/build/plugins/server) 的项目事件。1.19.6 的本机 `serve` 已用 `run --attach` 和 HTTP 接口验证。2.6.7 只验证了 `run --standalone`。桌面、网页及 2.x 常驻服务尚未实测。升级 TrailHistory 后请重启使用中的 OpenCode 客户端或服务，让它加载新插件。
 
-- 主会话保留符合规则的输入。普通留档仅记录可辨认的模型名、工具类别、退出码和回复是否出现，不写入回复正文、思考块、命令全文或原始工具输出。
+- 主会话保留符合规则的输入。除源码快照和筛查后的主会话输入外，插件还会记录可辨认的模型名、工具类别、退出码和回复是否出现，不写入回复正文、思考块、命令全文或原始工具输出。
 - 原生子代理需同时有父会话和当次调用证据才关联到具体轮次。2.x 后台结果不会当作你的新指令，这类会话保留在时间线，暂不单独清洗。
 - 1.x 直接执行 `codex exec` 时，两端都启用且能核对单次调用编号，才会自动连线。复合脚本、环境隔离和 2.x 缺少这类编号的命令不保证关联。不同客户端分开复核，不拼接会话。
 
@@ -520,7 +567,7 @@ python3 setup.py check
 
 **当前 CI**　[三端回环](tests/clients.py)使用 Codex CLI 0.167.0、Claude Code 2.1.358、Gemini CLI 0.74.1，核对项目提示、回复信号、型号是否上报和原件归属。Claude 另跑 Node 测试，Claude 与 Gemini 另验原件转换。Linux 还用 [OpenCode 1.19.6](tests/opencode.py) 核对失败、复测、原生子代理和直接调用 Codex。具体通过情况以对应提交的[工作流结果](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml)为准。
 
-**OpenCode CLI**　Mac 测试覆盖 1.18.15、1.19.6 和 2.6.7 独立模式，详见[接入限制](#opencode-快速接入)。
+**RC.6 build 1 · OpenCode**　Mac 上验证了 1.18.15、1.19.6 CLI 和 2.6.7 独立模式。另在临时项目让 1.19.6 运行本机常驻服务，分别使用连接该服务的 CLI 和直接 HTTP 请求。两种方式均记录到同一会话的语法检查失败与复测、原生子任务和调用 Codex CLI 0.180.0 的父轮次。HTTP 试验核对了 OpenCode 和 Codex 分别报告的型号。曾遇到连接服务的 CLI 输出停在工具结果，服务端会话已有最终答复，故另按会话号核对服务端结束状态。未验证桌面窗口、网页操作、远端服务或 2.x 常驻模式。详见[接入限制](#opencode-快速接入)。
 
 **RC.5 build 11 开发版**　在 macOS 临时目录分别运行 Harness CLI 0.3.0-rc.4、应用随附 CLI 0.3.0-rc.5 和 [0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)。各测插件单独安装及与手写入口并存，核对真实 Shell 语法检查失败、通过、缺失命令的重试、来源和卸载后的留档。测试关闭模型任务和遥测。没有启动桌面聊天或在线模型，缺失命令也不会创建 Codex 子会话。桌面新会话仍待验收。
 
@@ -690,7 +737,7 @@ python3 -IB replay.py --from-dir REPORT --step 7 --out restored-7 --json
 
 ## 多项目管理
 
-首次安装的项目叫 default。新项目只需要登记一次。下面的 ridge 是示例名，目录和 --scope 改成实际存在的路径。每个 scope 是一个顶层目录或文件。--claude、--codex、--gemini、--antigravity、--kimi、--zcode 和 --deepseek 均可选。已注册的 DeepSeek 桥按项目目录和接收权限分流。
+首次安装的项目叫 default。新项目只需要登记一次。下面的 ridge 是示例名，目录和 --scope 改成实际存在的路径。每个 scope 是一个顶层目录或文件。--claude、--codex、--opencode、--gemini、--antigravity、--kimi、--zcode 和 --deepseek 均可选。已注册的 DeepSeek 桥按项目目录和接收权限分流。
 
 ```sh
 ~/.local/bin/trail-history projects list --json
