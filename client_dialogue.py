@@ -36,10 +36,11 @@ def body(content,kind):
             parts.append(item['text'])
     return '\n'.join(parts)
 
-def claude(rows,sid,cwd):
+def claude(rows,sid,cwd,selected):
     """Propagate the prompt ID along the native parent chain, never by time or adjacency."""
     owners={}
     tips={}
+    awaiting_reply=False
     for row in rows:
         kind=row.get('type')
         uid=row.get('uuid')
@@ -59,9 +60,16 @@ def claude(rows,sid,cwd):
                 if owner:require(row.get('turnPromptId',owner)==owner)
             elif prompt and prompt!=owner:
                 owner=None
-            if owner and not tool:
-                text=body(content,'claude')
-                if kind=='user' or text.strip():yield owner,dict(role=kind,content=text)
+            if owner and selected(owner):
+                # Some Stop hooks omit the last message. A tool result or
+                # progress accompanying a tool invocation is not a final reply.
+                if tool:awaiting_reply=True
+                else:
+                    text=body(content,'claude')
+                    awaiting_reply=(kind=='user' or not text.strip() or
+                                    row['message'].get('stop_reason') in ('tool_use','pause_turn') or
+                                    isinstance(content,list) and any(p.get('type')=='tool_use' for p in content))
+                    if kind=='user' or text.strip():yield owner,dict(role=kind,content=text)
         if uid:
             # Distinct assistant continuations of the same parent can represent
             # regenerated replies. Do not show them as one linear exchange.
@@ -69,6 +77,7 @@ def claude(rows,sid,cwd):
                 if owner in tips:require(tips[owner]==parent)
                 tips[owner]=uid
             owners[uid]=owner
+    require(not awaiting_reply)
 
 def gemini(rows,adapter,sid,cwd):
     """CLI hook IDs are generated locally. Require a unique, unchanged stored prompt."""
@@ -138,7 +147,7 @@ def _messages(r,link,adapter,path,info,cancel,selected):
                 if cancel and cancel():raise InterruptedError()
                 yield row
         rows=records()
-        if agent=='claude':return claude(rows,sid,cwd)
+        if agent=='claude':return claude(rows,sid,cwd,selected)
         if agent=='gemini':return gemini(rows,adapter,sid,cwd)
         if agent=='kimi':return r.extension('kimi_trace').messages(link,rows,path.parents[3].name,cwd,selected=selected)
     require(agent=='deepseek')
@@ -205,7 +214,7 @@ def read(r,link,span,cancel,*,backup=False):
         rows.append(common.Message(i,i+1,None,role,text,key if agent!='gemini' else '','',0))
         last=turn
     require(len(rows)>=2)
-    if automatic and link.get('backup_reply'):require(link['backup_reply']==prompt_key(rows[-1].text))
+    if link.get('backup_reply'):require(link['backup_reply']==prompt_key(rows[-1].text))
     current=r.host.regular_file(path)
     require(os.path.samestat(info,current) and r.stamp(info)==r.stamp(current))
     if agent=='kimi':r.extension('sources').kimi_binding(r,link,path)

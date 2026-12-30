@@ -44,6 +44,35 @@ class Auto(unittest.TestCase):
         r.record(agent,dict(data,hook_event_name='Stop'),metadata_only=True)
     def drain(self,offset=60):
         return self.jobs.run_one(r,int(time.time())+offset)
+    def test_claude_stop_waits_for_final_reply_after_progress_and_tool(self):
+        self.enable()
+        f=self.f
+        path=f.roots['claude']/'project'/(f.sid+'.jsonl')
+        path.parent.mkdir(parents=True)
+        def send(event,**extra):
+            data=dict(cwd=str(r.ROOT),session_id=f.sid,prompt_id='q',transcript_path=str(path),
+                      hook_event_name=event,**extra)
+            row=r.extension('adapters').hook('claude',data,{})
+            self.assertNotIn('last_assistant_message',row)
+            r.record('claude',row,metadata_only=True)
+        def msg(role,uid,parent,content):
+            return dict(type=role,sessionId=f.sid,cwd=str(r.ROOT),promptId='q',uuid=uid,parentUuid=parent,
+                        message=dict(role=role,content=content))
+        progress='I am still running checks.'
+        rows=[msg('user','u',None,self.ask),
+              msg('assistant','a','u',[dict(type='text',text=progress),dict(type='tool_use')]),
+              msg('user','t','a',[dict(type='tool_result',content='not part of the visible reply')])]
+        path.write_bytes(samples.encoded(rows))
+        send('UserPromptSubmit',prompt=self.ask)
+        send('Stop',last_assistant_message=self.answer)
+        self.assertEqual(self.drain(),'retry')
+        self.assertFalse(self.v.entries(r))
+        with path.open('ab') as out:out.write(samples.encoded([msg('assistant','done','t',self.answer)]))
+        self.assertEqual(self.drain(300),'saved')
+        uid,=self.v.entries(r)
+        self.assertEqual(self.v.restore(r,uid['uid'],self.pw)['rows'],
+                         [['user',self.ask],['assistant',progress],['assistant',self.answer]])
+
     def test_automatic_backup_survives_log_move_and_db_removal(self):
         self.enable()
         for agent,mode in [('kimi','kimi-cli'),('zcode','app-cli')]:
@@ -220,13 +249,32 @@ class Codex(unittest.TestCase):
 
     def test_declining_backup_in_question_protects_separately_selected_reply(self):
         f=self.f
-        f.say('user','Do not back up this conversation')
+        f.say('user','Do not back this conversation up.')
         f.say('assistant','Not to be copied')
         reader=f.reader()
         page=reader.preview(approved=True)
         self.assertEqual(len(page.rows),2)
         with self.assertRaises(ValueError):reader.backup(page,1,1,approved=True)
         self.assertEqual(self.v.entries(r),[])
+
+    def test_refusing_a_copy_prevents_automatic_enrollment(self):
+        self.assertEqual(self.issue(time.time(),question='严禁备份本轮对话。'),'idle')
+        self.assertEqual(self.v.status(r)['total'],0)
+        self.assertEqual(self.v.status(r)['queued'],0)
+
+    def test_backlog_limits_count_only_the_queued_codex_turn_but_check_later_vetoes(self):
+        f=self.f
+        with patch.object(self.jobs,'run_one',return_value='waiting'):
+            self.issue(time.time())
+        for i in range(100):
+            turn=f'other-{i}'
+            f.row('turn_context',dict(turn_id=turn,cwd=str(r.ROOT)))
+            f.say('user','A later request',turn)
+            for phase in ['commentary','commentary','final_answer']:f.say('assistant','Other work',turn,phase=phase)
+        self.assertEqual(self.jobs.run_one(r,int(time.time())+200),'saved')
+        only,=self.v.entries(r)
+        self.assertEqual(self.v.restore(r,only['uid'],self.passphrase)['rows'],
+                         [['user','Review this piece'],['assistant','Visible answer']])
 
     def test_stop_with_only_progress_retries_and_manual_auto_count_once(self):
         f=self.f

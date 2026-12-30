@@ -77,7 +77,7 @@ def records(f,end,stamp,lower,upper,cancel):
                 line+=tail
         if wanted:yield pos,f.tell(),when,line
 
-def read(r,path,source,lower,upper,*,cancel=None,span=None,backup=False):
+def read(r,path,source,lower,upper,*,cancel=None,span=None,backup=False,selected=None):
     common=r.extension('discussion')
     match=r.extension('patch_match')
     policy=r.extension('prompt_policy')
@@ -198,6 +198,9 @@ def read(r,path,source,lower,upper,*,cancel=None,span=None,backup=False):
                 skipped+=1
                 continue
             if span and not span['start']<=start<span['end']:continue
+            # An offline backlog may contain many subsequent turns. Scope,
+            # opt-outs and the byte budget apply even after the target reply.
+            if selected and not selected(turn):continue
             size+=len(text)
             if size>TEXT_LIMIT or len(rows)>=MAX_ROWS:raise Wide()
             rows.append((boundary,common.Message(start,stop,when,role,text,turn,phase,questions[turn])))

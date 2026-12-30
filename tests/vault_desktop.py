@@ -77,6 +77,15 @@ def test(src,home):
         assert out.exists() and phrase1.encode() not in out.read_bytes()
         stale=app.backups_panel(win,'default','en')
         wait(stale)
+        panel.remind.current(2)
+        press(panel,'apply')
+        stale.automatic.invoke()
+        press(stale,'apply')
+        assert 'changed' in stale.status.get()
+        assert v.status(r)['state']=='auto' and v.status(r)['remind']=='never'
+        press(stale,'refresh')
+        assert stale.auto.get() and stale.remind.current()==2
+        select(panel)
         select(stale)
         press(stale,'remove')
         owner.assert_called_once()

@@ -61,7 +61,7 @@ def enqueue(r,link,reply=None):
     with v.database(r,write=True) as db:
         cfg=v._config(db)
         if not cfg['automatic'] or cfg['epoch']!=link['backup_scope'][0]:return
-        if link['agent'] not in ('gemini','codex') or not re.fullmatch('[a-f0-9]{64}',str(reply)):reply=None
+        if link['agent'] not in ('gemini','claude','codex') or not re.fullmatch('[a-f0-9]{64}',str(reply)):reply=None
         if db.execute('SELECT count(*) FROM jobs').fetchone()[0]>=v.MAX_JOBS:
             db.execute("UPDATE settings SET issue='queue'")
             return
@@ -97,11 +97,11 @@ def _messages(r,link):
     sid=link['session']
     source=dict(sid=sid,kind='round',alias=r.extension('associations').token(r,'codex',sid),ignored=lambda key:False)
     lower=max(link['time']-30,link['backup_since']/1000)
-    window=r.extension('codex_dialogue').read(r,_location(r,link),source,lower,float('inf'),backup=True)
-    def selected(row):
-        token=sid+'|'+row.turn
-        return row.turn and link['round'] in (r.fingerprint(token),r.fingerprint('codex|'+token))
-    rows=[row for row in window.rows if selected(row)]
+    def selected(turn):
+        token=sid+'|'+turn
+        return turn and link['round'] in (r.fingerprint(token),r.fingerprint('codex|'+token))
+    rows=r.extension('codex_dialogue').read(r,_location(r,link),source,lower,float('inf'),
+                                            backup=True,selected=selected).rows
     if (not rows or rows[0].role!='user' or client.prompt_key(rows[0].text)!=link['accepted_prompt']
             or rows[-1].role!='assistant' or rows[-1].phase=='commentary'
             or link.get('backup_reply') and link['backup_reply']!=client.prompt_key(rows[-1].text)):raise ValueError()

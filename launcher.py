@@ -437,7 +437,7 @@ def main():
             label.bind('<Configure>',lambda e:label.configure(wraplength=max(230,e.width-4)) if e.width>1 and
                        abs(int(float(label.cget('wraplength')))-e.width)>6 else None)
         def action(parent,text,fn,style='TButton'):
-            ctl=ttk.Button(parent,text=tr(text),command=fn,style=style)
+            ctl=ttk.Button(parent,text=tr(text),command=fn,style=style,width=0)
             ctl.pack(side='left',fill='x',expand=True,padx=3,pady=2)
             return ctl
         def busy(control,work,done):
@@ -638,10 +638,10 @@ def main():
         note(exports,tr('报告含所选源码与补丁，请在分享前检查。还原会新建目录，不会覆盖项目。'))
         export_row=line(exports)
         action(export_row,'导出独立报告',export,'Primary.TButton')
-        action(export_row,'仅校验',lambda:replay('verify'))
         if modern and (STORE/'privacy.py').is_file():
             action(export_row,'任务导出预览…',lambda:dashboard.preview_panel(window,row,run,cli,tr))
         replay_row=line(exports)
+        action(replay_row,'仅校验',lambda:replay('verify'))
         action(replay_row,'按步骤还原…',lambda:replay('step'))
         action(replay_row,'从独立报告还原源码',replay)
         action(line(exports),'打开加密备份…',recover)

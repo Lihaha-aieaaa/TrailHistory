@@ -336,18 +336,27 @@ def test(src,root):
                         assert control.winfo_height()>=36,control.winfo_height()
                     else:
                         assert control.winfo_height()>=control.winfo_reqheight()-2,control.cget('text')
-                        assert control.winfo_width()>=control.winfo_reqwidth()-4,control.cget('text')
+                        assert control.winfo_width()>=control.winfo_reqwidth()-4,(
+                            control.cget('text'),control.winfo_width(),control.winfo_reqwidth(),control.master.winfo_geometry())
         assert not any('自动更新' in w.cget('text') for w in walk(window) if isinstance(w,ttk.Checkbutton))
         window.geometry('756x560')
-        window.update_idletasks()
+        def mapped(widget):
+            # This test replaces mainloop. Win32 also needs its native map events dispatched.
+            until=time.monotonic()+3
+            while not widget.winfo_ismapped() and time.monotonic()<until:
+                window.update()
+                if not widget.winfo_ismapped():time.sleep(.01)
+            assert widget.winfo_ismapped(),(str(widget),widget.winfo_geometry(),widget.master.winfo_geometry(),window.winfo_geometry())
+        window.update()
         def check_recovery():
             with patch.object(app,'desktop_runtime',side_effect=AssertionError):
                 btn=next(w for w in walk(window) if isinstance(w,ttk.Button) and w.cget('text')=='打开加密备份…')
-                assert btn.winfo_ismapped()
+                mapped(btn)
                 btn.invoke()
                 window.update()
                 panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
-                assert panel.open_file.winfo_ismapped() and not panel.table.winfo_ismapped()
+                mapped(panel.open_file)
+                assert not panel.table.winfo_ismapped()
                 panel.destroy()
                 window.update()
         check_recovery()

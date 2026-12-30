@@ -1,5 +1,5 @@
 """Private per-project discussion vault. Only encrypted message bodies reach disk."""
-import contextlib,hashlib,json,os,re,secrets,sqlite3,tempfile,time,unicodedata
+import contextlib,hashlib,json,os,re,secrets,sqlite3,tempfile,time
 from pathlib import Path
 
 MIB=1024**2
@@ -109,10 +109,14 @@ def settings(r):
     if not exists(r):return {}
     with database(r) as db:return _config(db)
 
+def _options(cfg):
+    # UI preferences can change without revoking queued turns.
+    return cfg['epoch'],cfg['remind'],cfg['cap']
+
 def configure(r,*,automatic=None,remind=None,limit=None,approved=False,expected=None):
     with database(r,write=True) as db:
         cfg=_config(db)
-        if expected is not None and expected!=cfg['epoch']:raise Changed()
+        if expected is not None and expected!=_options(cfg):raise Changed()
         if automatic is not None and automatic!=cfg['automatic']:
             _require(type(automatic)==bool and (approved is True or not automatic))
             db.execute('DELETE FROM jobs')
@@ -144,7 +148,7 @@ def status(r,*,options=False):
                     due=deadline is not None and now>=deadline,nextDue=deadline,bytes=size,
                     total=db.execute('SELECT count(*) FROM copies').fetchone()[0],
                     queued=db.execute('SELECT count(*) FROM jobs').fetchone()[0],limit=cfg['cap'],
-                    remind=cfg['remind'],issue=cfg['issue'],**({'epoch':cfg['epoch']} if options else {}))
+                    remind=cfg['remind'],issue=cfg['issue'],**({'revision':_options(cfg)} if options else {}))
 
 def summary(r,*,options=False):
     try:return status(r,options=options)
@@ -173,12 +177,7 @@ def entries(r,offset=0,limit=100):
                                                'ORDER BY created DESC,rowid DESC LIMIT ? OFFSET ?',(limit,offset))]
 
 def veto(r,text):
-    if r.extension('prompt_policy').refusal(text)=='record':return True
-    normal=unicodedata.normalize('NFKC',text)
-    normal=re.sub(r'[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]','',normal)
-    return bool(re.search(r'(?:禁止|不[要可必许准用許]|请勿|請勿|别|別|不|勿).{0,12}(?:备份|備份|备存|備存)',
-                          ''.join(normal.split())) or
-                re.search(r"\b(?:never|no|do\s+not|don['’]?t|skip|disable)\s+(?:\w+\s+){0,3}back\s*ups?\b",normal,re.I))
+    return r.extension('prompt_policy').refusal(text,backup=True)=='record'
 
 def _validate(r,record,*,saving=False):
     _require(isinstance(record,dict) and set(record)=={'uid','agent','created','rows','manual'})

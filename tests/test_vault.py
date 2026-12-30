@@ -102,6 +102,17 @@ class Vault(unittest.TestCase):
         self.v.remove(r,uid,self.passphrase,approved=True)
         self.assertEqual(self.v.entries(r),[])
 
+    def test_backup_only_opt_out_covers_split_verbs_without_reclassifying_prompts(self):
+        for ask in ("Don't back this up.",'Do not back this conversation up.','Please avoid backing up the conversation.',
+                    'Skip this backup.','No backups please.','Do NOT back up my messages.',
+                    '本次对话拒绝备份。','这轮讨论无需备份。','嚴禁備份本輪對話。','这次不要做备份','請勿備\u200b份。','关闭自动备份'):
+            with self.subTest(ask=ask):
+                self.assertTrue(self.v.veto(r,ask))
+                self.assertNotEqual(r.extension('prompt_policy').refusal(ask),'record')
+        for ask in ('Back this up on my machine.','Please test the backup feature.','备份完成了吗？',
+                    '不要上传。请在本地备份。','请测试备份和恢复','Please do not upload the backup.'):
+            self.assertFalse(self.v.veto(r,ask),ask)
+
     def test_no_hidden_context_or_links(self):
         self.cfg=self.start(automatic=True)
         for invalid in [(('tool',self.ask),),(('user','do not back up this conversation'),),
@@ -140,10 +151,23 @@ class Vault(unittest.TestCase):
         self.assertEqual(self.v.status(r)['state'],'manual')
 
     def test_old_window_cannot_silently_reenable_recording(self):
-        cfg=self.start(automatic=True)
+        self.start(automatic=True)
+        saved=self.v.status(r,options=True)
         self.v.configure(r,automatic=False)
         with self.assertRaises(ValueError):
-            self.v.configure(r,automatic=True,approved=True,expected=cfg['epoch'])
+            self.v.configure(r,automatic=True,approved=True,expected=saved['revision'])
+        self.assertEqual(self.v.status(r)['state'],'manual')
+
+    def test_multiple_windows_cannot_undo_limits_and_snooze_policy(self):
+        self.cfg=self.start(automatic=True)
+        old=self.v.status(r,options=True)
+        self.v.configure(r,remind='never',limit=1)
+        with self.assertRaises(self.v.Changed):
+            self.v.configure(r,expected=old['revision'],automatic=False,remind='daily',limit=32)
+        now=self.v.status(r,options=True)
+        self.assertEqual((now['limit'],now['remind']),(1,'never'))
+        self.save()  # A reminder change leaves eligible jobs in the same consent epoch.
+        self.v.configure(r,expected=now['revision'],automatic=False)
         self.assertEqual(self.v.status(r)['state'],'manual')
 
     def test_cannot_export_to_another_registered_project(self):

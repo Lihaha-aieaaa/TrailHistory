@@ -23,6 +23,12 @@ _NO_RECORD_EN=re.compile(_EN+r'(?:record|log|store|save|archive|capture|retain|k
 _NO_SHARE_EN=re.compile(_EN+r'(?:share|upload|publish|sync|send|export|forward)(?![a-z])|'
                         r'\bkeep\s+(?:this|it)(?:\s+(?:conversation|session|message))?\s+(?:local|private|confidential)\b|'
                         r'\b(?:for\s+local\s+use\s+only|no\s+(?:uploads?|uploading|sharing|publishing))\b')
+# Copy-specific opt-outs do not change prompt retention or sharing permissions.
+_NO_BACKUP=re.compile(r'(?:'+_NEG+r'|(?:[关關][掉闭閉]|停用|禁用|取消|跳[过過])(?:自[动動])?)(?:[备備]份|[备備]存)')
+_NO_BACKUP_EN=re.compile(
+    r"\b(?:never|no|do\s+not|don['’]?t|skip|disable|avoid|refrain\s+from|turn\s+off|stop|must\s+not|should\s+not)"
+    r"\s+(?:(?!share\b|upload\b|publish\b|send\b|sync\b)(?:\w+\s+){0,4})"
+    r"back(?:ing|ed)?(?:\s+\w+){0,5}\s*ups?\b")
 _CONTROL=re.compile(r'[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]')
 _CONTEXT=re.compile(r'<[/!]?(?:system|developer|environment_context|app-context|image|attachment|instructions)\b|'
                     r'^\s*#+\s*AGENTS\.md\b|\[Image #|data:[^\n]*base64',re.I|re.M)
@@ -40,7 +46,7 @@ _URL=re.compile(r'https?://[^\s"<>，。！？；、]*[?&#][^\s"<>，。！？�
 _DIGITS=re.compile(r'\d{12,}')
 _INVISIBLE=re.compile(r'[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]')
 
-def refusal(text):
+def refusal(text,*,backup=False):
     """Use the same explicit vetoes during capture and on the cleaned trace."""
     if not text:return ''
     normalized=_INVISIBLE.sub('',unicodedata.normalize('NFKC',text))
@@ -48,9 +54,11 @@ def refusal(text):
     if _HAN.search(normalized):
         compact=''.join(normalized.split())
         if _NO_RECORD.search(normalized) or (compact!=normalized and _NO_RECORD.search(compact)):return 'record'
+        if backup and _NO_BACKUP.search(compact):return 'record'
         local=_NO_SHARE.search(normalized) or (compact!=normalized and _NO_SHARE.search(compact))
     english=normalized.lower()
     if _NO_RECORD_EN.search(english):return 'record'
+    if backup and _NO_BACKUP_EN.search(english):return 'record'
     if local or _NO_SHARE_EN.search(english):return 'share'
     return ''
 

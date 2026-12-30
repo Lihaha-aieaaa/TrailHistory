@@ -206,3 +206,15 @@ class Turns(unittest.TestCase):
         span=dict(identity=window.identity,header=window.header,start=1,end=2)
         self.assertEqual(self.read(f.link,span),[f.reply])
         with self.assertRaises(ValueError):self.read(f.link,span,backup=True)
+
+    def test_claude_tool_progress_cannot_be_the_final_reply_even_without_a_stop_digest(self):
+        f=self.f
+        f.conversation()
+        progress=dict(f.rows[-1],uuid='checking',parentUuid='question',message=dict(role='assistant',
+                      content=[dict(type='text',text='Checking.'),dict(type='tool_use')],stop_reason='tool_use'))
+        tool=dict(f.rows[-2],parentUuid='checking')
+        for suffix in ([progress],[progress,tool]):
+            f.path.write_bytes(samples.encoded([f.rows[1],*suffix]))
+            with self.assertRaises(ValueError):self.read(f.link)
+        f.path.write_bytes(samples.encoded([f.rows[1],progress,tool,f.rows[-1]]))
+        self.assertEqual(self.read(f.link),[f.ask,'Checking.',f.reply])

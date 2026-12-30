@@ -398,7 +398,7 @@ def signal(row,data,key,*,transcript=True):
     reply=data.get(key)
     if row.get('hook_event_name')=='Stop' and isinstance(reply,str) and reply.strip():
         row['_reply_observed']=True
-        if key=='prompt_response' or key=='last_assistant_message' and data.get('turn_id'):
+        if key=='prompt_response' or (key=='last_assistant_message' and row.get('turn_id') and not data.get('agent_id')):
             row['_reply_digest']=hashlib.sha256(reply.replace('\r\n','\n').strip().encode()).hexdigest()
 
 def exit_value(result):

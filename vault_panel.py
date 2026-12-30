@@ -294,7 +294,7 @@ def open_panel(parent,r,language,*,standalone=False):
         def apply():
             opts=dict(automatic=automatic,limit=limit,remind=notification,approved=approved)
             if new:return v.create(r,phrase,**opts)
-            return v.configure(r,expected=options_snapshot['epoch'],**opts)
+            return v.configure(r,expected=options_snapshot['revision'],**opts)
         run(apply,lambda _:reload(t('已保存设置','Settings saved','已儲存設定'),options_too=True),edit=True)
     def selected_event(event):
         if current and (external or current['uid']!=selected()):blank()
