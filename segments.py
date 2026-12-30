@@ -19,9 +19,10 @@ class Step(NamedTuple):
     action:str
     partial:bool=False
 
-def history(r,repo=None):
+def history(r,repo=None,*,for_removal=True):
     """One metadata pass, with the same numbering as report.history()."""
-    raw=r.git('log','--no-show-signature','--reverse','--max-count='+str(LIMIT+2),'-z',
+    limit=['--max-count='+str(LIMIT+2)] if for_removal else []
+    raw=r.git('log','--no-show-signature','--reverse',*limit,'-z',
               '--format=%H%x00%T%x00%at%x00%P%x00%s','main',repo=repo)
     title=r.extension('events').TITLE
     fields=raw.removesuffix('\0').split('\0')
@@ -37,7 +38,7 @@ def history(r,repo=None):
         rows.append(Step(sha,tree,int(ts),*match.groups(),r.extension('capture').partial(subject)))
         previous=sha
     base=rows.pop(0) if rows[0].source=='baseline' else None
-    if len(rows)>LIMIT:raise ValueError('History too large for interactive removal')
+    if for_removal and len(rows)>LIMIT:raise ValueError('History too large for interactive removal')
     return base,rows
 
 def _messages(r,steps):
@@ -261,7 +262,7 @@ def _metadata(r,stage,rows,mapping,head,stamp):
     for label,state in sources.items():
         item=dict(since=max(state['since'],since))
         if 'files' in state:
-            item['files']={key:{k:v for k,v in c.items() if k not in ('pending','turn')}
+            item['files']={key:{k:v for k,v in c.items() if k not in ('pending','turn','ignored_turns')}
                            for key,c in state['files'].items()}
         updated[label]=item
     if updated:r.write(stage/'sources.json',updated)

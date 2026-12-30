@@ -47,6 +47,15 @@ class Turns(unittest.TestCase):
         self.assertTrue(link.get('interrupted'))
         with self.assertRaises(ValueError):self.read(link)
 
+    def test_kimi_hidden_parts_are_not_discussion_or_backup_text(self):
+        rows=samples.kimi_wire(r.ROOT)
+        rows[3]['input'].append(dict(type='text',text='omit helper request',ignored=True))
+        rows.insert(-2,dict(type='context.append_loop_event',agentId='main',event=dict(type='content.part',
+                     step=2,turnId=0,part=dict(type='text',text='omit helper reply',synthetic=True))))
+        link=self.kimi(rows)
+        self.assertEqual(self.read(link),[self.ask,self.answer])
+        self.assertEqual(self.read(link,backup=True),[self.ask,self.answer])
+
     def test_kimi_queued_turn_rechecks_index_conflict_without_rescanning(self):
         vault=r.extension('vault_store')
         vault.create(r,secrets.token_hex(16),automatic=True,approved=True)

@@ -42,10 +42,12 @@ def analyze(events,graph):
         return result
     items={}
     hidden=[];unknown=[]
-    last=None;version=0
+    last=None;version=0;previous=0
     for n,e in enumerate(events,1):
         if n==1 or last!=e['tree']:version+=1
         last=e['tree']
+        if e['source']=='background':continue
+        prior,previous=previous,n
         if e.get('unconfirmed'):
             hidden.append(n)
             continue
@@ -58,7 +60,7 @@ def analyze(events,graph):
             items[key]=dict(id='-'.join(key),kind=key[0],steps=[],rounds={},clients={},versions=[],
                             uncertain=[],changes=0,tests=0,interleaved=False,aliases={})
         row=items[key]
-        if row['steps'] and row['steps'][-1]!=n-1:row['interleaved']=True
+        if row['steps'] and row['steps'][-1]!=prior:row['interleaved']=True
         row['steps'].append(n)
         row['rounds'][turn]=None
         row['aliases'][turn]=None

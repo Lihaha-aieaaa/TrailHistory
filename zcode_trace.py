@@ -72,7 +72,7 @@ def messages(log,cwd,unique):
     calls=set()
     for mid,(raw,parts) in items.items():
         msg=json.loads(raw,object_pairs_hook=unique)
-        require(isinstance(msg,dict) and isinstance(msg.get('anchor'),dict))
+        require(isinstance(msg,dict) and isinstance(msg.get('anchor'),dict) and not msg.get('ignored'))
         anchor=msg['anchor']
         turn=anchor['turnId']
         if msg.get('synthetic'):
@@ -84,7 +84,7 @@ def messages(log,cwd,unique):
         for item in parts:
             p=json.loads(item,object_pairs_hook=unique)
             require(isinstance(p,dict))
-            if p.get('synthetic') or p['type'] in ('reasoning','step-start','step-finish','file'):continue
+            if p.get('synthetic') or p.get('ignored') or p['type'] in ('reasoning','step-start','step-finish','file'):continue
             if p['type']=='text':
                 text.append(p['text'])
                 continue

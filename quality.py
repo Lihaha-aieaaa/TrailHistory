@@ -47,7 +47,7 @@ def assess(events,data,groups):
         last_exit=None
         for n in task['steps']:
             e=events[n-1]
-            if n!=previous+1:failures.clear()
+            if failures and any(events[i]['source']!='background' for i in range(previous,n-1)):failures.clear()
             previous=n
             turn=e['round']
             if e['action']=='prompt':requests[turn]=requests.get(turn,0)+1

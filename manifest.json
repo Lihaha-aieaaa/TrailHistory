@@ -1,6 +1,6 @@
 {
   "version": "1.0.0-rc.9",
-  "build": 1,
+  "build": 2,
   "upgrade_protocol": 2,
   "runtime": [
     "recorder.py",

@@ -73,7 +73,7 @@ def open_panel(window,projects,selected,preview,apply,tr,backend,*,labels=None):
     def row_values(row):
         try:when=time.strftime('%Y-%m-%d  %H:%M:%S',time.localtime(row['time']))
         except (ValueError,OSError,OverflowError):when='—'
-        source=clients.get(row['source']) or tr('本地')
+        source=clients.get(row['source']) or tr('Codex 后台' if row['source']=='background' else '本地')
         action=actions.get(row['action'])
         label=action[index] if action else tr('清理衔接点' if row['action']=='boundary' else '留档')
         return row['n'],when,source,label

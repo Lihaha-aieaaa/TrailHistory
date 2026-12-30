@@ -171,6 +171,29 @@ def remember_step(link,commit,value):
     link['model_steps']=steps
     return True
 
+# Digest of one fixed Codex next-message template, never a user's message.
+# Match the recorder's CRLF/outer whitespace normalization only. No keywords,
+# model allowlist, elapsed-time threshold, or inference from a missing reply.
+CODEX_SUGGESTION='9650bc30bd53b3572e970221c1b564f9b153ce0e44f81d61814487adf227605d'
+
+def codex_suggestion(data,raw):
+    if (data.get('hook_event_name')!='UserPromptSubmit' or not data.get('turn_id') or not isinstance(raw,str) or len(raw)>8000 or
+            any(data.get(k) for k in ('transcript_path','agent_id','agent_type','parent_session','session_origin',
+                                      '_shared_session','_native_round','_launcher','_call','_prompt_omitted'))):
+        return False
+    return hashlib.sha256(raw.replace('\r\n','\n').strip().encode(errors='surrogatepass')).hexdigest()==CODEX_SUGGESTION
+
+def suggestion_candidate(link):
+    """Only a legacy, independent, unreferenced Codex turn can be background work."""
+    return (link.get('accepted_prompt')==CODEX_SUGGESTION and link.get('agent')=='codex'
+            and link.get('mode')=='unknown' and link.get('edge')=='root' and link.get('confidence')=='independent'
+            and link.get('session') and link.get('round') and link.get('trace')==link['round']
+            and link.get('prompt_reason') in (None,'stored')
+            and not any(link.get(k) for k in ('parent','parent_round','parent_agent','depth','role','group',
+                'candidate_parent_session','candidate_parent_round','pending_call','call_id','attempts',
+                'rollout','original','reply_observed','closed','interrupted','end_only','retrospective',
+                'share_blocked','bridge_gap','prompt_evidence')))
+
 def codex_origin(meta):
     """Interpret a validated session header consistently across hooks and bindings."""
     src=meta.get('source')

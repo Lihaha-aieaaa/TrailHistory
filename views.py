@@ -19,9 +19,12 @@ def list_traces(r,group=None,external=False):
             sid=path.stem[-36:]
             if not re.fullmatch('[a-f0-9-]{36}',sid):continue
             numbers[sid]=row['n'] if sid not in numbers else '-'
-    for file in sorted((r.HOME/'links').glob('*.json')):
-        link=r.relationship(file.stem,cache=cache)
-        if not link or not link.get('session'):continue
+    paths=sorted((r.HOME/'links').glob('*.json'))
+    for file in paths:r.relationship(file.stem,cache=cache)
+    suggestions=r.extension('report').suggestion_turns(r,cache,complete=True)
+    for file in paths:
+        link=cache.get(file.stem)
+        if not link or not link.get('session') or file.stem in suggestions:continue
         sid=link['session']
         entry=sessions.setdefault((link['agent'],sid),dict(mode=link.get('mode','harness' if link['agent']=='deepseek' else 'unknown'),parent=link.get('parent',''),n=numbers.get(sid,'-') if link['agent']=='codex' else '-',agent=link['agent'],links=[]))
         if link.get('parent'):
@@ -43,6 +46,7 @@ def collaboration(r,key=None):
     """Show all retained project events by default. Only filter on an explicit task."""
     events=[]
     for row in r.extension('report').history(r):
+        if row['source']=='background':continue
         task=row['round']
         link=row
         changes=row['files']

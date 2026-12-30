@@ -14,6 +14,7 @@ STATES={
     'side':('未合入','Not merged','未合併'),
     'unknown':('关系未定','Uncertain','關係未定')}
 ACTIONS={'boundary':('清理衔接点','Retained source boundary','清理銜接點'),
+         'suggestion':('后台跟进建议','Background suggestion','背景接續建議'),
          'child_check':('子代理启动与验证','Child launch and check','子代理啟動與驗證'),
          'delegation-pending':('启动','Start','啟動'),
          'prompt':('任务开始','Request','任務開始'),'subagent':('子代理启动','Subagent started','子代理啟動'),
@@ -47,6 +48,7 @@ def title(files,t):
 
 def client(name,role,launcher,t,names):
     labels={'filesystem':('文件监听','File watcher','檔案監看'),'manual':('手动保存','Manual capture','手動儲存'),
+            'background':('Codex 后台','Codex background','Codex 背景'),
             'backup':('备份补录','From backup','備份補錄'),'request':('需求补录','Imported request','需求補錄'),
             'note':('留档衔接','History boundary','留存銜接'),'external':('外部工具','External tool','外部工具')}
     if name in labels:return t(*labels[name])
@@ -178,6 +180,10 @@ def step(n,e,tests,group,t,names,notes,prompt,*,in_tree=False,turn_role=None):
     if e.get('prompt_detail'):info.append(e['prompt_detail'])
     if e.get('capture_detail'):info.append(e['capture_detail'])
     action='request' if e['source']=='request' else e['action']
+    if e['source']=='background':
+        info.append(t('匹配 Codex 固定模板，无原会话或工具回执，不计入用户请求。',
+                      'Matched a Codex template without an original session or tool evidence. Excluded from user requests.',
+                      '符合 Codex 固定範本，無原始對話或工具回條，不計入使用者請求。'))
     exact=e.get('step_model')
     turn=e.get('reported_model')
     if (model:=exact or turn) and (not in_tree or turn in ('multiple','partial')):
@@ -430,13 +436,13 @@ def archive(r,t):
                     break
         assigned=list(dict.fromkeys(groups[s['n']] for s in steps if s['n'] in groups))
         panels=list(assigned)
-        if 'unassigned' in quality and any(s['n'] not in groups for s in steps):panels.append('unassigned')
+        if 'unassigned' in quality and any(e['source']!='background' and n not in groups for n,e in enumerate(batch,first)):panels.append('unassigned')
         group=' · '.join(assigned[:2])+(' …' if len(assigned)>2 else '')
         files=[change for e in batch for change in e['files']]
         sha=node['commit']
         summary=[]
         if first:summary.append(f'#{first}'+(f'–{last}' if last>first else ''))
-        provenance=list(dict.fromkeys(s['source'] for s in steps))[:3]
+        provenance=list(dict.fromkeys(s['source'] for s,e in zip(steps,batch) if e['source']!='background'))[:3]
         if any(e['commit'] in notes for e in batch):summary.append(t('有说明','Note','有說明'))
         if any(e['commit'] in prompts for e in batch):summary.append(t('有提示词','Prompt','有提示詞'))
         rollup=' · '.join(filter(None,[*summary,breakdown]))
@@ -445,7 +451,9 @@ def archive(r,t):
             summary.append(t(f'{len(participants)} 份分工记录',f'{len(participants)} activity records',f'{len(participants)} 份分工記錄'))
         elif not (files and participants):
             summary.extend(provenance)
-        caption=title(files,t) if files else (steps[0]['action'] if steps else t('项目起点','Initial snapshot','專案起點'))
+        if files:caption=title(files,t)
+        elif steps:caption=next((s['action'] for s,e in zip(steps,batch) if e['source']!='background'),steps[0]['action'])
+        else:caption=t('项目起点','Initial snapshot','專案起點')
         moves=[pair for e in batch for pair in e.get('moves',{}).items()]
         if moves:
             count=len(moves)
@@ -622,8 +630,12 @@ def selected_request(r,git,sha,number):
         if action=='prompt' or selected is row:rows.append(row)
     if not selected:raise ValueError('Not retained')
     sha=selected['commit']
-    target=prompt_links(rows,r.extension('adapters').names()).get(sha)
+    catalog=r.extension('adapters')
+    target=prompt_links(rows,catalog.names()).get(sha)
     if target:
+        if (selected['source']=='codex' and selected['action']=='prompt' and
+                r.extension('report').is_suggestion(r,r.relationship(selected['round']))):
+            return sha,None
         body=git('log','--no-show-signature','-1','--format=%b',target).decode().strip()
         if body and len(body)<=9000:return sha,(selected['source'],body)
     return sha,None

@@ -295,20 +295,25 @@ def tags(text):
     group=re.match(r'^\[任务[:：]([a-zA-Z0-9_-]{1,24})\]',text[role.end() if role else 0:])
     return (role[1].lower() if role else '',group[1] if group else '')
 
-def record_model(kind,sid,task,model):
-    # Late model evidence may enrich an existing link only. Maintain the raw
+def record_model(kind,sid,task,model,*,activity=False):
+    # Late evidence may enrich an existing link only. Maintain the raw
     # record, not an expanded lineage lookup that could persist inferred fields.
     adapters=extension('adapters')
-    if model not in ('multiple','filtered') and not adapters.model(model):return
+    if model not in ('multiple','filtered') and not adapters.model(model):
+        if not activity:return
+        model=None
     path=HOME/'links'/(task+'.json')
     with lock('capture.lock'):
         existing=relationship(task)
         if not existing or existing.get('agent')!=kind or existing.get('session')!=sid:return
-        if adapters.model_change(existing,model):
+        confirmed=activity and adapters.suggestion_candidate(existing)
+        if confirmed or adapters.model_change(existing,model):
             current=read(path)
+            if confirmed:current['prompt_evidence']=existing['prompt_evidence']=True
             adapters.merge_model(current,model)
             write(path,current)
             adapters.merge_model(existing,model)
+            if confirmed:write(HOME/'graph.json',dict(revision=time.time_ns()))
         return existing
 
 def round_link(kind,task,data,start):
@@ -323,10 +328,11 @@ def round_link(kind,task,data,start):
     model=adapters.observation(data)
     if existing:
         if existing.get('agent')!=kind or existing.get('session')!=sid:return None
-        # A model may first appear on PostToolUse or change within one turn.
-        # Keep this fact local. No extra writes for unchanged model IDs.
-        if adapters.model_change(existing,model):
-            existing=record_model(kind,sid,task,model)
+        # Old suggestions were stored as prompts. A late tool or a retry with
+        # an original is evidence even when no snapshot or new prompt follows.
+        activity=adapters.suggestion_candidate(existing) and (not start or not adapters.codex_suggestion(data,data.get('prompt') or ''))
+        if activity or adapters.model_change(existing,model):
+            existing=record_model(kind,sid,task,model,activity=activity)
             if not existing:return None
         if not start:return existing
     # A late tool receipt or stop must not recreate a fully dismissed turn.
@@ -337,6 +343,11 @@ def round_link(kind,task,data,start):
     mode,parent=adapters.identity(kind,data,lambda path:origin(path,sid))
     native=mode=='subagent'
     raw=data.get('prompt') if isinstance(data.get('prompt'),str) else ''
+    if (kind=='codex' and start and not existing and mode=='unknown' and adapters.codex_suggestion(data,raw)
+            and not os.path.lexists(active/fingerprint(kind+'|'+sid))):
+        # A one-shot desktop suggestion has no user turn. Never advance a
+        # cursor, arm a backup, scan a source tree or overwrite a model hint.
+        return None
     policy=extension('prompt_policy')
     text,reason,repeat,blocked='',None,None,False
     manual=None
@@ -441,6 +452,9 @@ def round_link(kind,task,data,start):
             write(HOME/'last.json',last)
             if text and repeat:
                 link['accepted_prompt']=repeat
+                # A supplied launcher/path or existing cursor may not otherwise
+                # survive normalization. Never reclassify that prompt later.
+                if kind=='codex' and repeat==adapters.CODEX_SUGGESTION:link['prompt_evidence']=True
                 if not existing and (HOME/'discussion-backups').is_dir():
                     try:extension('vault_jobs').arm(context(),link,data,received)
                     except Exception:notice('backup',ValueError())
@@ -467,13 +481,19 @@ def link_label(link):
         if link.get(key):fields.append(tag+'='+link[key])
     return ' '.join(fields)
 
-def turn_key(kind,sid,turn):
+def turn_entry(kind,sid,turn):
     # Preserve historical round IDs while disambiguating two clients sharing an ID.
-    if not sid:return 'local'
+    if not sid:return 'local',{}
     token=sid+'|'+str(turn)
     task=fingerprint(token)
     previous=cached(HOME/'links'/(task+'.json'),{})
-    return fingerprint(kind+'|'+token) if previous.get('agent',kind)!=kind else task
+    if previous.get('agent',kind)!=kind:
+        task=fingerprint(kind+'|'+token)
+        previous=cached(HOME/'links'/(task+'.json'),{})
+    return task,previous
+
+def turn_key(kind,sid,turn):
+    return turn_entry(kind,sid,turn)[0]
 
 def event(kind,data):
     task=data.get('_round') if kind in ('gemini','antigravity') else None
@@ -688,18 +708,19 @@ def record(kind,data,metadata_only=False):
             model=adapters.observation(data)
             child=(kind=='codex' and data.get('agent_id') and data.get('_shared_session')
                    and sid==adapters.child_key(data['_shared_session'],data['agent_id']))
-            if (child or model) and isinstance(sid,str) and sid:
+            if (child or model or kind=='codex') and isinstance(sid,str) and sid:
                 task=data.get('_round') if kind in ('gemini','antigravity') else None
-                if not task and data.get('turn_id') not in (None,''):task=turn_key(kind,sid,data['turn_id'])
-                if not task and child:task=turn_key(kind,sid,'')
-                if not task:return
-                existing=relationship(task)
+                if task:existing=relationship(task)
+                elif child or data.get('turn_id') not in (None,''):
+                    task,existing=turn_entry(kind,sid,'' if data.get('turn_id') is None else data['turn_id'])
+                else:return
                 if not existing and child:round_link(kind,task,data,True)
-                elif existing and adapters.model_change(existing,model):record_model(kind,sid,task,model)
+                elif existing and (adapters.model_change(existing,model) or adapters.suggestion_candidate(existing)):
+                    record_model(kind,sid,task,model,activity=True)
             return
         e=event(kind,data)
         link=round_link(kind,e[1],data,e[2]=='start')
-        if link is None:return  # repeated delivery of this exact prompt in the same turn
+        if link is None:return  # duplicate, dismissed turn or client housekeeping
         child_check=None
         if link and extension('adapters').CLIENTS[kind].rollout and data.get('hook_event_name') in ('PostToolUse','Stop'):
             calls=extension('calls')
@@ -880,7 +901,10 @@ def command(argv):
     elif args.action=='collab':print(collaboration(args.sha))
     elif args.action=='trace':
         if not re.fullmatch('[a-f0-9]{10}',args.sha or ''):parser.error('provide a 10-character task ID')
-        link=read(HOME/'links'/(args.sha+'.json'))
+        link=relationship(args.sha)
+        if extension('report').is_suggestion(context(),link):
+            print('Codex 后台跟进建议 · 原始留档已保留')
+            return
         if link: print('Local session',link['agent'],link['session'])
         print(git('log','--reverse','--fixed-strings','--grep= '+args.sha+']','--format=%h %s%n%b','--stat','main'))
     elif args.action=='diff':

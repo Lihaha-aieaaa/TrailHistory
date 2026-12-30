@@ -49,6 +49,7 @@ def kimi_binding(r,link,path):
 def kimi(base,r,state,emit,mode,cache,classify):
     try:entries=_kimi_entries(base,r,cache)
     except FileNotFoundError:return
+    wire=r.extension('kimi_trace')
     since=state['since']
     live=set()
     for sid,row in entries.items():
@@ -69,6 +70,9 @@ def kimi(base,r,state,emit,mode,cache,classify):
                 cursor.clear();cursor.update(inode=st.st_ino,offset=0)
             if st.st_size==cursor['offset']:continue
             session=sid if aid=='main' else 'branch-'+key(sid+aid)
+            # Keep only bounded digests. A finished helper can still send
+            # late calls but it no longer makes an unnumbered call ambiguous.
+            ignored=dict(cursor.get('ignored_turns',()))
             def send(turn,kind,**kwargs):
                 emit('kimi',session,turn,kind,mode if aid=='main' else 'subagent',sid if aid!='main' else '',
                      original=dict(kind=mode,relative=path.relative_to(base).as_posix(),identity=[st.st_dev,st.st_ino],indexed=True,
@@ -82,23 +86,37 @@ def kimi(base,r,state,emit,mode,cache,classify):
                     try:o=json.loads(line)
                     except ValueError:break
                     cursor['offset']=f.tell()
-                    if (o.get('time') or 0)<since:continue
-                    if o.get('type')=='turn.prompt':
+                    if (o.get('time') or 0)<since or o.get('agentId') not in (None,'',aid):continue
+                    if o.get('type') in ('turn.prompt','turn.ended'):
+                        text=wire.main_input(o) if aid=='main' else ''
                         turn=o.get('turnId')
+                        if o['type']=='turn.ended':
+                            if ignored and key(turn) in ignored:
+                                ignored[key(turn)]=False
+                            elif text is not None and o.get('agentId')==aid and 'turn' in cursor and str(turn)==str(cursor['turn']):
+                                send(cursor.pop('turn'),'stop',event_ms=o.get('time'),interrupted=o.get('reason')!='completed')
+                            continue
+                        if text is None:
+                            # An inline fragment does not open a separate turn.
+                            # Keep the user turn and its pending receipts intact.
+                            if 'turn' not in cursor or str(turn)!=str(cursor['turn']):
+                                token=key(turn)
+                                ignored.pop(token,None)
+                                ignored[token]=True
+                                if len(ignored)>64:del ignored[next(iter(ignored))]
+                            continue
                         generated=turn in (None,'')
                         if generated:turn=o.get('promptId') or o['time']
+                        if ignored:
+                            ignored.pop(key(turn),None)
+                            ignored=dict.fromkeys(ignored,False)
                         cursor['turn']=turn
-                        inp=o.get('input',[])
-                        if isinstance(inp,list):
-                            text='\n'.join(x['text'] for x in inp if isinstance(x,dict) and x.get('type')=='text' and isinstance(x.get('text'),str))
-                        else:text=inp if isinstance(inp,str) else ''
-                        user=aid=='main' and (o.get('origin') or {}).get('kind')=='user'
-                        send(turn,'start',prompt=text if user else '',event_ms=o.get('time'),generated=generated)
-                    if (o.get('type')=='turn.ended' and o.get('agentId')==aid and 'turn' in cursor
-                            and str(o.get('turnId'))==str(cursor['turn'])):
-                        send(cursor.pop('turn'),'stop',event_ms=o.get('time'),interrupted=o.get('reason')!='completed')
+                        send(turn,'start',prompt=text,event_ms=o.get('time'),generated=generated)
+                        continue
                     if o.get('type')!='context.append_loop_event':continue
                     e=o.get('event') or {}
+                    if e.get('agentId') not in (None,'',aid):continue
+                    if aid=='main' and (wire.hidden(o) or wire.hidden(e)):continue
                     if e.get('type')=='step.end':
                         # Kimi sends the turn as both an integer and a string.
                         # Ignore request bodies, aliases and events for other agents.
@@ -113,28 +131,37 @@ def kimi(base,r,state,emit,mode,cache,classify):
                         continue
                     call=e.get('toolCallId')
                     if not call:continue
-                    pending=cursor.setdefault('pending',{})
                     if e.get('type')=='tool.call':
                         args=e.get('args') or {}
                         if not isinstance(args,dict):continue
                         name=e.get('name','')
                         turn=e.get('turnId')
-                        if turn in (None,''):turn=cursor.get('turn')
+                        # Pending results are resolved by call ID below, even
+                        # if the intervening input is an automatic turn.
+                        if turn in (None,''):
+                            if any(ignored.values()):continue
+                            turn=cursor.get('turn')
+                        elif ignored and key(turn) in ignored:continue
                         if turn in (None,''):continue
                         # Store only a test category and project-relative file reference while waiting.
                         command=classify(args.get('command',''))
                         if not r.scope.accepts(r,dict(cwd=row['workDir'],tool_input=args)):continue
                         patharg=relative(r,row['workDir'],args.get('path') or args.get('file_path'))
                         if command or name in ('Edit','Write','WriteFile','StrReplaceFile','Bash','Shell','ApplyPatch'):
-                            pending[call]=[turn,command,patharg if name not in ('Bash','Shell') else '']
-                    elif e.get('type')=='tool.result' and call in pending:
-                        turn,command,file=pending.pop(call)
+                            cursor.setdefault('pending',{})[call]=[turn,command,patharg if name not in ('Bash','Shell') else '']
+                    elif e.get('type')=='tool.result' and call in cursor.get('pending',{}):
+                        pending=cursor['pending']
+                        turn,command,file=pending[call]
+                        if e.get('turnId') not in (None,'') and str(e['turnId'])!=str(turn):continue
+                        del pending[call]
                         res=e.get('result') or {}
                         if not isinstance(res,dict):res={}
                         code=r.extension('adapters').exit_value(res)
                         send(turn,'test' if command else 'activity',command=command,code=code,
                              output=res.get('output',''),file=file,tool_error=res.get('isError'),event_ms=o.get('time'),
                              selected=r.extension('adapters').model(models.get(str(turn),{}).get('reported_model')))
+            if ignored:cursor['ignored_turns']=[[token,active] for token,active in ignored.items()]
+            else:cursor.pop('ignored_turns',None)
             for turn,summary in models.items():
                 task=r.turn_key('kimi',session,turn)
                 if summary.get('model_filtered'):r.record_model('kimi',session,task,'filtered')
@@ -192,23 +219,30 @@ def zcode(path,r,state,emit,classify):
             turn_cut=max(state['since'],turns['time']-60000)
             tool_cut=max(state['since'],seen.get('time',0)-60000)
             batch=[]
+            tool_folder,tool_join,tool_filter='NULL','',''
             # Join the same user message once for both direct CLI and promoted
             # inputs. An optional selection never replaces the promoted text.
             if direct and not parent and mode!='subagent':
-                rows_to_read=db.execute(f"""select u.turn_id,u.started_at,i.kind,i.status,
+                author="""json_extract(m.data,'$.role')='user' and json_extract(m.data,'$.anchor.origin')='realUser'
+                          and json_extract(m.data,'$.anchor.turnId')=u.turn_id"""
+                visible="not coalesce(json_extract(m.data,'$.synthetic'),0) and not coalesce(json_extract(m.data,'$.ignored'),0)"
+                # A missing field yields NULL, which permits legacy promotion.
+                # An explicit mismatch yields false even if other fields are absent.
+                rows_to_read=db.execute(f"""select u.turn_id,u.started_at,
+                        i.kind='sendText' and i.status='promoted' as is_promoted_input,
+                        {author} and json_extract(m.data,'$.metadata.conversationInputIntent.kind')='sendText' as is_user_message,
                         case when i.kind='sendText' and i.status='promoted' then json_extract(i.payload,'$.text')
                              when i.session_id is null then json_extract(m.data,'$.metadata.conversationInputIntent.text') end,
                         json_extract(m.data,'$.contextSnapshot.envInfo.cwd'),json_extract(m.data,'$.modelSelection.modelId'),{finish}
                     from turn_usage u
                     left join session_input i on i.session_id=u.session_id and i.promoted_message_id=u.user_message_id
                     left join message m on m.id=u.user_message_id and m.session_id=u.session_id and json_valid(m.data)
-                      and json_extract(m.data,'$.role')='user' and json_extract(m.data,'$.anchor.origin')='realUser'
-                      and json_extract(m.data,'$.anchor.turnId')=u.turn_id
-                      and json_extract(m.data,'$.metadata.conversationInputIntent.kind')='sendText'
-                    where u.session_id=? and u.started_at>=?""",(sid,turn_cut))
-                for turn,ts,kind,status,text,folder,selected,end,outcome in rows_to_read:
-                    scoped=r.accepts_directory(folder)
-                    if isinstance(text,str) and (scoped or (kind=='sendText' and status=='promoted')):
+                    where u.session_id=? and u.started_at>=? and {visible}
+                      and coalesce(is_user_message,is_promoted_input)""",(sid,turn_cut))
+                for turn,ts,promoted,verified,text,folder,selected,end,outcome in rows_to_read:
+                    if folder is not None and folder!=cwd and not r.accepts_directory(folder):continue
+                    scoped=verified and folder is not None
+                    if isinstance(text,str) and (scoped or promoted):
                         start=dict(prompt=text,event_ms=ts,selected=selected if scoped else None)
                         batch.append((ts,'p'+str(turn),turn,'start',start))
                         if terminal and task=='interactive' and folder==cwd and scoped:
@@ -216,15 +250,26 @@ def zcode(path,r,state,emit,classify):
                                                    identity=[info.st_dev,info.st_ino],since=state['since'])
                             if outcome=='completed' and type(end) is int and end>=ts:
                                 batch.append((end,'e'+str(turn),turn,'stop',dict(event_ms=end,original=start['original'])))
+                # A tool may arrive before turn_usage, or long after the prompt
+                # cutoff. Check only its own turn, preserving live tool receipts.
+                tool_folder="json_extract(m.data,'$.contextSnapshot.envInfo.cwd')"
+                tool_join="""left join turn_usage t on t.session_id=u.session_id and t.turn_id=u.turn_id and t.started_at>=:since
+                    left join message m on m.id=t.user_message_id and m.session_id=t.session_id and json_valid(m.data)"""
+                tool_filter=f"and {visible} and coalesce({author},1)"
             else:
                 for turn,ts,text in db.execute("""select u.turn_id,u.started_at,json_extract(i.payload,'$.text')
                         from turn_usage u join session_input i on i.session_id=u.session_id and i.promoted_message_id=u.user_message_id
                         where u.session_id=? and u.started_at>=? and i.kind='sendText' and i.status='promoted'""",(sid,turn_cut)):
                     batch.append((ts,'p'+str(turn),turn,'start',dict(prompt=text if not parent else '',event_ms=ts)))
-            for turn,call,ts,code,name,cmd,file in db.execute("""select u.turn_id,u.tool_call_id,u.completed_at,u.exit_code,u.tool_name,
-                json_extract(p.data,'$.state.input.command'),coalesce(json_extract(p.data,'$.state.input.file_path'),json_extract(p.data,'$.state.input.path'))
+            for turn,call,ts,code,name,cmd,file,folder in db.execute(f"""select u.turn_id,u.tool_call_id,u.completed_at,u.exit_code,u.tool_name,
+                json_extract(p.data,'$.state.input.command'),coalesce(json_extract(p.data,'$.state.input.file_path'),json_extract(p.data,'$.state.input.path')),
+                {tool_folder}
                 from tool_usage u left join part p on p.session_id=u.session_id and json_extract(p.data,'$.callID')=u.tool_call_id
-                where u.session_id=? and u.completed_at>=? and u.tool_name in ('Bash','Edit','Write','Shell','ApplyPatch')""",(sid,tool_cut)):
+                {tool_join}
+                where u.session_id=:sid and u.completed_at>=:cut and u.tool_name in ('Bash','Edit','Write','Shell','ApplyPatch')
+                  and not coalesce(json_extract(p.data,'$.synthetic'),0)
+                  and not coalesce(json_extract(p.data,'$.ignored'),0) {tool_filter}""",dict(sid=sid,cut=tool_cut,since=state['since'])):
+                if folder is not None and folder!=cwd and not r.accepts_directory(folder):continue
                 command=classify(cmd)
                 target=relative(r,cwd,file)
                 if file and not target:continue
@@ -308,6 +353,7 @@ class Reader:
                 for cursor in source.get('files',{}).values():
                     cursor.pop('pending',None)
                     cursor.pop('turn',None)
+                    cursor.pop('ignored_turns',None)
                 self.stamps.pop(label,None)
         self.access=access
 

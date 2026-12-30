@@ -1,5 +1,5 @@
 """OpenCode native turn boundaries, project ownership and selected SQLite sessions."""
-import contextlib,json,sqlite3,sys,unittest
+import contextlib,json,os,shutil,sqlite3,subprocess,sys,unittest
 from pathlib import Path
 from unittest.mock import patch
 import recorder as r,adapters,hooks,test_recorder,test_trace_samples
@@ -23,6 +23,135 @@ class OpenCode(unittest.TestCase):
     def event(self,name='start',sid=None,turn='msg_001',**extra):
         data=dict(event=name,session=sid or self.sid,turn=turn,cwd=self.cwd,project=self.cwd,**extra)
         return adapters.hook('opencode',data,{})
+    def bridge(self,script):
+        if not shutil.which('node'):self.skipTest('OpenCode bridge needs Node.js')
+        (r.BASE/'opencode.mjs').write_bytes(r.extension('opencode_plugin').BRIDGE)
+        (r.BASE/'recorder.py').write_text("""import sys
+from pathlib import Path
+with Path(__file__).with_name('fixture.jsonl').open('ab') as out:
+    out.write(sys.stdin.buffer.read())
+""")
+        source='import {attach,attachV2} from "./opencode.mjs"; const directory=process.argv[2];\n'+script
+        env=dict(os.environ,HOME=str(self.home),USERPROFILE=str(self.home))
+        subprocess.run(['node','--input-type=module','-',self.cwd],input=source,text=True,cwd=r.BASE,
+                       env=env,check=True,timeout=20)
+        return [json.loads(line) for line in (r.BASE/'fixture.jsonl').read_bytes().splitlines()]
+    def test_v1_automatic_input_preserves_pending_turn_child_and_checks(self):
+        rows=self.bridge("""
+const hooks=attach({directory},directory), main="ses_main";
+const event=(sessionID,type,fields={})=>hooks.event({event:{type,properties:{sessionID,...fields}}});
+const bind=(id,parentID)=>event(id,"session.updated",{info:{id,directory,parentID}});
+const chat=(sessionID,id,parts,flags={})=>hooks["chat.message"]({sessionID},{
+  message:{sessionID,id,role:"user",...flags},parts:parts?.map(p=>({sessionID,messageID:id,...p}))});
+const assistant=(sessionID,parentID)=>event(sessionID,"message.updated",{info:{
+  sessionID,parentID,id:"msg_"+sessionID,role:"assistant",path:{cwd:directory},finish:"stop",time:{completed:1}}});
+const part=(sessionID,fields)=>event(sessionID,"message.part.updated",{
+  part:{sessionID,messageID:"msg_"+sessionID,type:"tool",...fields}});
+const hidden=[{type:"text",text:"omitme",synthetic:true},{type:"text",text:"omitme",ignored:true}];
+const compaction={type:"compaction",auto:true};
+await chat(main,"msg_real",[{type:"text",text:"Verify "},...hidden,compaction,
+  {type:"text",text:"omitme",sessionID:undefined,messageID:undefined},{type:"text",text:"this."}]);
+await chat(main,"msg_pending",hidden);
+await bind(main);
+await assistant(main,"msg_real");
+await chat(main,"msg_auto",hidden);
+await chat(main,"msg_flagged",[{type:"text",text:"omitme"}],{synthetic:true});
+await chat(main,"msg_missing",[{...hidden[0],sessionID:undefined,messageID:undefined}]);
+await chat(main,"msg_compact",[...hidden,compaction]);
+await chat(main,"msg_compact_only",[compaction]);
+await chat(main,"msg_unrelated",[{type:"text",text:"omitme",sessionID:"ses_other"}]);
+for(const child of ["ses_child","ses_late"]){
+  await part(main,{id:child,tool:"task",state:{status:"running",metadata:{parentSessionId:main,sessionId:child}}});
+  if(child==="ses_child")await bind(child,main);
+  await chat(child,"msg_task",hidden);
+  if(child==="ses_late")await bind(child,main);
+  await assistant(child,"msg_task");
+  await event(child,"session.idle");
+}
+await part(main,{id:"test",tool:"bash",state:{status:"completed",input:{command:"node --check model.js"},metadata:{exit:1}}});
+await part(main,{type:"text",text:"Checked."});
+await event(main,"session.idle");
+await chat("ses_file","msg_background",hidden);
+await bind("ses_file");
+await chat("ses_file","msg_legacy");
+await chat("ses_file","msg_attachment",[{type:"file"}]);
+await chat("ses_file","msg_file",[{type:"file"},...hidden]);
+await assistant("ses_file","msg_file");
+await event("ses_file","session.idle");
+""")
+        self.assertNotIn('omitme',str(rows))
+        main=[row for row in rows if row['session']=='ses_main']
+        self.assertEqual([(x['event'],x['turn']) for x in main],[(k,'msg_real') for k in ('start','tool','stop')])
+        self.assertEqual(main[0]['prompt'],'Verify this.')
+        self.assertTrue(main[-1]['reply'])
+        self.assertEqual(r.event('opencode',adapters.hook('opencode',main[1],{}))[2:],('test','node --check exit=1'))
+        for sid in ('ses_child','ses_late'):
+            child=[row for row in rows if row['session']==sid]
+            self.assertEqual([x['event'] for x in child],['start','stop'])
+            self.assertEqual((child[0]['parent'],child[0]['parentTurn']),('ses_main','msg_real'))
+            self.assertNotIn('prompt',child[0])
+        self.assertEqual([(x['event'],x['turn']) for x in rows if x['session']=='ses_file'],
+                         [('start','msg_legacy'),('interrupt','msg_legacy'),('start','msg_attachment'),
+                          ('interrupt','msg_attachment'),('start','msg_file'),('stop','msg_file')])
+    def test_v2_automatic_inbox_items_do_not_replace_delivered_turn(self):
+        rows=self.bridge("""
+const location={directory,project:{id:"fixture"}},events=[],sessionID="ses_main",child="ses_child",assistantMessageID="msg_reply";
+const emit=(name,fields)=>events.push({type:"session."+name,location,data:{sessionID,assistantMessageID,...fields}});
+function deliver(inboxID,item,id=sessionID){
+  emit("inbox.enqueued",{sessionID:id,inboxID,item});
+  emit("inbox.delivered",{sessionID:id,inboxID});
+}
+deliver("msg_real",{type:"user",payload:{text:"Verify this."}});
+emit("step.started");
+emit("tool.input.started",{id:"delegate",name:"subagent"});
+emit("tool.progress",{id:"delegate",metadata:{sessionID:child}});
+emit("inbox.enqueued",{sessionID:child,inboxID:"msg_late",item:{type:"user",ignored:true}});
+deliver("msg_child",{type:"user",synthetic:true,payload:{text:"omitme"}},child);
+emit("step.started",{sessionID:child});
+emit("inbox.delivered",{sessionID:child,inboxID:"msg_late"});
+emit("step.ended",{sessionID:child,finish:"stop"});
+emit("tool.input.started",{id:"check",name:"shell"});
+emit("tool.called",{id:"check",input:{command:"node --check model.js"}});
+emit("step.started");
+deliver("msg_system",{type:"system",payload:{text:"omitme"}});
+deliver("msg_auto",{type:"user",payload:{text:"omitme",synthetic:true}});
+deliver("msg_ignored",{type:"user",ignored:true,payload:{text:"omitme"}});
+const overlap={assistantMessageID:"msg_other"};
+emit("step.started",overlap);
+emit("tool.input.started",{...overlap,id:"check",name:"shell"});
+emit("tool.called",{...overlap,id:"check",input:{command:"node --check other.js"}});
+emit("tool.success",{...overlap,id:"check",metadata:{exit:9}});
+emit("step.ended",{...overlap,finish:"stop"});
+emit("tool.success",{id:"check",metadata:{exit:0}});
+emit("step.ended",{finish:"tool-calls"});
+const next={assistantMessageID:"msg_next"};
+emit("step.started",{...next,model:{id:"gpt-5"}});
+emit("step.ended",{...next,finish:"tool-calls"});
+emit("tool.input.started",{...next,id:"retry",name:"shell"});
+emit("tool.called",{...next,id:"retry",input:{command:"node --check model.js"}});
+emit("step.started",{assistantMessageID:"msg_done",model:{id:"gpt-6"}});
+emit("tool.success",{...next,id:"retry",metadata:{exit:1}});
+emit("text.ended",{assistantMessageID:"msg_done",text:"Checked."});
+emit("step.ended",{assistantMessageID:"msg_done",finish:"stop"});
+deliver("msg_file",{type:"user",payload:{files:[{name:"demo.js"}]}},"ses_file");
+emit("step.started",{sessionID:"ses_file"});
+emit("step.ended",{sessionID:"ses_file",finish:"stop"});
+const session={get:({sessionID:id})=>({id,projectID:location.project.id,location,parentID:id===child?sessionID:undefined})};
+const dispose=attachV2({location,session,event:{subscribe:()=>events}},directory);
+await dispose();
+""")
+        self.assertNotIn('omitme',str(rows))
+        main=[x for x in rows if x['session']=='ses_main']
+        self.assertEqual([(x['event'],x['turn']) for x in main],[(k,'msg_real') for k in ('start','tool','tool','stop')])
+        self.assertEqual(main[0]['prompt'],'Verify this.')
+        self.assertEqual([x['code'] for x in main[1:-1]],[0,1])
+        self.assertEqual((main[2]['model'],main[-1]['model']),('gpt-5','gpt-6'))
+        self.assertTrue(main[-1]['reply'] and main[-1]['background'])
+        child=[x for x in rows if x['session']=='ses_child']
+        self.assertEqual([(x['event'],x['turn']) for x in child],[('start','msg_child'),('stop','msg_child')])
+        self.assertEqual((child[0]['parent'],child[0]['parentTurn']),('ses_main','msg_real'))
+        self.assertEqual([(x['event'],x['turn']) for x in rows if x['session']=='ses_file'],
+                         [('start','msg_file'),('stop','msg_file')])
     def install_db(self):
         self.path=self.org.roots(r)['opencode']
         self.path.parent.mkdir(parents=True,exist_ok=True)
@@ -171,7 +300,10 @@ class OpenCode(unittest.TestCase):
         for sql in ("UPDATE session_v2 SET fork_session_id='other'","UPDATE session_v2 SET time_idle=NULL",
                     "UPDATE session_message SET type='synthetic' WHERE seq=3","UPDATE session_part SET ordinal=4 WHERE ordinal=1",
                     "UPDATE session_part SET call_id='bad' WHERE type='tool'","DELETE FROM session_message WHERE type='idle'",
-                    "UPDATE session_part SET data=replace(data,'shell','subagent') WHERE type='tool'"):
+                    "UPDATE session_part SET data=replace(data,'shell','subagent') WHERE type='tool'",
+                    "UPDATE session_message SET data=json_set(data,'$.ignored',1) WHERE type='user'",
+                    "UPDATE session_part SET data=json_set(data,'$.ignored',1) WHERE type='tool'",
+                    "UPDATE session_part SET data=json_set(data,'$.state.content[0].synthetic',1) WHERE type='tool'"):
             with self.subTest(sql=sql):
                 path.write_bytes(raw)
                 with contextlib.closing(sqlite3.connect(path)) as db:

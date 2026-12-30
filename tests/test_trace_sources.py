@@ -406,6 +406,25 @@ class Kimi(ReaderCase):
         self.jobs.poll()
         self.assertEqual(count,len(list((r.HOME/'links').glob('*.json'))))
         with self.assertRaises(ValueError):self.adapter.read(r,link,path,r.accepts_directory)
+    def test_kimi_hidden_parts_do_not_reappear_on_original_read(self):
+        wire,link=self.install('kimi-cli')
+        path=self.adapter.resolve(r,link,r.accepts_directory)
+        rows=kimi_wire(r.ROOT)
+        rows[3]['input']+=[dict(type='text',synthetic=True,text='omitme'),dict(type='text',ignored=True,text='omitme')]
+        rows.insert(-2,dict(type='context.append_loop_event',agentId='main',event=dict(type='content.part',turnId='0',
+                           step=2,part=dict(type='text',text='omitme',ignored=True))))
+        wire.write_bytes(encoded(rows))
+        _,_,raw=self.adapter.read(r,link,path,r.accepts_directory)
+        self.assertNotIn(b'omitme',raw)
+        self.assertIn(b'Check the parser test',raw)
+        self.assertIn(b'verified the result',raw)
+        for i,field in [(3,'synthetic'),(3,'ignored'),(6,'ignored')]:
+            with self.subTest(i=i,flag=field):
+                rows=kimi_wire(r.ROOT)
+                rows[i][field]=True
+                wire.write_bytes(encoded(rows))
+                with self.assertRaises(ValueError):self.adapter.read(r,link,path,r.accepts_directory)
+
     def test_app_refuses_incomplete_mixed_or_replaced_original(self):
         wire,link=self.install('kimi-app')
         path=self.adapter.resolve(r,link,r.accepts_directory)
@@ -439,6 +458,16 @@ class ZCode(ReaderCase):
                 db.commit()
         self.change=change
         self.read=lambda:self.adapter.read(r,self.link,self.path,r.accepts_directory)
+    def test_ignored_message_or_reply_cannot_become_visible(self):
+        self.jobs.poll()
+        self.link,=self.api.closed_sessions(r)
+        self.read()
+        for table,where in [('message',"id='m0'"),('message',"id='m3'"),('part',"message_id='m3'")]:
+            with self.subTest(table=table,where=where):
+                self.change(f"UPDATE {table} SET data=json_set(data,'$.ignored',1) WHERE {where}")
+                with self.assertRaises(ValueError):self.read()
+                self.change(f"UPDATE {table} SET data=json_remove(data,'$.ignored') WHERE {where}")
+
     def test_late_stop_binding_and_stable_selected_digest(self):
         self.change("UPDATE turn_usage SET status='running',completed_at=NULL")
         self.assertTrue(self.jobs.poll())

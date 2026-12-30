@@ -154,6 +154,158 @@ class Apps(unittest.TestCase):
                 'node --test exit=? tool_error=1 · 工具错误，未确认测试执行','node --test exit=? tool_error=0'])
         self.assertNotIn('42.',r.git('log','--format=%B','main'))
 
+    def kimi_wire(self):
+        reader=sources.Reader(r,r.HOME/'client')
+        base=reader.paths['kimi-cli']
+        folder=base/'sessions'/'fixture'
+        wire=folder/'agents/main/wire.jsonl'
+        wire.parent.mkdir(parents=True)
+        r.write(base/'session_index.jsonl',dict(sessionId='fixture',sessionDir=str(folder),workDir=str(r.ROOT)))
+        now=int(time.time()*1000)+50
+        def append(path,*rows):
+            with path.open('a') as f:
+                for row in rows:f.write(json.dumps(dict(row,time=now))+'\n')
+            os.utime(path,(now/1000,now/1000))
+        prompt=dict(type='turn.prompt',turnId=0,agentId='main',origin=dict(kind='user'),input='First request')
+        end=dict(type='turn.ended',agentId='main',turnId='0',reason='completed')
+        return reader,wire,append,prompt,end
+
+    def test_kimi_auxiliary_input_preserves_active_turn_and_child(self):
+        home=r.HOME/'client'
+        reader,wire,append,prompt,end=self.kimi_wire()
+        append(wire,prompt)
+        reader.poll()
+        task=r.fingerprint('fixture|0')
+        before=r.relationship(task)
+        append(wire,dict(prompt,origin=dict(kind='system'),input='omit same turn'),dict(end,origin=dict(kind='system')),
+               dict(prompt,turnId=1,origin=dict(kind='system'),input='omit automatic'),dict(end,turnId=1),
+               dict(prompt,turnId=2,agentId='worker',input='omit wrong agent'))
+        self.assertFalse(reader.poll())
+        self.assertEqual(r.relationship(task),before)
+        self.assertEqual(r.read(r.HOME/'prompt.json')['task'],task)
+        self.assertEqual(reader.state['kimi-cli']['files'][sources.key(wire)]['turn'],0)
+        child=wire.parents[1]/'worker/wire.jsonl'
+        child.parent.mkdir()
+        append(child,dict(prompt,agentId='worker',origin=dict(kind='system'),input='omit delegation'))
+        loop=dict(type='context.append_loop_event',agentId='main')
+        append(wire,dict(loop,event=dict(type='tool.call',toolCallId='c',name='Bash',args=dict(command='node --test'))))
+        sources.Reader(r,home).poll()
+        branch='branch-'+sources.key('fixtureworker')
+        self.assertEqual(r.relationship(r.fingerprint(branch+'|0'))['parent_round'],task)
+        mixed=[dict(type='image',text='omit attachment'),dict(type='text',text='Next request')]
+        append(wire,dict(loop,event=dict(type='tool.result',toolCallId='c',result=dict(exitCode=0))),end,
+               dict(type='turn.prompt',origin=dict(kind='user'),turnId=3,input=mixed))
+        sources.Reader(r,home).poll()
+        self.assertTrue(r.relationship(task)['closed'])
+        self.assertEqual([e['round'] for e in report.history(r) if e['action']=='test'],[task])
+        self.assertEqual(r.read(r.HOME/'prompt.json')['task'],r.fingerprint('fixture|3'))
+        append(wire,dict(type='turn.prompt',turnId=4,input='omit unknown origin'))
+        sources.Reader(r,home).poll()
+        self.assertEqual(r.relationship(r.fingerprint('fixture|4'))['prompt_reason'],'unavailable')
+        self.assertIn('Next request',r.git('log','--format=%B','main'))
+        self.assertNotIn('omit',r.git('log','--format=%B','main'))
+        self.assertNotIn('omit',reader.path.read_text())
+        self.assertFalse(sources.Reader(r,home).poll())
+
+    def test_kimi_automatic_tools_do_not_steal_a_user_turn_or_a_pending_result(self):
+        reader,wire,append,prompt,end=self.kimi_wire()
+        def call(cid,**kwargs):
+            return dict(type='context.append_loop_event',event=dict(type='tool.call',toolCallId=cid,
+                        name='Bash',args=dict(command='node --test'),**kwargs))
+        def result(cid,code,**kwargs):
+            return dict(type='context.append_loop_event',event=dict(type='tool.result',toolCallId=cid,
+                        result=dict(exitCode=code),**kwargs))
+        append(wire,prompt,call('old'),dict(prompt,turnId=1,origin=dict(kind='system'),input='omit automatic'))
+        reader.poll()
+        append(wire,call('implicit'),result('implicit',9),call('explicit',turnId='1'),result('explicit',9),
+               result('old',9,turnId=1),result('old',2),dict(end,turnId='1'),
+               call('normal'),result('normal',0),end)
+        sources.Reader(r,r.HOME/'client').poll()
+        task=r.fingerprint('fixture|0')
+        self.assertEqual([(e['round'],e['result']) for e in report.history(r) if e['action']=='test'],
+                         [(task,'node --test exit=2'),(task,'node --test exit=0')])
+        self.assertFalse(r.relationship(r.fingerprint('fixture|1')))
+        self.assertTrue(r.relationship(task)['closed'])
+        self.assertNotIn('omit',reader.path.read_text())
+
+    def test_kimi_late_automatic_calls_do_not_move_the_user_cursor(self):
+        reader,wire,append,prompt,end=self.kimi_wire()
+        def auto(t):return dict(prompt,origin=dict(kind='system'),turnId=t,input='omit automatic')
+        def loop(kind,call,**kw):return dict(type='context.append_loop_event',agentId='main',
+                                            event=dict(type='tool.'+kind,toolCallId=call,**kw))
+        def begin(call,**kw):return loop('call',call,name='Bash',args=dict(command='node --test'),**kw)
+        def result(call,code):return loop('result',call,result=dict(exitCode=code))
+        append(wire,prompt,begin('before'),auto('aux-1'),auto('aux-2'))
+        reader.poll()
+        append(wire,begin('wrong',turnId='aux-1'),result('wrong',9),dict(end,turnId='aux-2'),
+               begin('implicit'),result('implicit',9),begin('user',turnId='0'),result('user',0),
+               dict(end,turnId='aux-1'),begin('late',turnId='aux-1'),result('late',9),result('before',1),
+               begin('ok'),result('ok',0),end)
+        sources.Reader(r,r.HOME/'client').poll()
+        task=r.fingerprint('fixture|0')
+        self.assertEqual([e.get('result') for e in report.history(r)],
+                         [None,'node --test exit=0','node --test exit=1','node --test exit=0'])
+        self.assertTrue(r.relationship(task)['closed'])
+        self.assertEqual(r.read(r.HOME/'current'/r.fingerprint('kimi|fixture'))['round'],task)
+        self.assertNotIn('aux-',reader.path.read_text())
+        self.assertFalse(r.relationship(r.fingerprint('fixture|aux-1')))
+        append(wire,dict(prompt,turnId='aux-1'),begin('reuse',turnId='aux-1'),result('reuse',0))
+        sources.Reader(r,r.HOME/'client').poll()
+        self.assertEqual(report.history(r)[-1]['result'],'node --test exit=0')
+        self.assertEqual(report.history(r)[-1]['round'],r.fingerprint('fixture|aux-1'))
+
+    def test_kimi_other_agent_cannot_consume_or_create_a_tool_call(self):
+        reader,wire,append,prompt,end=self.kimi_wire()
+        call=dict(type='tool.call',toolCallId='tc',name='Bash',args=dict(command='node --test'))
+        wrong=dict(type='tool.result',toolCallId='tc',result=dict(exitCode=9))
+        loop=dict(type='context.append_loop_event')
+        append(wire,prompt,dict(loop,event=call),dict(loop,agentId='worker',event=wrong),
+               dict(loop,event=dict(wrong,agentId='worker')),dict(loop,event=dict(wrong,ignored=True)),
+               dict(loop,synthetic=True,event=wrong),dict(loop,event=dict(wrong,result=dict(exitCode=0))),
+               dict(loop,agentId='worker',event=call),dict(loop,event=wrong),end)
+        reader.poll()
+        self.assertEqual([e['result'] for e in report.history(r) if e['action']=='test'],['node --test exit=0'])
+
+    def test_kimi_mixed_history_preserves_late_known_and_unseen_real_calls(self):
+        reader,wire,append,prompt,end=self.kimi_wire()
+        rows=[prompt,end,dict(prompt,turnId=1,synthetic=True),dict(end,turnId=1)]
+        for turn in ('0','1','unseen'):
+            rows.extend([dict(type='context.append_loop_event',event=e) for e in (
+                dict(type='tool.call',turnId=turn,toolCallId=turn,name='Bash',args=dict(command='node --test')),
+                dict(type='tool.result',turnId=turn,toolCallId=turn,result=dict(exitCode=0)))])
+        append(wire,*rows)
+        reader.poll()
+        self.assertEqual([e['round'] for e in report.history(r) if e['action']=='test'],
+                         [r.fingerprint('fixture|'+turn) for turn in ('0','unseen')])
+
+    def test_kimi_reauthorization_discards_both_turns_and_late_results(self):
+        reader,wire,append,prompt,end=self.kimi_wire()
+        loop=dict(type='context.append_loop_event')
+        append(wire,prompt,dict(loop,event=dict(type='tool.call',toolCallId='old',name='Bash',args=dict(command='node --test'))),
+               dict(prompt,turnId='automatic',synthetic=True))
+        reader.poll()
+        state=reader.state['kimi-cli']
+        self.assertIn('ignored_turns',state['files'][sources.key(wire)])
+        self.assertNotIn('automatic',reader.path.read_text())
+        r.write(r.HOME/'sources.enabled',dict(kimi=state['since']+1))
+        append(wire,dict(loop,event=dict(type='tool.result',toolCallId='old',result=dict(exitCode=9))),end)
+        with patch.object(r,'record') as record:
+            self.assertFalse(reader.poll())
+            record.assert_not_called()
+        cursor=state['files'][sources.key(wire)]
+        self.assertFalse({'pending','turn','ignored_turns'} & cursor.keys())
+
+    def test_kimi_explicitly_hidden_input_parts_do_not_replace_the_user_text(self):
+        reader,wire,append,prompt,end=self.kimi_wire()
+        hidden=[dict(type='text',text='omit detail',synthetic=True),dict(type='text',text='omit context',ignored=True)]
+        append(wire,dict(prompt,input=hidden+[dict(type='text',text='First request')]),
+               dict(prompt,turnId=1,input=hidden),dict(end,turnId=1),end)
+        reader.poll()
+        self.assertEqual([e['round'] for e in report.history(r)],[r.fingerprint('fixture|0')])
+        self.assertIn('First request',r.git('log','--format=%B','main'))
+        self.assertNotIn('omit',r.git('log','--format=%B','main'))
+        self.assertTrue(r.relationship(r.fingerprint('fixture|0'))['closed'])
+
     def zcode_database(self):
         reader=sources.Reader(r,r.HOME/'client')
         path=reader.paths['zcode']
@@ -220,6 +372,54 @@ class Apps(unittest.TestCase):
         head=r.head()
         sources.Reader(r,r.HOME/'client').poll()
         self.assertEqual(head,r.head())
+
+    def test_zcode_promoted_and_direct_inputs_reject_conflicting_message_evidence(self):
+        reader,db,now=self.zcode_database()
+        db.execute('alter table turn_usage add column completed_at')
+        db.execute('alter table turn_usage add column status')
+        for i,turn in enumerate(('automatic','assistant','synthetic','direct','partial','outside','ignored','legacy','user')):
+            data=dict(role='assistant' if turn=='assistant' else 'user',
+                      anchor=dict(turnId=turn,origin='system' if turn=='automatic' else 'realUser'),
+                      synthetic=turn in ('synthetic','direct'),contextSnapshot=dict(envInfo=dict(cwd=str(r.ROOT))),
+                      metadata=dict(conversationInputIntent=dict(text='omit direct',kind='sendText')))
+            if turn=='partial':data=dict(anchor=dict(origin='synthetic'))
+            if turn=='ignored':data['ignored']=True
+            if turn=='outside':
+                data['contextSnapshot']['envInfo']['cwd']=str(r.ROOT.parent)
+                db.execute('insert into tool_usage values(?,?,?,?,?,?)',('z',turn,'tc',now+1,9,'Bash'))
+                db.execute('insert into part values(?,?)',('z',json.dumps(dict(callID='tc',state=dict(input=dict(command='node --test'))))))
+            if turn=='legacy':data=dict(role='user',contextSnapshot=data['contextSnapshot'])
+            db.execute('insert into message values(?,?,?)',(turn,'z',json.dumps(data)))
+            db.execute('insert into turn_usage values(?,?,?,?,?,?)',('z',turn,turn,now+i,now+i+1,'completed'))
+            if turn!='direct':
+                text=turn if turn in ('legacy','user') else 'omit '+turn
+                db.execute('insert into session_input values(?,?,?,?,?)',('z',turn,'sendText','promoted',json.dumps(dict(text=text))))
+        db.commit()
+        reader.poll()
+        self.assertEqual([e['round'] for e in report.history(r)],[r.fingerprint('z|'+turn) for turn in ('legacy','user')])
+        self.assertTrue(r.relationship(r.fingerprint('z|user'))['closed'])
+        self.assertNotIn('original',r.relationship(r.fingerprint('z|legacy')))
+        self.assertNotIn('omit',r.git('log','--format=%B','main'))
+        self.assertFalse(sources.Reader(r,r.HOME/'client').poll())
+
+    def test_zcode_child_and_tool_evidence_survive_automatic_input(self):
+        reader,db,now=self.zcode_database()
+        db.execute('insert into session values(?,?,?,?,?)',('child',str(r.ROOT),'z','subagent_child',now))
+        for sid,turn in (('z','start'),('z','automatic'),('child','work')):
+            db.execute('insert into turn_usage values(?,?,?,?)',(sid,turn,turn,now))
+            db.execute('insert into session_input values(?,?,?,?,?)',(sid,turn,'sendText','promoted',json.dumps(dict(text=turn))))
+            if turn!='start':
+                db.execute('insert into message values(?,?,?)',(turn,sid,json.dumps(dict(role='user',synthetic=True))))
+        for sid,turn,code in (('child','work',0),('z','automatic',9),('z','start',9)):
+            db.execute('insert into tool_usage values(?,?,?,?,?,?)',(sid,turn,turn,now+1,code,'Bash'))
+            part=dict(callID=turn,synthetic=turn=='start',state=dict(input=dict(command='node --test')))
+            db.execute('insert into part values(?,?)',(sid,json.dumps(part)))
+        db.commit()
+        reader.poll()
+        child=r.fingerprint('child|work')
+        self.assertEqual(r.relationship(child)['parent_round'],r.fingerprint('z|start'))
+        self.assertEqual([(e['action'],e['round']) for e in report.history(r)],
+                         [('prompt',r.fingerprint('z|start')),('subagent',child),('test',child)])
 
     def test_zcode_promoted_turn_preserves_legacy_cursor_and_opt_in(self):
         reader,db,now=self.zcode_database()

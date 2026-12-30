@@ -3,9 +3,11 @@ import base64,hashlib,html,json
 
 esc=html.escape
 NAMES={'external':'外部工具','codex':'Codex','deepseek':'DeepSeek','claude':'Claude','kimi':'Kimi','zcode':'ZCode','gemini':'Gemini',
+       'background':'Codex 后台',
        'opencode':'OpenCode','antigravity':'Antigravity','filesystem':'文件监听','other':'其他任务','manual':'手动',
        'git':'Git 补录','note':'说明','request':'需求补录','backup':'历史备份'}
 ACTIONS={'boundary':'清理衔接点','delegation-pending':'上游未确认','prompt':'收到需求','subagent':'子代理事件','test':'验证',
+         'suggestion':'后台跟进建议',
          'edit':'编辑','shell':'终端改动','change':'文件变化','checkpoint':'检查点','gap':'其他任务 · 已隐藏'}
 EDGES={'root':'主会话','unknown':'角色未确认','call':'跨客户端调用','native':'原生子代理','declared':'指定接力',
        'candidate':'候选上游 · 未合并','unresolved':'上游未确认'}
@@ -76,7 +78,7 @@ def connections(graph):
 def activity(events,data):
     graph=data['collaboration']
     parts=[]
-    actors=list(dict.fromkeys(e['source'] for e in events if not e.get('unconfirmed')))
+    actors=list(dict.fromkeys(e['source'] for e in events if not e.get('unconfirmed') and e['source']!='background'))
     if not actors:return '<p class="empty">暂无可显示的步骤。</p>'
     order={key:i for i,key in enumerate(actors)}
     parts.append(f'<div class="matrix" style="--steps:{len(events)}">')
@@ -86,7 +88,7 @@ def activity(events,data):
     for agent,row in order.items():
         parts.append(f'<button class="lane" data-agent="{esc(agent)}" style="grid-row:{row+2}">{label(agent)}</button>')
     for n,e in enumerate(events,1):
-        if e.get('unconfirmed'):continue
+        if e.get('unconfirmed') or e['source']=='background':continue
         row=order[e['source']]
         desc=ACTIONS.get(e['action'],'其他事件')
         cells='edit' if e['files'] else 'event'
@@ -210,6 +212,7 @@ def articles(events,data,task_data,*,local=False):
         changed=' data-change' if e['files'] else ''
         source=esc(e['source'])
         task_id=esc(selected.get(n,'hidden' if e.get('unconfirmed') else 'unassigned'))
+        if source=='background':task_id='background'
         parts.append(f'<article id="s{n}" tabindex="-1" data-step="{n}" data-task="{task_id}" data-kind="{kind}" data-version="{version}" data-source="{source}"{changed}>'
                      f'<div><small>#{n:02} · V{version:02}　<time>{esc(e["utc"])}</time></small><h3>{label(e["source"])}　<span class="role">{mode}</span></h3>')
         if e.get('session'):parts.append(f'<small>会话 {esc(e["session"])}</small>')

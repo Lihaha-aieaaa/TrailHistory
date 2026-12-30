@@ -289,7 +289,7 @@ class Segments(unittest.TestCase):
         r.write(r.HOME/'candidates.json',indexes)
         r.write(r.HOME/'verified-results.json',{e['commit']:e['round'] for e in old[-3:]})
         r.write(r.HOME/'association.json',dict(checked=2,after=self.head,offset=777))
-        r.write(r.HOME/'sources.json',{'kimi-cli':dict(since=1,files={'key':dict(offset=400,pending='old',turn='past')})})
+        r.write(r.HOME/'sources.json',{'kimi-cli':dict(since=1,files={'key':dict(offset=400,pending='old',turn='past',ignored_turns=[['aux',True]])})})
         r.write(r.HOME/'calls.json',{'pending':'outdated'})
         self.apply(6,6)
         events=report.history(r)

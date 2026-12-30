@@ -46,6 +46,15 @@ def _inspect(r,totals=None):
     _check_repo(r,home/'history.git')
     if backup.exists():_check_repo(r,backup/'history.git')
     base,rows=r.extension('segments').history(r)
+    # Classify only the display rows. Rebuilds always use the untouched Git
+    # records below, and a changed classification invalidates the preview.
+    links={}
+    for v in rows:
+        if v.source=='codex' and v.action=='prompt':r.relationship(v.turn,cache=links)
+    suggestions=r.extension('report').suggestion_turns(r,links,steps=(base,rows))
+    def display(n,v):
+        if v.turn in suggestions:return dict(n=n,time=v.time,source='background',action='suggestion')
+        return dict(n=n,time=v.time,source=v.source,action=v.action if v.action in VISIBLE_ACTIONS else 'event')
     latest=rows[-1] if rows else base
     head=latest.sha
     active=not r.CFG.get('archived')
@@ -54,7 +63,7 @@ def _inspect(r,totals=None):
     if totals is None:totals=r.extension('storage').usage(home,MEASURE)
     state=dict(project=str(r.ROOT),store_id=_store_id(r),head=head,steps=len(rows),local=local,synced=synced,
                generation=r.read(home/'trimmed.json',{}).get('generation',0),
-               rows=[dict(n=i,time=v.time,source=v.source,action=v.action if v.action in VISIBLE_ACTIONS else 'event') for i,v in enumerate(rows,1)],
+               rows=[display(i,v) for i,v in enumerate(rows,1)],
                archive_bytes=sum(totals.get(name,0) for name in STATE),
                backup_bytes=totals.get('undo-clear',0),backup=info.get('previous'),
                can_undo=info.get('baseline')==head and not any((home/k).exists() for k in

@@ -690,6 +690,8 @@ WEB={
     '历史备份':('History backup', '歷史備份'),
     '上游未确认':('Unverified parent', '上游未確認'),
     '收到需求':('Request received', '收到需求'),
+    'Codex 后台':('Codex background','Codex 背景'),
+    '后台跟进建议':('Background suggestion','背景接續建議'),
     '子代理事件':('Subagent event', '子代理事件'),
     '验证':('Check', '驗證'),
     '编辑':('Edit', '編輯'),

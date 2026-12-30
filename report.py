@@ -28,6 +28,57 @@ def matches(changes):
         if len(names)==len(targets)==1:pairs[names[0]]=targets[0]
     return count,pairs
 
+def suggestion_turns(r,links,*,isolated=None,steps=None,complete=False):
+    """Require a lone empty prompt and no related turns, including metadata-only receipts.
+
+    Timeline callers pass the result of their existing Git walk. Link-only
+    views already have the complete project index and need only Git headers.
+    Never read a command, prompt body or client log for this classification.
+    """
+    if isolated is None:
+        candidate=r.extension('adapters').suggestion_candidate
+        isolated={key for key,link in links.items() if candidate(link)}
+        if not isolated:return set()
+        if steps is None:
+            try:steps=r.extension('segments').history(r,for_removal=False)
+            except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired):return set()
+        base,rows=steps
+        previous=base.tree if base else None
+        hits=set()
+        for row in rows:
+            if row.turn in isolated:
+                if row.turn in hits or row.source!='codex' or row.action!='prompt' or row.tree!=previous:
+                    isolated.discard(row.turn)
+                hits.add(row.turn)
+            previous=row.tree
+        isolated.intersection_update(hits)
+    if isolated and not complete:
+        # A stop, withheld prompt or child may have no Git commit. Read
+        # only the additional link records, using the same project cache.
+        for path in (r.HOME/'links').glob('*.json'):
+            if path.stem not in links:r.relationship(path.stem,cache=links)
+    if not isolated:return set()
+    sessions=collections.Counter()
+    related=set()
+    possible=set()
+    for link in links.values():
+        sessions[link.get('session')]+=1
+        related.add(link.get('parent'))
+        possible.add(link.get('candidate_parent_session'))
+        isolated.discard(link.get('parent_round'))
+        isolated.discard(link.get('candidate_parent_round'))
+    for call in r.cached(r.HOME/'calls.json',{}).values():
+        if not isinstance(call,dict):continue
+        for side in ('parent','child'):
+            if isinstance(call.get(side),str):isolated.discard(call[side])
+    return {key for key in isolated if (sid:=links[key]['session']) not in related and sessions[sid]==1
+            and r.fingerprint(sid) not in possible}
+
+def is_suggestion(r,link):
+    """Recheck a direct lookup or old form before treating a turn as a user request."""
+    if not r.extension('adapters').suggestion_candidate(link):return False
+    return bool(suggestion_turns(r,{link['round']:link}))
+
 def history(r,*,local=False,timeline=False,links=None,baseline=None):
     signals=r.extension('events')
     originals=r.extension('originals')
@@ -41,6 +92,8 @@ def history(r,*,local=False,timeline=False,links=None,baseline=None):
     rows=r.git('log','--reverse','--format=%x1e%H %P%x09%T%x09%at%x09%s%x1d',
                '--raw','--no-abbrev','-z','--no-renames','main').split('\x1e')
     events=[]
+    candidates={}
+    catalog=r.extension('adapters')
     if links is None:links={}
     for row in rows:
         if not row:continue
@@ -69,6 +122,9 @@ def history(r,*,local=False,timeline=False,links=None,baseline=None):
                 files.append(change+'\t'+name)
                 if change!='M':delta.append((name,change,before,after))
         link=r.relationship(turn,cache=links)
+        if (source=='codex' and action=='prompt' and len(parent)==1 and not changes.strip('\0\n')
+                and catalog.suggestion_candidate(link)):
+            candidates[turn]=len(events)
         label=link.get('group','')
         metadata=dict(commit=sha,parent=parent[0] if parent else None,tree=tree,capture=capture,
                 parent_capture=('partial' if parent[0] in partial_commits else 'complete') if parent else None,
@@ -90,7 +146,6 @@ def history(r,*,local=False,timeline=False,links=None,baseline=None):
                 metadata['moved_count']=len(pairs)
                 if timeline:metadata['moves']=pairs
         if local and timeline and link.get('agent')==source:
-            catalog=r.extension('adapters')
             if link.get('edge')=='call' and link.get('client_mode') in ('cli','desktop/IDE','kimi-cli','kimi-app'):
                 metadata['client_mode']=link['client_mode']
             if value:=catalog.turn_model(link):metadata['reported_model']=value
@@ -111,6 +166,15 @@ def history(r,*,local=False,timeline=False,links=None,baseline=None):
             else:result_fields(r,signals,metadata,detail,corrections.get(sha))
         metadata['attribution']='unknown' if metadata['files'] else 'not_applicable'
         events.append(metadata)
+    if candidates:
+        # One link can cover several steps. Only an isolated, empty prompt
+        # qualifies. Do not mutate the links used for capture or renumber Git.
+        counts=collections.Counter(e['round'] for e in events)
+        for turn in suggestion_turns(r,links,isolated={key for key in candidates if counts[key]==1}):
+            e=events[candidates[turn]]
+            for field in ('reported_model','step_model','prompt_reason'):e.pop(field,None)
+            e.update(source='background',trigger='background',action='suggestion',round='local',
+                     trace=None,session=None,edge=None,confidence=None)
     if legacy:
         # Only old test commits which lack a status in their subject need a body.
         # Use stdin to keep long histories below the Windows command-line limit.
@@ -193,7 +257,7 @@ def selection(r,events,group=None,task_id=None):
     for n in range(start,max(chosen)+1):
         e=events[n-1]
         names={p.partition('\t')[2] for p in e['files']}
-        if n in chosen:
+        if n in chosen or (e['source']=='background' and e['action']=='suggestion' and not e['files']):
             # A later diff can disclose another task's text, even as unchanged context.
             rows.append(dict(e,patch_omitted='interleaved_file') if names & foreign else e)
         else:

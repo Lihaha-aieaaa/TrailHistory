@@ -56,7 +56,7 @@ def decode_v2(log,unique):
             require(not idle and msg['outcome']=='succeeded')
             idle=True
             continue
-        require(not any(msg.get(k) for k in ('synthetic','summary','error','compaction','revert')))
+        require(not any(msg.get(k) for k in ('synthetic','ignored','summary','error','compaction','revert')))
         if role=='user':
             require(idle and not msg.get('files') and isinstance(msg.get('text'),str))
             idle=False
@@ -68,10 +68,12 @@ def decode_v2(log,unique):
             item=json.loads(body,object_pairs_hook=unique)
             require(item['type']==kind and kind in ('text','reasoning','tool'))
             if kind=='tool':
+                require(not item.get('synthetic') and not item.get('ignored'))
                 state=item['state']
                 require(item['id']==cid and item['name']!='subagent' and state['status']=='completed')
                 content=state['content']
-                require(isinstance(content,list) and all(p['type']=='text' and isinstance(p['text'],str) for p in content))
+                require(isinstance(content,list) and all(p['type']=='text' and isinstance(p['text'],str)
+                        and not p.get('synthetic') and not p.get('ignored') for p in content))
                 item=dict(type='tool',tool=item['name'],callID=cid,state=dict(status='completed',
                           input=state['input'],output=''.join(p['text'] for p in content)))
             items.append(item)
@@ -81,7 +83,7 @@ def decode_v2(log,unique):
 def decode_v1(log,unique):
     for mid,(raw,parts) in log.items():
         msg=json.loads(raw,object_pairs_hook=unique)
-        require(not any(msg.get(k) for k in ('synthetic','summary','error','compaction','revert')))
+        require(not any(msg.get(k) for k in ('synthetic','ignored','summary','error','compaction','revert')))
         yield mid,msg['role'],msg,(json.loads(body,object_pairs_hook=unique) for _,_,body in sorted(parts))
 
 def project(r,link,log,cwd,unique):

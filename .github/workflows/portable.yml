@@ -52,10 +52,7 @@ jobs:
           test_model_evidence test_draft_models test_associations test_discussion test_discussion_clients test_vault test_vault_jobs test_reader_turns
           test_segments.Segments.test_discussion_pointers_follow_kept_steps_and_expire_on_clear
           test_projects.Projects.test_parallel_names_and_identical_turns_use_distinct_project_codes
-          test_sources.Apps.test_kimi_model_on_step_end_no_new_steps_or_inferred_names
-          test_sources.Apps.test_kimi_generated_turn_is_not_a_scope_for_a_preference
           test_segments.Segments.test_trim_downgrades_session_preference_to_step_without_resurrecting_it
-          test_sources.Apps.test_zcode_long_turn_arrives_after_live_tool
           test_segments.Segments.test_kept_model_steps_follow_rewritten_shas_only
           test_segments.Segments.test_removed_receipt_is_not_still_the_model_of_an_unlabelled_step
           test_invocations.Invocations.test_receipts_preserve_raw_edges_and_follow_prompt_removal

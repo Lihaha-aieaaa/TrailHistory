@@ -214,6 +214,8 @@ def save(r,request):
                 if client not in catalog.names() or task=='local':raise ValueError()
                 link=r.relationship(task)
                 if not eligible(link,client,action):raise ValueError()
+                if client=='codex' and action=='prompt' and r.extension('report').is_suggestion(r,link):
+                    return dict(status='stale')
                 if catalog.model(catalog.step_model(link,sha) or catalog.turn_model(link)):return dict(status='stale')
                 if turn or session:
                     if not reusable(link,catalog) or (session and not session_key(link,catalog)):return dict(status='stale')

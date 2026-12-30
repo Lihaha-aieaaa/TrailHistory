@@ -239,8 +239,12 @@ def closed_sessions(r,skipped=None):
             invalid.add(key)
         if (stamp,not row.get('closed'))>(previous.get('time',0),not previous.get('closed')):
             latest[key]=row
+    # Open turns can never be sent. Only the optional diagnostics need
+    # to distinguish a background suggestion from a conversation in progress.
+    suggestions=r.extension('report').suggestion_turns(r,cache,complete=True) if skipped is not None else set()
     result=[]
     for key,row in latest.items():
+        if row['round'] in suggestions:continue
         agent=key[0]
         if agent in ('kimi','zcode') and readers is None:
             try:readers=r.extension('client_access').readers(r)

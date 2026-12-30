@@ -28,7 +28,8 @@ const recorder=join(directory,"recorder.py");
 const disabled=()=>["uninstalled","maintenance"].some(name=>existsSync(join(directory,name)));
 const sessionId=v=>typeof v==="string" && /^ses_[A-Za-z0-9_-]{1,90}$/.test(v);
 const messageId=v=>typeof v==="string" && /^msg_[A-Za-z0-9_-]{1,90}$/.test(v);
-const visible=p=>p.type==="text" && !p.synthetic && !p.ignored && typeof p.text==="string";
+const hidden=p=>p?.synthetic || p?.ignored;
+const visible=p=>p.type==="text" && !hidden(p) && typeof p.text==="string";
 function read(name){return JSON.parse(readFileSync(join(directory,name),"utf8"))}
 
 function connect(cwd,project,schema){
@@ -126,12 +127,22 @@ export function attach({directory:cwd},project){
     if(!sessionId(id) || m?.role!=="user" || m.sessionID!==id || !messageId(m.id))return;
     const prior=sessions.get(id);
     if(prior?.turn===m.id)return;
+    // Some hooks supply parts before their route IDs. Honor an explicit
+    // automatic marker there, but only read text with both IDs verified.
+    const parts=Array.isArray(out.parts) ? out.parts.filter(p=>p && (p.sessionID==null || p.sessionID===id)
+                                                          && (p.messageID==null || p.messageID===m.id)) : undefined;
+    if(parts && out.parts.length && !parts.length)return;
+    const automatic=hidden(m) || (parts?.length && parts.every(p=>hidden(p) || (p.type==="compaction" && p.auto===true)));
+    // A child can receive its task as synthetic input, even before its parent
+    // is reported. Never let it replace a real turn awaiting session.updated.
+    if(automatic && (prior?.turn || (prior?.bound && !prior.parent)))return;
     if(prior?.started)send(prior,"interrupt");
     const s=remember(sessions,id,{id,bound:prior?.bound,parent:prior?.parent,turn:m.id,
                                  model:m.model?.modelID,seen:new Set()});
-    if(!s.parent && Array.isArray(out.parts)){
-      const parts=out.parts.filter(p=>p.sessionID===id && p.messageID===m.id && visible(p));
-      if(parts.reduce((n,p)=>n+p.text.length,0)<=8000)s.prompt=parts.map(p=>p.text).join("");
+    if(automatic)s.childOnly=true;
+    else if(!s.parent && parts){
+      const text=parts.filter(p=>p.sessionID===id && p.messageID===m.id && visible(p));
+      if(text.reduce((n,p)=>n+p.text.length,0)<=8000)s.prompt=text.map(p=>p.text).join("");
     }
     // A resumed session reports its parent and project after chat.message.
     return start(s);
@@ -174,7 +185,7 @@ export function attach({directory:cwd},project){
         sessions.delete(id);
         return;
       }
-      if(!s)s=remember(sessions,id,{id});
+      if(!s || (s.childOnly && !info.parentID))s=remember(sessions,id,{id});
       s.parent=info.parentID ?? undefined;
       s.bound=true;
       return start(s);
@@ -237,43 +248,52 @@ export function attachV2(ctx,project){
       const parent=info.parentID;
       if(info.id!==id || info.projectID!==ctx.location.project.id || info.location?.directory!==cwd ||
          info.location.workspaceID || parent===id || (parent!=null && !sessionId(parent)))return;
+      const childOnly=hidden(d.item) || hidden(d.item.payload);
+      if(childOnly && !parent)return;
       const text=d.item.payload?.text;
-      remember(pending,d.inboxID,{id,bound:true,parent:parent??undefined,turn:d.inboxID,model:info.model?.id,
+      remember(pending,d.inboxID,{id,bound:true,parent:parent??undefined,childOnly,turn:d.inboxID,model:info.model?.id,
                prompt:!parent && typeof text==="string" && text.length<=8000 ? text : undefined});
       return;
     }
     if(type==="session.inbox.delivered"){
       const item=pending.get(d.inboxID);
       pending.delete(d.inboxID);
-      if(!item || item.id!==id || s?.turn===item.turn)return;
+      if(!item || item.id!==id || s?.turn===item.turn || (item.childOnly && s?.started))return;
       if(s?.started)finish(s,false);
       start(remember(sessions,id,item));
       return;
     }
     if(!s?.started || !messageId(d.assistantMessageID))return;
     if(type==="session.step.started"){
+      // A duplicate or overlapping step cannot take over the active step.
+      if(s.assistant && (!s.nextStep || s.assistant===d.assistantMessageID))return;
+      s.nextStep=false;
       s.assistant=d.assistantMessageID;
       s.model=d.model?.id;
-      s.tools=new Map();
+      s.tools??=new Map();
       return;
     }
-    if(s.assistant!==d.assistantMessageID)return;
     if(type==="session.step.ended"){
-      if(d.finish!=="tool-calls")finish(s,d.finish==="stop");
+      if(s.assistant!==d.assistantMessageID)return;
+      if(d.finish==="tool-calls")s.nextStep=true;
+      else finish(s,d.finish==="stop");
       return;
     }
     if(type==="session.text.ended"){
-      if(typeof d.text==="string" && d.text.trim())s.reply=true;
+      if(s.assistant===d.assistantMessageID && typeof d.text==="string" && d.text.trim())s.reply=true;
       return;
     }
     if(typeof d.id!=="string" || d.id.length>256)return;
+    // A call accepted by an earlier step may complete during the next one.
+    const key=d.assistantMessageID+":"+d.id;
     if(type==="session.tool.input.started"){
+      if(s.assistant!==d.assistantMessageID || s.tools.has(key))return;
       if(d.name==="subagent")s.background=true;
       if(["shell","write","edit","apply_patch","subagent"].includes(d.name))
-        remember(s.tools,d.id,{tool:d.name==="shell" ? "bash" : d.name});
+        remember(s.tools,key,{tool:d.name==="shell" ? "bash" : d.name,model:s.model});
       return;
     }
-    const op=s.tools.get(d.id);
+    const op=s.tools?.get(key);
     if(!op)return;
     if(type==="session.tool.called"){
       const {command,workdir,filePath}=d.input??{};
@@ -282,8 +302,8 @@ export function attachV2(ctx,project){
       const child=d.metadata?.sessionID;
       if(sessionId(child) && child!==id && !sessions.has(child))remember(launches,child,{parent:id,turn:s.turn});
     }else if(type==="session.tool.success" || type==="session.tool.error"){
-      s.tools.delete(d.id);
-      report(s,op.tool,op.input,d.metadata,type==="session.tool.error");
+      s.tools.delete(key);
+      report({...s,model:op.model},op.tool,op.input,d.metadata,type==="session.tool.error");
     }
   }
   async function pump(){

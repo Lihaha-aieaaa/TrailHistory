@@ -1,22 +1,24 @@
-# TrailHistory v1.0.0-rc.9 · build 1（开发中）
+# TrailHistory v1.0.0-rc.9 · build 2（预发布版）
 
 **TrailHistory 给多模型协作的编程项目留一条能回看的本地时间线。** 在 macOS、Windows 或 Linux 上追踪源码版本、主会话与子代理、检查结果和复测过程。准备向 [CommonTraces](https://commontraces.org/) 分享时，按项目找到对应的真实会话，先在本机清洗、复核，再由本人决定是否发送无图私有草稿。
 
-**[下载 RC.6 build 4](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6.build.4)**　[Mac · Apple 芯片](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.4/TrailHistory-macOS-arm64.tar.gz) · [Windows x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.4/TrailHistory-Windows-x64.zip) · [Linux x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.4/TrailHistory-Linux-x64.tar.gz) · [NixOS 源码安装](#nixos) · [校验与首次启动](#首次打开被拦截怎么办)
+**[下载 RC.9 build 2](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.9.build.2)**　[Mac · Apple 芯片](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.9.build.2/TrailHistory-macOS-arm64.tar.gz) · [Windows x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.9.build.2/TrailHistory-Windows-x64.zip) · [Linux x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.9.build.2/TrailHistory-Linux-x64.tar.gz) · [NixOS 源码安装](#nixos) · [校验与首次启动](#首次打开被拦截怎么办)
 
-**English**　Starting with build 5, use Settings → Check for updates. Checking alone never installs an update. Extract the entire desktop package, open the launcher and select English. Choose one project and review its files and folders. Source history stays local until you enable a separate connection. To upgrade, launch the new package and select “Upgrade from this package”. Never send a standalone report without inspecting its baseline and patches.
+**English**　Use Settings → Check for updates. Checking alone never installs an update. Extract the entire desktop package, open the launcher and select English. Choose one project and review its files and folders. Source history stays local until you enable a separate connection. To upgrade, launch the new package and select “Upgrade from this package”. Never send a standalone report without inspecting its baseline and patches.
 
-**繁體中文**　從 build 5 起，請到「設定 → 檢查更新」。查詢不會自動安裝。完整解壓縮桌面安裝包，開啟啟動器並選擇繁體中文。確認單一專案與記錄範圍。預設只在本機記錄。升級請從新安裝包選「從目前的安裝包升級」。獨立報告含基準原始碼與修補程式，分享前請先檢查。
+**繁體中文**　請到「設定 → 檢查更新」。查詢不會自動安裝。完整解壓縮桌面安裝包，開啟啟動器並選擇繁體中文。確認單一專案與記錄範圍。預設只在本機記錄。升級請從新安裝包選「從目前的安裝包升級」。獨立報告含基準原始碼與修補程式，分享前請先檢查。
 
 [客户端支持矩阵](#客户端支持矩阵) · [复制给模型的提示词](#给执行任务的模型一段提示词) · [模型执行指南](AGENT_GUIDE.md) · [本地隐私复核](#先查隐私再决定分享什么) · [用信任的模型复核](#用信任的模型复核) · [DeepSeek Harness 插件安装与源码](plugins/deepseek/README.md)
 
 ## 试用 1.0 候选版
 
-**RC.9 build 1 开发版**　可按项目启用[加密对话备份与清洗提醒](#加密对话备份与清洗提醒)。先用练习项目备份一轮，导出后在另一台电脑打开，确认能读再考虑清理原件。默认关闭。
+**RC.9 build 2**　修正客户端后台消息被当作用户提问的情况。旧版已保存的 Codex 跟进建议会在时间线标为「后台跟进建议」，保留步骤编号和原始留档，不再计作任务、参与者或待清洗会话。仅识别已核对的固定模板，出现会话原件、工具活动或父子关系等相反证据时保留原分类。OpenCode、Kimi 和 ZCode 依据各自上报的来源标记处理自动消息。升级后请在方便时重新启动正在运行的 OpenCode 服务，让插件加载新版。
 
-**RC.8 build 1 开发版**　从时间线[回看原始讨论](#从留档步骤回看原始讨论)。RC.7 加入了 Codex，RC.8 扩展到 Claude Code、Gemini CLI、OpenCode、DeepSeek Harness CLI、Kimi Code 和 ZCode。上方下载链接仍为 RC.6 build 4，尚未包含此功能。
+**RC.9 的可选备份**　可按项目启用[加密对话备份与清洗提醒](#加密对话备份与清洗提醒)。先用练习项目备份一轮，导出后在另一台电脑打开，确认能读再考虑清理原件。默认关闭。
 
-**RC.6 build 5**　已在开发分支上验证。用户可[手动检查并选择更新](#启动更新和重放)，增加[中断恢复](#升级与范围检查)和[达到本地存储上限后的导出](#存储与维护)，尚未发布。
+**回看对话**　从时间线[回看原始讨论](#从留档步骤回看原始讨论)。RC.7 加入了 Codex，RC.8 扩展到 Claude Code、Gemini CLI、OpenCode、DeepSeek Harness CLI、Kimi Code 和 ZCode。本版桌面包已包含此功能。
+
+**手动更新与恢复**　用户可[手动检查并选择更新](#启动更新和重放)，增加[中断恢复](#升级与范围检查)和[达到本地存储上限后的导出](#存储与维护)。
 
 **RC.6 build 4**　Mac 主窗口左下角可直接开启「缺型号时通知我」。同意一次就会记住，稍后在系统设置里允许通知也能自动生效。[提醒状态与菜单栏图标](#mac-上的型号提醒)
 
@@ -344,9 +346,9 @@ trail-history associations --forget                 # 断开并清除此项目�
 ## 升级与范围检查
 
 - **已有安装**　完整解压对应系统的新桌面包，打开表格中的启动文件，点击「从当前安装包升级」，核对前后版本再确认。取消会保留旧版本。升级后请使用新包的启动文件，原项目、历史、扫描规则、钩子及各项目暂停状态保留。程序更新不会下载新的 Python、Git 或扫描器。开发分支不会自动推送到已安装的客户端。
-- **安装或升级中断（build 5）**　重新打开同一版或更新的完整安装包。Mac 可先点「检查并修复…」。核对提示后选择「修复中断的升级」或「继续完成安装」。取消后保留原状态。修复期间暂停写入，保留已提交的留档和各项目原来的暂停选择。如果旧版没有保存中断前的状态，修复后请检查是否需要手动恢复。遇到权限不一致或回滚失败，请保留原目录，勿手动删除维护标记。
+- **安装或升级中断（RC.6 build 5 起）**　重新打开同一版或更新的完整安装包。Mac 可先点「检查并修复…」。核对提示后选择「修复中断的升级」或「继续完成安装」。取消后保留原状态。修复期间暂停写入，保留已提交的留档和各项目原来的暂停选择。如果旧版没有保存中断前的状态，修复后请检查是否需要手动恢复。遇到权限不一致或回滚失败，请保留原目录，勿手动删除维护标记。
 - **自定义留档目录**　维护期间只显示状态，等原操作结束后点「重新检查」。如果操作已中断，请按原来的安装方式恢复。标准安装包不会接管自定义目录。
-- **添加项目中断（build 5）**　在「添加项目…」中选择相同的短名、目录、范围、客户端和提示词开关。已经提交的起点会保留。如果留档目录不能核对，程序会拒绝接管。卸载中断时，重新打开安装包，选择「恢复原有安装」可继续使用原项目。要完成卸载可重新执行卸载命令。
+- **添加项目中断（RC.6 build 5 起）**　在「添加项目…」中选择相同的短名、目录、范围、客户端和提示词开关。已经提交的起点会保留。如果留档目录不能核对，程序会拒绝接管。卸载中断时，重新打开安装包，选择「恢复原有安装」可继续使用原项目。要完成卸载可重新执行卸载命令。
 - **后台繁忙**　有未完成的扫描、报告或同步时，升级可等待最多 4 分钟让监听器退出。若提示 `Busy: watch.lock`，请等写入结束后从同一新包重试。新包区分本次升级的临时停止与手动停止。旧版本留下的空停止请求无法判断原因，升级后请检查心跳，需要记录时点「启动后台留档」。单个项目的暂停和归档状态不受影响。
 - **检查一个项目**　在左侧选择项目，点「范围与活动…」查看目录、单文件、可选会话读取、同步状态及最近一次后台计数。暂停、继续、时间线、导出和清空按所选项目操作。「设置」页中「所有项目」的启停、升级和卸载作用于整个安装。归档项目只能查看和导出。
 - **减少无效读取**　刷新项目列表只读取本地状态。后台每约 10 秒合并保存一次统计。文件清单检查只核对元数据，源码读取次数和字节数单独显示。计数从本次后台启动开始，不含其他进程的钩子、手动命令、提示词和报告扫描。客户端重复发送同一轮、同一条已接收提示时跳过重复检查。
@@ -400,7 +402,7 @@ trail-history associations --forget                 # 断开并清除此项目�
 
 ## 下载和安装
 
-RC.6 build 4 桌面包使用下表中的文件。首次运行请先[核对下载包和系统提示](#首次打开被拦截怎么办)。打开后核对完整版本号。[RC.4](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.4) 及以前的版本使用旧界面和入口。
+RC.9 build 2 桌面包使用下表中的文件。首次运行请先[核对下载包和系统提示](#首次打开被拦截怎么办)。打开后核对完整版本号。[RC.4](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.4) 及以前的版本使用旧界面和入口。
 
 | 系统 | 完整解压 | 打开 |
 | --- | --- | --- |
@@ -417,7 +419,7 @@ RC.6 build 4 桌面包使用下表中的文件。首次运行请先[核对下载
 
 ### 首次打开被拦截怎么办
 
-**先核对下载包。** 从[本仓库下载 RC.6 build 4](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6.build.4)。在压缩包所在文件夹打开终端（Mac 默认下载目录可先运行 `cd ~/Downloads`），只运行对应系统的一条命令。将输出的 64 个十六进制字符与 [RC.6 build 4 校验清单 SHA256SUMS.txt](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.4/SHA256SUMS.txt) 中同名文件的值逐位对照，忽略字母大小写。其他版本请用各自发布页的清单。若浏览器已自动解压且没保留原包，请重新下载并保留压缩包。
+**先核对下载包。** 从[本仓库下载 RC.9 build 2](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.9.build.2)。在压缩包所在文件夹打开终端（Mac 默认下载目录可先运行 `cd ~/Downloads`），只运行对应系统的一条命令。将输出的 64 个十六进制字符与 [RC.9 build 2 校验清单 SHA256SUMS.txt](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.9.build.2/SHA256SUMS.txt) 中同名文件的值逐位对照，忽略字母大小写。其他版本请用各自发布页的清单。若浏览器已自动解压且没保留原包，请重新下载并保留压缩包。
 
 | 系统 | 在下载目录核对原始压缩包 |
 | --- | --- |
@@ -444,7 +446,7 @@ RC.6 build 4 桌面包使用下表中的文件。首次运行请先[核对下载
 
 若双击只显示脚本文本，在解压出的 `TrailHistory` 文件夹打开终端，运行 `bash ./TrailHistory.sh`。如提示找不到文件，先用 `ls` 确认能同时看到 `TrailHistory.sh` 和 `python` 目录。若提示 `Permission denied`，请检查是否完整解压、所在位置是否允许执行。不要用 `sudo` 启动或递归放宽权限。
 
-**NixOS** 请解压 [`TrailHistory-source.zip`](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.6.build.4/TrailHistory-source.zip)，在含 `default.nix` 的目录按 [Nix 构建步骤](#nixos) 启动。
+**NixOS** 请解压 [`TrailHistory-source.zip`](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.9.build.2/TrailHistory-source.zip)，在含 `default.nix` 的目录按 [Nix 构建步骤](#nixos) 启动。
 
 ## NixOS
 
@@ -464,7 +466,7 @@ nix-build ./default.nix -o ./initial-runtime
 ## 启动、更新和重放
 
 - Windows 使用当前账号的启动文件夹，Linux 使用 XDG 桌面自启动，默认勾选。取消后仅在本次安装时启动，注销后可再打开启动器点击启动。macOS 使用用户级 LaunchAgent。无需管理员权限。
-- **更新由你决定（build 5 起）**　打开应用、登录电脑和启动后台都不会检查或安装程序更新。旧版的自动更新选择不再生效，登录时启动留档的设置仍保留。
+- **更新由你决定（RC.6 build 5 起）**　打开应用、登录电脑和启动后台都不会检查或安装程序更新。旧版的自动更新选择不再生效，登录时启动留档的设置仍保留。
 - **先查版本**　在管理窗口选择「设置 → 检查更新」。只有点击后才会向本仓库的 GitHub Releases 请求发布列表。可以关闭窗口或选择「稍后」，不会下载更新包、暂停记录或排队安装。查看更新说明会打开对应的 GitHub 页面。测试版可以看到兼容的测试版和正式版，正式版跳过预发布。
 - **等任务结束后再安装**　遇到可用的程序更新，点击「安装更新」并在确认框同意后才开始下载。程序核对所选版本、发布包摘要和当前安装状态，再暂时停止后台替换程序，保留历史和设置。安装失败请重新核对状态，不会在下次启动时自动重试。更新包不替换桌面外壳、Python、Git 或 Gitleaks。
 - **同一候选版的新 build**　例如从 RC.6 build 4 到 build 5，请使用 GitHub 发布页的完整桌面包。打开新包并点击「从当前安装包升级」，核对版本并确认。自定义留档目录仅显示手动更新说明，请沿用原本的安装方式，避免创建第二个留档目录。
@@ -561,7 +563,7 @@ tool="$HOME/.local/bin/trail-history"
 - 升级前先执行 `stop`，在新版本目录运行 `python -IB setup.py upgrade`，然后再执行 `start`。卸载用 `python -IB setup.py uninstall`，保留个人历史，可用 `python -IB setup.py restore` 恢复后重新启动。Linux 请将 `python` 换为 `python3`。
 - Windows 和 Linux 已测试本地 Git 推送、GitHub CLI 凭据助手、CommonTraces 目录筛选和合成数据检查。远端建库、浏览器授权和私有草稿发送使用测试替身，未向真实账号写入。
 
-[查看三端验证结果](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml) · [当前三端预发布版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.6.build.4)
+[查看三端验证结果](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml) · [当前三端预发布版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.9.build.2)
 
 ## 使用示例
 
@@ -583,6 +585,7 @@ tool="$HOME/.local/bin/trail-history"
 
 | 版本 | 主要变化 |
 | --- | --- |
+| v1.0.0-rc.9 · build 2（预发布版） | 区分 Codex 跟进建议与真实请求，保留旧步骤，防止其他客户端的自动消息抢占用户或子代理的工具回执。 |
 | v1.0.0-rc.9 · build 1（开发分支） | 项目内可选加密备份、手选旧讨论、独立只读打开和清洗提醒。 |
 | v1.0.0-rc.7–8 · build 1（开发分支） | 从源码历史回看原始讨论，扩展到七类客户端。 |
 | **v1.0.0-rc.6 · build 4（预发布）** | Mac 记住用户的提醒选择，在系统允许后自动生效。新增主窗口入口和图标恢复菜单，自检不再影响日常菜单栏图标。 |
@@ -994,7 +997,7 @@ OpenCode、Claude Code、Codex、DeepSeek、Gemini、Antigravity、Kimi 和 ZCod
 
 纯本地模式默认 256 MiB 软阈值，包含默认目录内的报告和清洗文件。最多缓存 60 秒，单次写入可超出阈值。达到时暂停新增源码记录，并在项目状态和 `status` 提示。暂停期间的中间步骤和提示无法保证补录。私有同步项目默认不设硬上限，也不再自动删除较早步骤。可在 settings.json 设置正数 limit_mib 并重启监听器。其他项目、安装回退目录、外部导出和 CommonTraces 自己的缓存不计入。
 
-**达到上限后（build 5）**　仍能查看已留档的版本，并将独立报告保存到留档和已登记项目之外有足够剩余空间的目录。报告只包含之前已记录的内容。它可能包含完整源码，不要把它当作已脱敏的会话。移走自己已核对的导出文件后，打开项目存储提示，点「重新核对」。低于上限后，后台会在后续检查中恢复记录。不要移动程序内部的 Git 仓库、索引或复核文件。
+**达到上限后（RC.6 build 5 起）**　仍能查看已留档的版本，并将独立报告保存到留档和已登记项目之外有足够剩余空间的目录。报告只包含之前已记录的内容。它可能包含完整源码，不要把它当作已脱敏的会话。移走自己已核对的导出文件后，打开项目存储提示，点「重新核对」。低于上限后，后台会在后续检查中恢复记录。不要移动程序内部的 Git 仓库、索引或复核文件。
 
 命令行可用 `trail-history --project default storage --json` 重新统计当前项目的占用，无需压缩或清理历史。额外项目将 `default` 替换为项目短名。存储受限期间不会按每次按键重新扫描，已设的重点文件保护继续检查。
 
