@@ -159,7 +159,7 @@ def read(r,link,span,cancel,*,backup=False):
     agent=link['agent']
     adapter=r.extension('trace_sources')
     path=_source(r,link,adapter)
-    require(path and adapter.reference(r,link,path))
+    require(path)
     if agent=='kimi':r.extension('sources').kimi_binding(r,link,path)
     if not adapter.shared(agent,path) and r.host.regular_file(path).st_size>adapter.LIMIT:raise SourceLimit()
     info=adapter.checked_info(r,link,path,r.accepts_directory)

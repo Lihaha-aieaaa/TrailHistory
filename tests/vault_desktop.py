@@ -64,7 +64,8 @@ def test(src,home):
             press(panel,'apply')
         assert v.status(r)['state']=='auto'
         phrase1='Do a private parser check'
-        uid=v.seal(r,v.settings(r)['epoch'],'kimi','client-session','t1',[['user',phrase1],['assistant','All set.']])
+        answer='A1234 在 工程\u00a0组 👩\u200d💻'
+        uid=v.seal(r,v.settings(r)['epoch'],'kimi','client-session','t1',[['user',phrase1],['assistant',answer]])
         assert v.entries(r)[0]['uid']==uid
         press(panel,'refresh')
         select(panel)
@@ -92,9 +93,21 @@ def test(src,home):
         assert v.status(r)['total']==1
         assert panel.review.instate(['disabled'])
         press(panel,'read')
+        press(panel,'review')
+        select(panel)
+        assert panel.table.set(uid,'review')=='已复核'
+        press(panel,'read')
+        first=panel.text.search('A1234','1.0')
+        assert first
+        panel.text.tag_add('sel',first,first+' + 5 chars')
+        press(panel,'mask')
+        assert '[REDACTED] 在' in panel.text.get('1.0','end')
+        assert panel.table.set(uid,'review')=='待复核'
+        assert v.status(r)['waiting']==1
+        assert v.restore(r,uid,phrase)['rows'][1][1]==answer.replace('A1234','[REDACTED]')
         panel.text.tag_add('sel','2.0','2.2')
         press(panel,'mask')
-        assert '[REDACTED]' in panel.text.get('1.0','end')
+        assert '[REDACTED] a private' in panel.text.get('1.0','end')
         owner.return_value=True
         press(stale,'remove')
         assert 'changed' in stale.status.get() and v.status(r)['total']==1

@@ -187,7 +187,7 @@ class Auto(unittest.TestCase):
         self.assertEqual(self.drain(),'saved')
         self.assertEqual(len(self.v.entries(r)),1)
 
-    def test_disabled_bridge_stays_revoked_after_reenable(self):
+    def bridge_prompt(self):
         self.enable()
         f=self.f
         f.path=f.roots['deepseek'].parent.parent/f.org.deepseek_project_key(str(r.ROOT))/f.sid/'session.v4.jsonl'
@@ -197,6 +197,25 @@ class Auto(unittest.TestCase):
         r.record('deepseek',dict(data,hook_event_name='UserPromptSubmit',
                  prompt='Check the failing parser test and report what changed.'),metadata_only=True)
         self.assertTrue(r.relationship(r.turn_key('deepseek',f.sid,'1')).get('backup_scope'))
+        return data
+
+    def test_worker_sees_new_bridge_permission_without_a_restart(self):
+        access=r.extension('client_access')
+        access.clients(r,['--disable','deepseek'])
+        previous=dict(r.CFG)
+        access.clients(r,['--enable','deepseek'])
+        data=self.bridge_prompt()
+        r.record('deepseek',dict(data,hook_event_name='Stop'),metadata_only=True)
+        self.assertEqual(self.v.status(r)['queued'],1)
+        with patch.object(r,'CFG',previous):
+            self.assertEqual(self.drain(),'saved')
+            self.assertFalse(r.CFG['deepseek'])
+        item,=self.v.entries(r)
+        self.assertEqual(self.v.restore(r,item['uid'],self.pw)['rows'][-1],
+                         ['assistant','Ran the parser test. It passed after the follow-up change.'])
+
+    def test_disabled_bridge_stays_revoked_after_reenable(self):
+        data=self.bridge_prompt()
         for flag in ('--disable','--enable'):
             r.extension('client_access').clients(r,[flag,'deepseek'])
         r.record('deepseek',dict(data,hook_event_name='Stop'),metadata_only=True)

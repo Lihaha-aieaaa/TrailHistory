@@ -8,12 +8,8 @@ v.create(r,phrase,approved=True,automatic=True)
 print(phrase)
 """
 # Keep the recovery key in the isolated parent test process, not on the command line.
-CHECK="""
-import time
+VERIFY="""
 v=r.extension('vault_store')
-for _ in range(len(expected)):
-    result=r.extension('vault_jobs').run_one(r,int(time.time())+180)
-    assert result=='saved',result
 copies=v.entries(r)
 assert sorted(c['agent'] for c in copies)==sorted(expected),([(c['agent'],c['manual']) for c in copies],list(expected))
 for c in copies:
@@ -24,3 +20,9 @@ for c in copies:
     v.export(r,c['uid'],export)
     assert v.recover(r,export,phrase)==data
 """
+CHECK="""
+import time
+for _ in range(len(expected)):
+    result=r.extension('vault_jobs').run_one(r,int(time.time())+180)
+    assert result=='saved',result
+"""+VERIFY

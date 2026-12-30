@@ -4,9 +4,25 @@ import queue,threading,time
 def stamp(when,fmt='%m-%d %H:%M'):
     return time.strftime(fmt,time.localtime(when))
 
+def _glyph(c):
+    # Keep directional controls and zero-width format characters visible.
+    return c if c.isprintable() or c in '\r\n\t' else ascii(c)[1:-1]
+
 def visible(text):
-    # Make directional controls and zero-width format characters visible.
-    return ''.join(c if c.isprintable() or c in '\r\n\t' else ascii(c)[1:-1] for c in text)
+    return ''.join(map(_glyph,text))
+
+def original_span(text,shown,start,end):
+    """Map a selection back without interpreting literal escape sequences."""
+    if not 0<=start<end<=len(shown):return None
+    if text==shown:return start,end
+    if visible(text)!=shown:return None
+    pos=0
+    left=None
+    for i,c in enumerate(text):
+        if pos==start:left=i
+        pos+=len(_glyph(c))
+        if pos==end and left is not None:return left,i+1
+        if pos>=end:return None  # A boundary cuts through a displayed escape.
 
 def open_panel(parent,project,t,load,jump):
     import tkinter as tk

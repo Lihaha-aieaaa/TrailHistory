@@ -44,7 +44,7 @@ def reason(r,link,config=None,readers=None):
 def available(r,link,config=None,readers=None):
     return not reason(r,link,config,readers)
 
-def location(r,link,relative):
+def location(r,link,relative,*,config=None):
     """Reconstruct a receipt without opening, discovering or trusting any path in the review."""
     agent=link['agent']
     org=r.extension('originals')
@@ -53,7 +53,7 @@ def location(r,link,relative):
     if agent=='codex':
         require(org.valid(agent,rel,link['session']) and (not link.get('rollout') or link['rollout']==relative))
         return r.SESSIONS/rel
-    require(available(r,link))
+    require(available(r,link,config))
     ref=link['original']
     if agent=='antigravity':
         require(org.valid(agent,rel,link['session']))
@@ -69,13 +69,13 @@ def location(r,link,relative):
     require(ref['relative']==relative)
     return org.roots(r)[ref['kind']]/rel
 
-def reference(r,link,source):
+def reference(r,link,source,*,config=None):
     agent=link['agent']
     if agent=='codex':rel=source.relative_to(r.SESSIONS).as_posix()
     elif agent in ('deepseek','zcode','opencode'):rel=source.name
     elif agent=='antigravity':rel=source.relative_to(r.extension('originals').roots(r)[agent]).as_posix()
     else:rel=link['original']['relative']
-    require(location(r,link,rel)==source)
+    require(location(r,link,rel,config=config)==source)
     return rel
 
 def resolve(r,link,allowed):
@@ -97,13 +97,16 @@ def checked_info(r,link,source,allowed):
     agent=link['agent']
     ref=link['original']
     org=r.extension('originals')
-    require(r.extension('adapters').enabled(agent,r.extension('client_access').project_settings(r)[2]))
+    # A long-lived worker can predate a bridge grant. Check the receipt and
+    # permission against the same live settings under the reader barrier.
+    cfg=r.extension('client_access').project_settings(r)[2]
+    require(r.extension('adapters').enabled(agent,cfg) and reference(r,link,source,config=cfg))
     if 'cwd' in ref:require(allowed(r.ROOT/ref['cwd']))
     if agent=='deepseek':require(org.deepseek_path(r,org.roots(r)[agent],link['session'],ref)==source)
     if agent=='antigravity':require(org.antigravity_path(r,org.roots(r)[agent],link['session'],ref)==source)
     info=r.host.regular_file(source)
     if agent in ('kimi','zcode'):
-        require(ref.get('identity')==[info.st_dev,info.st_ino] and available(r,link))
+        require(ref.get('identity')==[info.st_dev,info.st_ino])
     if agent=='claude' and 'cwd' not in ref:
         require(org.header(r,source,info,agent,link['session'],ref,scope=allowed)=='matched')
     if info.st_size>LIMIT and not shared(agent,source):raise ValueError('原始会话超过本机转换限制。')
@@ -166,7 +169,6 @@ def read(r,link,source,allowed):
     sid=link['session']
     ref=link['original']
     org=r.extension('originals')
-    require(reference(r,link,source))
     unique=r.extension('trace_review').unique
     db=shared(agent,source)
     with r.extension('client_access').permission(r,agent) as grant:

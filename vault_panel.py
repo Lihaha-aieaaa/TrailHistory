@@ -310,23 +310,31 @@ def open_panel(parent,r,language,*,standalone=False):
         run(lambda:v.reviewed(r,preview),lambda _:reload(t('已标记复核，不会发送','Reviewed locally. Nothing sent','已標記複核，不會傳送')),edit=True)
     def later():
         run(lambda:v.snooze(r),lambda _:reload(t('已延后 24 小时','Snoozed for 24 hours','已延後 24 小時')),edit=True)
+    def masked(item):
+        uid=item['uid']
+        revisions[uid]=item.revision
+        table.set(uid,'review',t('待复核','Pending','待複核'))
+        if selected()==uid:display(item)
+        else:clear()
     def mask():
         if not current or external or current['uid']!=selected():return
+        preview=current
         area=text.tag_ranges('sel')
         if len(area)!=2:return
         for start,end,i in positions:
             if text.compare(area[0],'>=',start) and text.compare(area[1],'<=',end):
-                a=len(text.get(start,area[0]))
-                b=len(text.get(start,area[1]))
-                original=current['rows'][i][1]
-                if text.get(start,end)!=original:break
+                shown=text.get(start,end)
+                left=text.get(start,area[0])
+                chosen=text.get(*area)
+                if not shown.startswith(left+chosen):break
+                span=r.extension('discussion_panel').original_span(
+                    preview['rows'][i][1],shown,len(left),len(left)+len(chosen))
+                if not span:break
                 if not confirm(t('将所选文字永久替换为 [REDACTED]？只更新这份本机备份，导出文件和原件不变。',
                                  'Permanently mask the selection as [REDACTED] in this backup? The original and earlier exports stay unchanged.',
                                  '將選取文字永久替換為 [REDACTED]？僅更新這份本機備份，匯出檔和原檔不變。')):return
-                preview=current
-                if not preview:return
-                run(lambda:v.mask(r,preview['uid'],preview,[(i,a,b)],approved=True),
-                    lambda item:display(item) if selected()==preview['uid'] else clear(),edit=True)
+                if current is not preview or selected()!=preview['uid']:return
+                run(lambda:v.mask(r,preview['uid'],preview,[(i,*span)],approved=True),masked,edit=True)
                 return
         status.set(t('请在同一条普通消息中选中文字，不要跨越消息或控制字符。','Select plain text within a single message.',
                      '請在同一則普通訊息中選取文字，不要跨越訊息或控制字元。'))

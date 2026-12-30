@@ -127,6 +127,24 @@ class Vault(unittest.TestCase):
             shortcut.symlink_to(self.out)
             with self.assertRaises(ValueError):self.v.recover(r,shortcut,self.passphrase)
 
+    def test_mask_selection_uses_original_offsets_even_around_escaped_characters(self):
+        view=r.extension('discussion_panel')
+        for original in ('A1234 在 工程\u00a0组','A1234 在 👩\u200d💻','\u202e A1234 \u2069',
+                         '👩\u200d💻\r\nA1234 后文','\\u200d\u200dA1234'):
+            with self.subTest(original=original):
+                shown=view.visible(original)
+                start=shown.index('A1234')
+                a,b=view.original_span(original,shown,start,start+5)
+                self.assertEqual(original[a:b],'A1234')
+                self.assertEqual(view.original_span(original,shown,0,len(shown)),(0,len(original)))
+        original='注\u200d意'
+        shown=view.visible(original)
+        self.assertEqual(shown,'注\\u200d意')
+        self.assertEqual(view.original_span(original,shown,1,7),(1,2))
+        for start,end in ((1,2),(3,7),(0,4),(-1,2),(2,len(shown)+1),(0,0)):
+            self.assertIsNone(view.original_span(original,shown,start,end))
+        self.assertIsNone(view.original_span(original,'modified',0,1))
+
     def test_review_can_only_mask_the_opened_revision(self):
         self.cfg=self.start(automatic=True)
         uid=self.save()

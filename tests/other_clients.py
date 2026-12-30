@@ -92,7 +92,33 @@ def exercise(agent,exe,root,url):
         '--scope','src','--'+agent,'--no-start')
     store=home/'.local/share/trail-history'
     phrase=run(sys.executable,'-IB','-c',vault_cli.SETUP,store).strip()
-    answer=dict(deepseek=deepseek,kimi=kimi,zcode=zcode)[agent](run,exe,home,url)
+    check_backup=vault_cli.CHECK
+    if agent=='deepseek':
+        # Start before the grant. The existing watcher must accept the new
+        # bridge event without a service restart or a manual queue drain.
+        def cli(*args):return run(sys.executable,'-IB',store/'recorder.py',*args)
+        cli('clients','--disable',agent)
+        cli('start')
+        try:
+            heartbeat=store/'heartbeat.json'
+            pid=json.loads(heartbeat.read_bytes())['pid']
+            cli('clients','--enable',agent)
+            answer=deepseek(run,exe,home,url)
+            run(sys.executable,'-IB','-c',"""import sys,time
+sys.path.insert(0,sys.argv[1])
+import recorder as r
+v=r.extension('vault_store')
+end=time.monotonic()+45
+while v.status(r)['total']!=1:
+    assert time.monotonic()<end,'Existing watcher missed the new grant'
+    time.sleep(.25)
+assert v.status(r)['queued']==0
+""",store)
+            assert json.loads(heartbeat.read_bytes())['pid']==pid
+            check_backup=vault_cli.VERIFY
+            print('DeepSeek CLI backup after live enablement, same watcher OK',flush=True)
+        finally:cli('stop')
+    else:answer=dict(kimi=kimi,zcode=zcode)[agent](run,exe,home,url)
     run(sys.executable,'-IB','-c',"""import sys
 sys.path.insert(0,sys.argv[1])
 import recorder as r
@@ -115,7 +141,7 @@ sys.path.insert(0,sys.argv[1])
 import recorder as r
 phrase=input()
 expected={sys.argv[2]:(sys.argv[3],sys.argv[4])}
-"""+vault_cli.CHECK
+"""+check_backup
     subprocess.run([sys.executable,'-IB','-c',check,store,agent,PROMPT,answer],input=phrase+'\n',text=True,
                    env=env,cwd=project,check=True,timeout=45)
     print(agent,'automatic encrypted backup and offline recovery OK',flush=True)
