@@ -52,9 +52,9 @@ def entries(r):
     return r.read(r.HOME/'projects.json',{})
 
 def set_prompts(r,enabled):
-    """Serialize with event capture, without rewriting the project registry."""
+    """Finish in-flight transcript reads before reporting a consent change."""
     marker=r.HOME/'prompts.disabled'
-    with r.lock('capture.lock'):
+    with r.lock('readers.lock'),r.lock('capture.lock'):
         if enabled:
             if not os.path.lexists(marker):return
             # Do not backfill queued reader prompts received while recording was off.
@@ -178,6 +178,11 @@ def add(r,a):
     if a.claude:print('Review .claude/settings.local.json and restart Claude Code.')
     if a.codex:print('Review the three project hooks in Codex.')
 
+def backup_status(r,home,cfg):
+    if cfg.get('demo'):return None
+    from types import SimpleNamespace
+    return r.extension('vault_store').summary(SimpleNamespace(HOME=home,host=r.host))
+
 def overview(r,records):
     # All values come from installed state. Do not inspect source folders or invoke Git.
     rows=[]
@@ -208,6 +213,7 @@ def overview(r,records):
             readers={}
             if health not in ('paused','archived'):health='attention'
         guard=r.extension('file_guard').summary(home)
+        backups=backup_status(r,home,cfg)
         blocked=os.path.lexists(home/'capture.issue')
         isolated=display(home/'capture.issue').get('isolated') if blocked else None
         if type(isolated) is not int or not 0<isolated<=sys.maxsize:isolated=0
@@ -231,7 +237,7 @@ def overview(r,records):
         missing=problem in ('project directory replaced','project not accessible or wrong root')
         code=codes.get(name)
         rows.append(dict(name=name,root=cfg['root'],displayTitle=display_title(cfg['root'],code),displayCode=code,
-                         hooks=hooks,protection=guard,rootUnavailable=missing,storageBlocked=os.path.lexists(home/'storage.issue'),
+                         hooks=hooks,protection=guard,discussionBackup=backups,rootUnavailable=missing,storageBlocked=os.path.lexists(home/'storage.issue'),
                          traceReview=not (cfg.get('demo') or cfg.get('archived')),
                          scope=cfg.get('scope_types') or dict.fromkeys(cfg['scope'],'unknown'),
                          exclusions=cfg.get('excluded_files',[]),clientEvents=seen,optionalClients=optional,clientSummary=summary,
@@ -247,6 +253,7 @@ def main(r,argv):
     p=argparse.ArgumentParser(prog='projects')
     sub=p.add_subparsers(dest='op')
     sub.add_parser('list').add_argument('--json',action='store_true')
+    sub.add_parser('backup-status').add_argument('names',nargs='+')
     new=sub.add_parser('add')
     new.add_argument('name')
     new.add_argument('path')
@@ -260,11 +267,16 @@ def main(r,argv):
             raise ValueError('Installation in progress')
         if a.op=='add':return add(r,a)
         records=entries(r)
+        if a.op=='backup-status':
+            wanted=set(a.names)
+            result={name:backup_status(r,r.HOME if name=='default' else directory(r,name),cfg)
+                    for name,cfg in {'default':r.CFG,**records}.items() if name in wanted}
+            return print(json.dumps(result))
         if a.op=='restore':
             project=bind(r,a.name)
             if not project.CFG.get('archived'):raise ValueError('Expected an archived project')
             project.inventory()
-            with contextlib.ExitStack() as tx,project.lock('capture.lock'):
+            with contextlib.ExitStack() as tx,project.lock('readers.lock'),project.lock('capture.lock'):
                 r.extension('hooks').update(project.CFG,r.BASE/'recorder.py',tx,retry=True)
                 records[a.name].pop('archived')
                 if not records[a.name].pop('paused_before_archive',False):
@@ -278,7 +290,7 @@ def main(r,argv):
             project=bind(r,a.name)
             if project is r or project.CFG.get('archived'):raise ValueError('Expected an active additional project')
             r.extension('file_guard').ensure_cancellable(project.HOME)
-            with contextlib.ExitStack() as tx,project.lock('capture.lock'):
+            with contextlib.ExitStack() as tx,project.lock('readers.lock'),project.lock('capture.lock'):
                 pause=project.HOME/'paused'
                 if os.path.lexists(pause):
                     # An interrupted archive created its own pause. Old and

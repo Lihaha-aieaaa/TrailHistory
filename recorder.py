@@ -5,8 +5,8 @@ import subprocess, sys, tempfile, time
 import importlib.util
 from pathlib import Path
 
-VERSION='1.0.0-rc.8'
-RUNTIME=('recorder.py','capture.py','prompt_policy.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','review_batch.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','codex_dialogue.py','client_dialogue.py','discussion.py','discussion_panel.py','protocol.py','associations.py','patch_match.py','turn_evidence.py','process_origin.py','launcher.py','artwork.py','milestones.py','model_notes.py','draft_models.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
+VERSION='1.0.0-rc.9'
+RUNTIME=('recorder.py','capture.py','prompt_policy.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','review_batch.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','codex_dialogue.py','client_dialogue.py','discussion.py','vault_crypto.py','vault_store.py','vault_jobs.py','vault_panel.py','discussion_panel.py','protocol.py','associations.py','patch_match.py','turn_evidence.py','process_origin.py','launcher.py','artwork.py','milestones.py','model_notes.py','draft_models.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -439,7 +439,11 @@ def round_link(kind,task,data,start):
             last=dict(head=commit,tool=kind,step=action,count=0,time=int(time.time()),partial=bool(partial))
             if previous.get('recovered'):last['recovered']=True
             write(HOME/'last.json',last)
-            if text and repeat:link['accepted_prompt']=repeat
+            if text and repeat:
+                link['accepted_prompt']=repeat
+                if not existing and (HOME/'discussion-backups').is_dir():
+                    try:extension('vault_jobs').arm(context(),link,data,received)
+                    except Exception:notice('backup',ValueError())
             if model:adapters.remember_step(link,commit,model)
             if model or (text and repeat):write(path,link)
         if start and not child:
@@ -732,6 +736,14 @@ def record(kind,data,metadata_only=False):
                 if (data.get('_reply_observed') is True or (kind=='codex' and isinstance(reply,str) and reply.strip())) and not closed.get('reply_observed'):
                     closed['reply_observed']=True
                     write(HOME/'graph.json',dict(revision=time.time_ns()))
+                # A durable queue entry must come before the marker that deduplicates Stop.
+                if closed.get('backup_scope') and not current.get('closed'):
+                    try:
+                        digest=data.get('_reply_digest')
+                        if not digest and kind=='codex' and isinstance(reply,str) and reply.strip():
+                            digest=extension('client_dialogue').prompt_key(reply)
+                        extension('vault_jobs').enqueue(context(),closed,digest)
+                    except Exception:notice('backup',ValueError())
                 if closed!=current:write(HOME/'links'/(e[1]+'.json'),closed)
             if kind=='codex' and not current.get('closed') and (HOME/'redactions.json').is_file():
                 try:extension('redactions').closed(context(),closed)
@@ -836,7 +848,7 @@ def command(argv):
         with host.locked(HOME/'watch.lock',timeout=0),contextlib.closing(extension('projects').Workers(context())) as workers:
             extension('monitor').run(context(),workers.tick)
     elif args.action in ('pause','resume'):
-        with host.locked(BASE/'projects.lock',timeout=2),lock('capture.lock'):
+        with host.locked(BASE/'projects.lock',timeout=2),lock('readers.lock'),lock('capture.lock'):
             if args.action=='pause':
                 extension('file_guard').ensure_cancellable(HOME)
                 write(HOME/'paused','manual')

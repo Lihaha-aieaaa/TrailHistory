@@ -1,5 +1,5 @@
 """Run the signed bundle, native menu items and the companion panel against disposable stores."""
-import json,os,subprocess,sys,tempfile
+import json,os,select,subprocess,sys,tempfile,time
 from pathlib import Path
 
 def collaboration_fixture(lang):
@@ -11,6 +11,33 @@ def collaboration_fixture(lang):
         detail='Check source and role',refs=[],parents=[],files=[f'M\tmodule-{i}.py' for i in range(36)],
         steps=[dict(step,n=2,id='a'),dict(step,n=3,id='b',context='',discussion='round'),dict(step,n=4,id='c',context=caption)],
         hints={},lane=0,lines=[],boundary=False,files_truncated=False,quality=['T01','T02']))
+
+def check_backup_refresh(entry,store,exe,root,env,run):
+    """Hold one native window open across a daily deadline and an actual fifth session."""
+    with subprocess.Popen([entry,'--check-ui','--exercise-backups'],env=env,cwd=root,stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as app:
+        try:
+            output=b''
+            deadline=time.monotonic()+70
+            while b'Backup clock OK' not in output:
+                assert select.select([app.stdout],[],[],max(0,deadline-time.monotonic()))[0],output
+                chunk=os.read(app.stdout.fileno(),4096)
+                assert chunk,output
+                output+=chunk
+            run(exe,'-IB','-c',"""import sys
+sys.path.insert(0,sys.argv[1])
+import recorder as r
+v=r.extension('vault_store')
+v.configure(r,remind='count')
+epoch=v.settings(r)['epoch']
+for i in range(4):
+    v.seal(r,epoch,'kimi','added-'+str(i),'turn',[('user','Test?'),('assistant','Done')])
+""",store)
+            output+=app.communicate(b'refresh\n',timeout=70)[0]
+            assert app.returncode==0 and b'Backup count OK' in output,output
+            assert output.count(b'CLI status')==2 and output.count(b'Native window')==1,output
+        finally:
+            if app.poll() is None:app.kill()
 
 def check_tree(entry,store,exe,primary,root,env,run):
     """Real project hooks, including a read-only sibling and a not-yet-observed child."""
@@ -114,8 +141,11 @@ def main(bundle):
             return proc.stdout
         first=run(entry,'--check-ui')
         assert 'projects 0' in first and 'system status item absent' in first,first
+        assert 'Recovery 打开加密备份… true' in first,first
         assert not (home/'.local/share/trail-history-model-alerts').exists()
         store=home/'.local/share/trail-history'
+        run(exe,'-IB',src/'launcher.py','--recover','--check-panel')
+        assert not store.exists()
         primary=root/'Hiking Simulator'
         primary.mkdir()
         (primary/'main.js').write_text('const value = 12;')
@@ -140,15 +170,28 @@ def main(bundle):
         recovery=run(entry,'--check-ui','--compact')
         assert 'Maintenance 检查并修复…' in recovery and 'CLI status' not in recovery,recovery
         assert 'projects 0 submenus 0' in recovery and maintenance.exists(),recovery
+        assert 'Recovery 打开加密备份… true' in recovery,recovery
         # A torn settings file must not route to first-run setup or a trace
         # shortcut. Only the complete package can explain the pending state.
         settings=store/'settings.json'
         saved=settings.read_bytes()
         settings.write_bytes(b'{')
         run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'default','--traces','--check-panel')
+        run(exe,'-IB',src/'launcher.py','--recover','--check-panel')
         assert maintenance.exists() and settings.read_bytes()==b'{'
-        settings.write_bytes(saved)
         maintenance.unlink()
+        damaged=run(entry,'--check-ui',ok=False)
+        assert 'Recovery 打开加密备份… true' in damaged,damaged
+        settings.write_bytes(saved)
+        run(exe,'-IB','-c',"""import secrets,sys,time
+from unittest.mock import patch
+sys.path.insert(0,sys.argv[1])
+import recorder as r
+v=r.extension('vault_store')
+with patch.object(time,'time',return_value=time.time()-90000):
+    v.create(r,secrets.token_hex(20),approved=True,automatic=True)
+    v.seal(r,v.settings(r)['epoch'],'kimi','test-session','turn',[('user','Test?'),('assistant','Done')])
+""",store)
         # Record a real detour and a return. Build a separate local Git chain without networking.
         def commit():
             run('/usr/bin/git','-C',primary,'add','--','main.js')
@@ -175,6 +218,8 @@ def main(bundle):
             output=run(entry,'--check-ui')
             assert 'projects 2 submenus 2' in output,output
             assert 'reminder controls true' in output,output
+            due={'en':'Review due','zh':'清洗提醒','zh-Hant':'清理提醒'}[lang]
+            assert 'Backup menu '+due+' · 1 true' in output,output
             env.pop('TRAIL_UI_PREVIEW',None)
             env['TRAIL_THEME']='dark' if lang=='en' else 'light'
             # The paused sibling keeps its own state. Refresh never rechecks usage.
@@ -193,9 +238,11 @@ def main(bundle):
             assert 'Collaboration controls OK' in controls,controls
             env.pop('TRAIL_UI_FIXTURE')
         env.pop('TRAIL_UI_PREVIEW',None)
+        check_backup_refresh(entry,store,exe,root,env,run)
         run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'second','--check-panel')
         run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'second','--protected','--check-panel')
         run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'second','--traces','--check-panel')
+        run(exe,'-IB',src/'launcher.py','--mac-panel',store.name,'second','--backups','--check-panel')
         assert not (store/'projects/second/share').exists()
         check_tree(entry,store,exe,primary,root,env,run)
         # A real metadata link, deliberately missing the original. Opening a

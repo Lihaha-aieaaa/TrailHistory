@@ -4,27 +4,54 @@ import json
 def require(ok):
     if not ok:raise ValueError('无法确认 ZCode 会话及其所属目录。')
 
-def select(r,link,db,indexed,digest_only):
+def select(r,link,db,indexed,digest_only,*,selected=None):
     sid=link['session']
     cwd=str(r.ROOT/link['original']['cwd'])
     sql=('SELECT directory,owner_project_path,parent_id,task_type,version,time_deleted,revert,last_outcome '
          'FROM session WHERE id=? LIMIT 2')
-    require(list(indexed(sql,sid))==[(cwd,cwd,None,'interactive','0.18.4',None,None,'completed')])
+    session,=indexed(sql,sid)
+    require(session[:-1]==(cwd,cwd,None,'interactive','0.18.4',None,None))
     turns={}
+    newest=target=-1
     sql=('SELECT turn_id,user_message_id,started_at,status,completed_at FROM turn_usage '
          'WHERE session_id=? ORDER BY turn_id')
     for turn,user,start,status,end in indexed(sql,sid):
-        require(type(start) is int and type(end) is int and end>=start>=link['original']['since']
+        require(type(start) is int)
+        newest=max(newest,start)
+        if selected is not None and not selected(turn):continue
+        require(type(end) is int and end>=start>=link['original']['since']
                 and status=='completed' and turn not in turns and turn and user)
         turns[turn]=user
-    require(turns)
+        target=start
+    require(turns and (selected is None or len(turns)==1))
+    # Only a proven newer turn can explain a non-completed session outcome.
+    require(session[-1]=='completed' or (selected is not None and newest>target))
     messages={}
-    sql='SELECT id,sequence,data FROM message WHERE session_id=? ORDER BY sequence'
-    for mid,seq,raw in indexed(sql,sid):
-        require(seq==len(messages) and mid not in messages and isinstance(raw,str))
+    sql='SELECT id,sequence,data FROM message WHERE session_id=?'
+    keys=[sid]
+    if selected is not None:
+        sql+=" AND json_extract(data,'$.anchor.turnId')=?"
+        keys.append(next(iter(turns)))
+    first=0
+    for mid,seq,raw in indexed(sql+' ORDER BY sequence',*keys):
+        require(type(seq) is int and seq>=0)
+        if selected is not None and not messages:first=seq
+        require(seq==first+len(messages) and mid not in messages and isinstance(raw,str))
         messages[mid]=(None if digest_only else raw,[])
-    sql='SELECT message_id,sequence,data FROM part WHERE session_id=? ORDER BY message_id,sequence'
-    for mid,seq,raw in indexed(sql,sid):
+    require(messages)
+    # Do not load the text or tools of earlier or subsequent turns into a local read.
+    def parts_for_turn():
+        sql='SELECT message_id,sequence,data FROM part WHERE session_id=?'
+        order=' ORDER BY message_id,sequence'
+        if selected is None:
+            yield from indexed(sql+order,sid)
+            return
+        ids=list(messages)
+        for offset in range(0,len(ids),512):
+            group=ids[offset:offset+512]
+            placeholders=','.join('?' for _ in group)
+            yield from indexed(sql+' AND message_id IN ('+placeholders+')'+order,sid,*group)
+    for mid,seq,raw in parts_for_turn():
         parts=messages[mid][1]
         require(seq==len(parts) and isinstance(raw,str))
         parts.append(None if digest_only else raw)
@@ -45,6 +72,7 @@ def messages(log,cwd,unique):
     calls=set()
     for mid,(raw,parts) in items.items():
         msg=json.loads(raw,object_pairs_hook=unique)
+        require(isinstance(msg,dict) and isinstance(msg.get('anchor'),dict))
         anchor=msg['anchor']
         turn=anchor['turnId']
         if msg.get('synthetic'):
@@ -55,6 +83,7 @@ def messages(log,cwd,unique):
         outputs=[]
         for item in parts:
             p=json.loads(item,object_pairs_hook=unique)
+            require(isinstance(p,dict))
             if p.get('synthetic') or p['type'] in ('reasoning','step-start','step-finish','file'):continue
             if p['type']=='text':
                 text.append(p['text'])

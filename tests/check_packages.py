@@ -46,10 +46,22 @@ def check(package,runtime):
                 assert hashlib.sha256(read(name)).digest()==hashlib.sha256(source.extractfile(item).read()).digest(),name
         allowed=project_files()
         for name in allowed:assert read(name)==(ROOT/name).read_bytes(),name
+        sys.path.insert(0,str(ROOT))
+        import package_release
+        libraries=set()
+        for name,digest,_ in package_release.wheels('mac' if mac else 'windows' if windows else 'linux'):
+            wheel=runtime.parent/name
+            assert hashlib.sha256(wheel.read_bytes()).hexdigest()==digest
+            with zipfile.ZipFile(wheel) as bundle:
+                for part in bundle.infolist():
+                    if part.is_dir():continue
+                    relative='vault-libs-1/'+part.filename
+                    assert read(relative)==bundle.read(part),relative
+                    libraries.add(relative)
         entries=set() if mac else {'TrailHistory.cmd' if windows else 'TrailHistory.sh'}
         files={n[len(prefix):] for n in names if n.startswith(prefix) and not n.endswith('/') and
                (windows or not built.getmember(n).isdir())}
-        assert files==allowed|got|entries|{'scanner/LICENSE','scanner/gitleaks'+('.exe' if windows else '')}
+        assert files==allowed|got|entries|libraries|{'scanner/LICENSE','scanner/gitleaks'+('.exe' if windows else '')}
         if not windows:
             for f in (*entries,'scanner/gitleaks','python/bin/python3.13'):
                 assert built.getmember(prefix+f).mode&0o100

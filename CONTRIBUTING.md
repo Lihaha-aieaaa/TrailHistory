@@ -4,7 +4,7 @@
 
 ## 第一次运行
 
-在可信的完整源码目录运行。准备 Python 3.10 或更新版本、支持 `git init -b` 的 Git 和支持 `dir` 的 [Gitleaks](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)，把三个命令加入 `PATH`。CI 使用 Python 3.13 和 Gitleaks 8.30.1。无需安装 TrailHistory、登录账号、配置模型或执行 `pip install`。
+在可信的完整源码目录运行。准备 Python 3.10 或更新版本、支持 `git init -b` 的 Git 和支持 `dir` 的 [Gitleaks](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)，把三个命令加入 `PATH`。CI 使用 Python 3.13 和 Gitleaks 8.30.1。以下快检无需安装 TrailHistory、登录账号、配置模型或执行 `pip install`。
 
 ```sh
 python3 -IB dev.py
@@ -21,6 +21,15 @@ Windows 可用 `py -3.13 -IB dev.py`。如提示缺少依赖，在同一终端�
 ```sh
 python3 -IB dev.py test_quality.Signals
 python3 -IB dev.py test_quality test_privacy
+```
+
+RC.9 的完整测试、加密备份与真实客户端脚本需要 PyNaCl。完整桌面包已带对应平台的依赖。源码测试请使用独立的 Python 3.13 环境。示例中的虚拟环境位于项目外，Windows 对应的解释器在 `Scripts` 中。
+
+```sh
+python3.13 -m venv ../trailhistory-env
+source ../trailhistory-env/bin/activate
+python3 -IB -m pip install --require-hashes --only-binary=:all: -r requirements-backups.txt
+python3 -IB dev.py test_vault test_vault_jobs test_reader_turns
 ```
 
 macOS 完整回归用 `python3 -IB test_suite.py`。改动客户端桥接、安装器或重放流程时，请参考[开发和许可](README.md#开发和许可)选择对应测试。拉取请求和向 `main` 推送会触发 Linux 快检。向 `feature/portable-runtime` 推送会触发三平台、六个方向的跨平台重放及其他完整检查。快检通过只说明所选用例通过。

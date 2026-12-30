@@ -94,6 +94,9 @@ def run(root,url):
         if p.returncode:raise RuntimeError((p.stdout+p.stderr)[-1400:].decode(errors='replace'))
         return p.stdout.decode(errors='replace')
     cmd(sys.executable,'-IB',SRC/'setup.py','install',project,'--scope','src','--codex','--claude','--gemini','--no-start')
+    sys.path.insert(0,str(SRC/'tests'))
+    import vault_cli
+    phrase=cmd(sys.executable,'-IB','-c',vault_cli.SETUP,store).strip()
     git=shutil.which('git')
     cmd(git,'init','-q')
     cmd(git,'config','user.name','fixture')
@@ -172,6 +175,16 @@ for link in r.extension('share').closed_sessions(r):
     clients.add(kind)
 assert clients=={'claude','gemini'},clients
 """,store)
+    check="""import sys
+sys.path.insert(0,sys.argv[1])
+import recorder as r
+phrase=input()
+expected={'codex':('Verify Codex fixture','finished'),'claude':('Verify Claude fixture','finished'),
+          'gemini':('Verify Gemini fixture','fixture done')}
+"""+vault_cli.CHECK
+    subprocess.run([sys.executable,'-IB','-c',check,store],input=phrase+'\n',text=True,env=env,
+                   cwd=project,check=True,timeout=45)
+    print('Automatic encrypted backups for three CLIs and independent recovery OK')
     print('Verified Codex, Claude Code and Gemini CLI discussion previews and pointers')
     print('Three clients matched session and project, Claude and Gemini manual conversion OK. Model IDs:',reported)
 

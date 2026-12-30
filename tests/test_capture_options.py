@@ -172,7 +172,7 @@ class CaptureOptions(unittest.TestCase):
                 projects.prompts(r,SimpleNamespace(on=False,off=False))
                 projects.prompts(r,SimpleNamespace(on=False,off=True))
             self.assertEqual(output.getvalue().split().count('off'),2)
-            lock.assert_called_once_with('capture.lock')
+            self.assertEqual([c.args for c in lock.call_args_list],[('readers.lock',),('capture.lock',)])
             self.assertFalse(other.exists())
             self.assertTrue(marker.is_symlink())
 

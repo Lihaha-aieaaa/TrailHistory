@@ -11,7 +11,7 @@ MAX_LINKS=2048
 
 MAX_ROWS=400
 TEXT_LIMIT=600_000
-CONTROL=re.compile(r'[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]')
+CONTROL=re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]|\r(?!\n)')
 IMAGE=re.compile(r'data:\s*image/|<image(?:\s|>)|\[Image #\d+\]',re.I)
 CONTEXT=re.compile(r'^\s*(?:<[/!]?(?:environment_context|session_context|developer|system|permissions|app-context|instructions|subagent_notification|turn_aborted)\b|#\s*AGENTS\.md\b)',re.I)
 class Wide(ValueError):pass
@@ -105,6 +105,7 @@ class Discussion:
         self.r=r
         self.sha=sha
         self._page=None
+        self._window=None
         if not isinstance(sha,str) or not r.extension('segments').SHA.fullmatch(sha):raise Unavailable()
         with r.lock('capture.lock'):
             self._index()
@@ -145,7 +146,8 @@ class Discussion:
         if row.source=='codex':
             if _direct(link):
                 sid=link['session']
-                return dict(kind='round',file=link['rollout'],sid=sid,alias=assoc.token(r,'codex',sid))
+                return dict(kind='round',file=link['rollout'],sid=sid,alias=assoc.token(r,'codex',sid),
+                            receipt=row.turn if link.get('explicit_turn') is True else None)
         elif r.extension('client_dialogue').eligible(r,row.source,link,r.CFG):
             fields=('agent','session','round','mode','original','time','closed','local_launcher','accepted_prompt')
             return dict(kind='round',link={k:link[k] for k in fields if k in link})
@@ -212,7 +214,7 @@ class Discussion:
             lines.append(line._replace(steps=tuple(exact)))
         return Page(self.kind,tuple(lines),steps,window.bytes_read,skipped,window.identity,window.header)
 
-    def _read(self,lower,upper,span,cancel):
+    def _read(self,lower,upper,span,cancel,*,backup=False):
         """Called with readers.lock. Never block capture.lock during a log seek."""
         r=self.r
         with r.lock('capture.lock'):
@@ -227,11 +229,12 @@ class Discussion:
                 path=r.extension('originals').relative_path(source['file'])
                 if not path:raise Unavailable()
                 source['ignored']=excluded
+        extra={'backup':True} if backup else {}
         if 'link' in source:
-            window=r.extension('client_dialogue').read(r,source['link'],span,cancel)
+            window=r.extension('client_dialogue').read(r,source['link'],span,cancel,**extra)
         else:
             window=r.extension('codex_dialogue').read(r,r.SESSIONS/path,source,max(lower,cutoff),upper,
-                                                     span=span,cancel=cancel)
+                                                     span=span,cancel=cancel,**extra)
         with r.lock('capture.lock'):
             _,new_cutoff=self._check()
             if new_cutoff!=cutoff or (cancel and cancel()):raise Unavailable()
@@ -254,6 +257,9 @@ class Discussion:
         try:
             with self.r.lock('readers.lock'):
                 self._page=self._read(lower,upper,span,cancel)
+                # A saved byte range authorizes opening only that excerpt. It
+                # cannot stand in for a time window when checking later opt-outs.
+                self._window=None if saved and self.client=='codex' else (lower,upper)
                 return self._page
         except (OSError,KeyError,TypeError,RuntimeError,OverflowError,AttributeError,NotImplementedError):raise Unavailable() from None
 
@@ -275,6 +281,32 @@ class Discussion:
                     _write(r,current)
                     self._saved=candidate
         except (OSError,KeyError,TypeError,RuntimeError,OverflowError,AttributeError,NotImplementedError):raise Unavailable() from None
+
+    @property
+    def can_backup(self):
+        return self._page is not None and self._window is not None
+
+    def backup(self,page,first,last,*,approved=False,cancel=None):
+        """Copy the selection only after an explicit decision and a fresh boundary check."""
+        r=self.r
+        if (approved is not True or not self.can_backup or page is not self._page or not page or type(first)!=int
+                or type(last)!=int or not 0<=first<=last<len(page.rows)):raise Unavailable()
+        selected=page.rows[first:last+1]
+        span=_pin(page,selected)
+        vault=r.extension('vault_store')
+        config=vault.settings(r)
+        if not config:raise Unavailable()
+        try:
+            with r.lock('readers.lock'):
+                self._read(*self._window,span,cancel,backup=True)
+                with r.lock('capture.lock'):
+                    source,_=self._check()
+                    if cancel and cancel():raise Unavailable()
+                    sid=source['link']['session'] if 'link' in source else source['alias']
+                    r.extension('storage').guard(r)
+                    return vault.seal(r,config['epoch'],self.client,sid,span['digest'],
+                                      [(x.role,x.text) for x in selected],manual=True,approved=True)
+        except (OSError,KeyError,TypeError,OverflowError,AttributeError):raise Unavailable() from None
 
     def forget(self):
         r=self.r

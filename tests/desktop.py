@@ -8,6 +8,38 @@ def load(name,src):
     spec.loader.exec_module(module)
     return module
 
+def check_backup_reminders(app,root):
+    """Advance the toolbar timer without waiting a day or invoking the recorder."""
+    import secrets
+    from types import SimpleNamespace
+    from unittest.mock import Mock,patch
+    store=root/'reminder fixture'
+    project=store/'projects/second'
+    project.mkdir(parents=True)
+    target=SimpleNamespace(HOME=project,host=app.local_module('host'),extension=app.local_module)
+    vault=target.extension('vault_store')
+    control=Mock()
+    with patch.object(app,'STORE',store),patch.object(app,'call',side_effect=AssertionError),\
+         patch.object(app,'desktop_runtime',side_effect=AssertionError):
+        refresh=app.watch_backups(control,'second',lambda key:key)
+        assert control.after.call_args.args[0]==60000
+        with patch.object(time,'time',return_value=100000):
+            vault.create(target,secrets.token_hex(20),approved=True,automatic=True)
+            vault.seal(target,vault.settings(target)['epoch'],'kimi','synthetic','1',
+                       [('user','Review this test'),('assistant','Done')])
+            refresh()
+            assert control.configure.call_args.kwargs['text']=='对话备份…'
+        with patch.object(time,'time',return_value=200000):
+            control.after.call_args.args[1]()
+            assert control.configure.call_args.kwargs['text']=='复核对话备份…'
+            vault.snooze(target)
+            refresh()
+            assert control.configure.call_args.kwargs['text']=='对话备份…'
+        assert control.after.call_count==2
+        control.bind.call_args.args[1](SimpleNamespace(widget=control))
+        control.after_cancel.assert_called_once_with(control.after.return_value)
+        assert not (store/'discussion-backups').exists()
+
 def check_updates(app,window,walk):
     """Drive the real controls. A check can be closed while only metadata is in flight."""
     from tkinter import ttk,messagebox
@@ -255,7 +287,7 @@ def check_optional_clients(app,window):
 def test(src,root):
     import tkinter as tk
     from tkinter import ttk,messagebox,filedialog
-    required=load('check_packages',Path(__file__).resolve().parent).project_files()|{'python','scanner'}
+    required=load('check_packages',Path(__file__).resolve().parent).project_files()|{'python','scanner','vault-libs-1'}
     if sys.platform!='darwin':required.add('TrailHistory.cmd' if os.name=='nt' else 'TrailHistory.sh')
     actual={p.name for p in src.iterdir()}
     assert actual==required,dict(missing=required-actual,unexpected=actual-required)
@@ -263,6 +295,7 @@ def test(src,root):
         assert item.name not in {'history.git','settings.json','links','undo-clear','trace.cleaned.jsonl','latest.html',
                                  'projects.json','sources.json','reconstruction.json','.env','timeline.json'},item.name
     app=load('launcher',src)
+    check_backup_reminders(app,root)
     if hasattr(sys.stdout,'reconfigure'):sys.stdout.reconfigure(encoding='utf-8')
     assert app.HOME==root/'demo account'
     project=root/'sample 目录'
@@ -281,6 +314,7 @@ def test(src,root):
             yield child
             yield from walk(child)
     def drive(window):
+        from unittest.mock import patch
         window.attributes('-alpha',0)
         # Preserve the original exception in headless runs; Tk otherwise reports only a TclError.
         def report_failure(kind,exc,trace):
@@ -306,6 +340,18 @@ def test(src,root):
         assert not any('自动更新' in w.cget('text') for w in walk(window) if isinstance(w,ttk.Checkbutton))
         window.geometry('756x560')
         window.update_idletasks()
+        def check_recovery():
+            with patch.object(app,'desktop_runtime',side_effect=AssertionError):
+                btn=next(w for w in walk(window) if isinstance(w,ttk.Button) and w.cget('text')=='打开加密备份…')
+                assert btn.winfo_ismapped()
+                btn.invoke()
+                window.update()
+                panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
+                assert panel.open_file.winfo_ismapped() and not panel.table.winfo_ismapped()
+                panel.destroy()
+                window.update()
+        check_recovery()
+        assert not app.STORE.exists()
         check_optional_clients(app,window)
         switch=next(child for child in walk(window) if isinstance(child,ttk.Combobox))
         for lang,title in [('English','Install and open timeline'),('繁體中文','安裝並開啟時間軸'),('简体中文','安装并打开时间线')]:
@@ -417,7 +463,7 @@ def test(src,root):
         for pair in [('范围与活动…','原始会话…','客户端权限…'),
                      ('GitHub Actions…','跨目录关联…','项目钩子与分享…')]:
             assert len({left(label) for label in pair})==1,pair
-        for title in ('打开时间线','上传轨迹…','重点文件保护…','暂停此项目'):
+        for title in ('打开时间线','上传轨迹…','对话备份…','重点文件保护…','暂停此项目'):
             w=control(title)
             assert w.winfo_ismapped() and w.winfo_width()>=w.winfo_reqwidth()-2,title
         skin=ttk.Style(window)
@@ -437,6 +483,24 @@ def test(src,root):
         def press(label):
             key=next(child for child in walk(window) if isinstance(child,ttk.Button) and child.cget('text')==label)
             key.invoke()
+        legacy=dict(app.config(),version='0.6.0')
+        legacy.pop('manual',None)
+        with patch.object(app,'config',return_value=legacy):
+            press('刷新')
+            window.update()
+            assert control('从当前安装包升级').winfo_ismapped()
+            section(1)
+            check_recovery()
+        for failure in (patch.object(app,'config',side_effect=ValueError('invalid settings')),
+                        patch.object(app,'call',return_value='[]'),
+                        patch.object(app,'call',side_effect=RuntimeError('unavailable recorder'))):
+            with failure:
+                press('刷新')
+                window.update()
+                check_recovery()
+        press('刷新')
+        window.update()
+        section(1)
         from tkinter import simpledialog
         infos=[]
         messagebox.showinfo=lambda *args:infos.append(args)
@@ -452,7 +516,6 @@ def test(src,root):
         assert (root/'TrailHistory-restored/src/demo.py').read_bytes()==b'n=2\r\n'
         messagebox.showinfo=lambda *args:None
         section(2)
-        from unittest.mock import patch
         runtime=app.desktop_runtime()
         auth=runtime.extension('owner_check')
         # Real desktop actions and copies in the disposable installation.
@@ -568,9 +631,18 @@ def test(src,root):
         assert (other_home/'prompts.disabled').is_file() and not (app.STORE/'prompts.disabled').exists()
         assert not (other_home/'sources.enabled').exists() and not (other/'.codex/hooks.json').exists()
         assert (app.STORE/'last.json').read_bytes()==before
-        switch.set('English')
-        switch.event_generate('<<ComboboxSelected>>')
-        window.update()
+        window.geometry('756x560')
+        for locale in ('zh','zh-Hant','en'):
+            switch.set(app.languages.NAMES[locale])
+            switch.event_generate('<<ComboboxSelected>>')
+            window.update()
+            section(1)
+            backup=control(app.languages.translate(locale,'对话备份…'))
+            assert backup.winfo_ismapped() and backup.winfo_width()>=backup.winfo_reqwidth()-2
+            recover=control(app.languages.translate(locale,'打开加密备份…'))
+            assert recover.winfo_rooty()>control(app.languages.translate(locale,'从独立报告还原源码')).winfo_rooty()
+        window.geometry('878x650')
+        section(0)
         def select(name):
             picker=next(w for w in walk(window) if isinstance(w,ttk.Treeview))
             picker.selection_set(name)
@@ -1104,6 +1176,9 @@ def test(src,root):
         press('卸载并保留历史')
         if not app.MAC:assert not shortcut.exists()
         assert (app.STORE/'uninstalled').is_file() and not hook.exists() and not plugin.exists()
+        window.update()
+        check_recovery()
+        assert (app.STORE/'uninstalled').is_file()
         press('恢复原有安装')
         if not app.MAC:assert shortcut.is_file() and (app.WIN or shortcut.read_bytes()==menu_data)
         assert not (app.STORE/'uninstalled').exists() and (app.STORE/'paused').is_file()

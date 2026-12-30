@@ -10,6 +10,7 @@ WINDOW_LIMIT=24*MIB
 ROW_LIMIT=512*1024
 MAX_ROWS=400
 TEXT_LIMIT=600_000
+CONTEXT=re.compile(rb'"type"\s*:\s*"turn_context"')
 MESSAGE=re.compile(rb'"type"\s*:\s*"event_msg"')
 VISIBLE=re.compile(rb'"type"\s*:\s*"(?:user_message|agent_message|item_completed)"')
 ITEM=re.compile(rb'"type"\s*:\s*"(?:UserMessage|AgentMessage)"')
@@ -64,6 +65,7 @@ def records(f,end,stamp,lower,upper,cancel):
         if when is not None and when>=upper:break
         wanted=(when is not None and lower<=when and MESSAGE.search(prefix) and VISIBLE.search(prefix)
                 and (b'item_completed' not in prefix[:160] or ITEM.search(prefix)))
+        if CONTEXT.search(prefix[:160]):wanted=True
         line=prefix if wanted else b''
         tail=prefix
         while not tail.endswith(b'\n'):
@@ -75,7 +77,7 @@ def records(f,end,stamp,lower,upper,cancel):
                 line+=tail
         if wanted:yield pos,f.tell(),when,line
 
-def read(r,path,source,lower,upper,*,cancel=None,span=None):
+def read(r,path,source,lower,upper,*,cancel=None,span=None,backup=False):
     common=r.extension('discussion')
     match=r.extension('patch_match')
     policy=r.extension('prompt_policy')
@@ -113,6 +115,7 @@ def read(r,path,source,lower,upper,*,cancel=None,span=None):
             f.seek(floor-1)
             if f.readline(1)!=b'\n':
                 while f.tell()<end and not f.readline(min(end-f.tell(),65536)).endswith(b'\n'):pass
+        search_floor=f.tell()
         if span:
             if (tuple(span['identity'])!=identity or digest!=span['header'] or
                     not f.tell()<=span['guard']<=span['start']<span['end']<=end
@@ -120,19 +123,39 @@ def read(r,path,source,lower,upper,*,cancel=None,span=None):
                 raise ValueError('Stale range')
             f.seek(span['guard']-1)
             if f.readline(1)!=b'\n':raise ValueError('Invalid boundary')
-            end=span['end']
+            # For a new copy, check scope and later refusals within the approved
+            # window too. Return only the selected messages, even on a retry.
+            if backup:
+                match.seek_time(f,search_floor,span['guard'],lower)
+            else:end=span['end']
         else:match.seek_time(f,f.tell(),end,lower)
+        # Seeking into a long file can skip a project change. Do not scan
+        # backwards through old messages or assume session_meta still applies.
+        # For a pinned range only the header and selected bytes are authorized.
+        unknown=source['kind']=='round' and f.tell()>search_floor
         f.limit=f.read+WINDOW_LIMIT
         rows=[]
         vetoed=set()
         questions={}
         size=skipped=0
+        active=''
+        outside=False
+        context_start=None
         for start,stop,when,line in records(f,end,match.timestamp,lower,upper,cancel):
             try:
                 event=json.loads(line,object_pairs_hook=unique)
-                if (not isinstance(event,dict) or event.get('type')!='event_msg'
-                        or not isinstance(event.get('payload'),dict)):continue
+                if not isinstance(event,dict) or not isinstance(event.get('payload'),dict):continue
                 data=event['payload']
+                if event.get('type')=='turn_context':
+                    questions.pop('',None)
+                    context_start=start
+                    active=data.get('turn_id','')
+                    if not isinstance(active,str):raise ValueError()
+                    unknown=False
+                    outside=source['kind']=='round' and not r.accepts_directory(data.get('cwd'))
+                    if outside and active:vetoed.add(active)
+                    continue
+                if event.get('type')!='event_msg':continue
                 msg=message(data,sid,common.visible)
             except (ValueError,TypeError,RecursionError):
                 raise ValueError('Unrecognized message') from None
@@ -145,30 +168,42 @@ def read(r,path,source,lower,upper,*,cancel=None,span=None):
                     questions.pop('',None)
                     key=data.get('turn_id')
                     if isinstance(key,str) and key:vetoed.add(key)
+                    elif backup:vetoed.add(active)
                 continue
             role,text,turn,phase=msg
+            # An old event may lack its own turn ID. Use the active context
+            # only to enforce a restriction, never as new attribution evidence.
+            boundary=turn or active
+            if outside or (unknown and (backup or not turn or source.get('receipt') not in
+                    (r.fingerprint(sid+'|'+turn),r.fingerprint('codex|'+sid+'|'+turn)))):
+                skipped+=1
+                if boundary:vetoed.add(boundary)
+                continue
             if role=='user':
                 questions.pop('',None)
-                if policy.refusal(text)=='record':
-                    if turn:vetoed.add(turn)
-                else:questions.setdefault(turn,start)
+                if turn:active=turn
+                if (r.extension('vault_store').veto(r,text) if backup else policy.refusal(text)=='record'):
+                    if boundary or backup:vetoed.add(boundary)
+                else:
+                    # Carry the project boundary into a new pointer, including
+                    # adjacent discussions which have no hook of their own.
+                    guard=context_start if context_start is not None else start
+                    questions.setdefault(turn,guard)
             # A reply at the start of a time window may refer to an opted-out
             # request. Never seek beyond consent to retrieve a missing prompt.
-            if turn in vetoed or turn not in questions:
+            if boundary in vetoed or turn not in questions:
                 skipped+=1
                 continue
-            if turn and any(source['ignored'](r.fingerprint(prefix+sid+'|'+turn)) for prefix in ('','codex|')):
+            if boundary and any(source['ignored'](r.fingerprint(prefix+sid+'|'+boundary)) for prefix in ('','codex|')):
                 skipped+=1
                 continue
-            if span and start<span['start']:continue
+            if span and not span['start']<=start<span['end']:continue
             size+=len(text)
             if size>TEXT_LIMIT or len(rows)>=MAX_ROWS:raise Wide()
-            rows.append(common.Message(start,stop,when,role,text,turn,phase,questions[turn]))
-        if vetoed:
-            visible=[row for row in rows if row.turn not in vetoed]
-            skipped+=len(rows)-len(visible)
-            rows=visible
+            rows.append((boundary,common.Message(start,stop,when,role,text,turn,phase,questions[turn])))
+        visible=tuple(row for key,row in rows if key not in vetoed)
+        skipped+=len(rows)-len(visible)
         after=os.fstat(stream.fileno())
         if (r.stamp(before)!=r.stamp(after) or not os.path.samestat(after,r.host.regular_file(path))):
             raise ValueError('Session changed')
-        return common.Window(tuple(rows),f.read,skipped,identity,digest)
+        return common.Window(visible,f.read,skipped,identity,digest)

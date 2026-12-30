@@ -356,11 +356,13 @@ def toolbar(parent,primary,secondary):
     bar=ttk.Frame(parent,style='Paper.TFrame')
     bar.pack(fill='x',pady=(13,14))
     groups=[]
+    controls={}
     for group in (primary,secondary):
         if not group:continue
         box=ttk.Frame(bar,style='Paper.TFrame')
         for i,(title,fn,style) in enumerate(group):
-            ttk.Button(box,text=title,command=fn,style=style,width=0).pack(side='left',padx=(7 if i else 0,0),fill='y')
+            controls[fn]=ttk.Button(box,text=title,command=fn,style=style,width=0)
+            controls[fn].pack(side='left',padx=(7 if i else 0,0),fill='y')
         groups.append(box)
     groups[0].grid(row=0,column=0,sticky='nsw')
     bar.columnconfigure(0,weight=1)
@@ -370,6 +372,7 @@ def toolbar(parent,primary,secondary):
             small=event.width<sum(g.winfo_reqwidth() for g in groups)+16
             groups[1].grid_configure(row=int(small),column=int(not small),sticky='nsw' if small else 'nse',pady=(6 if small else 0,0))
         bar.bind('<Configure>',arrange)
+    return controls
 
 def action_group(parent,title,items,*,info='',shortcut=None):
     """One caption, optional project metadata, and a stable pair of columns."""

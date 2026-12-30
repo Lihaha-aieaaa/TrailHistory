@@ -123,7 +123,7 @@ def project(rows,sid,cwd):
     for _,msg in messages(rows,sid,cwd):
         yield dict(type='message',message=msg)
 
-def messages(rows,sid,cwd):
+def messages(rows,sid,cwd,*,selected=None):
     header=next(rows)
     require(header.get('type')=='session' and header.get('version')==4 and header.get('id')==sid
             and header.get('cwd')==str(cwd) and header.get('isSeeded') is False
@@ -142,6 +142,11 @@ def messages(rows,sid,cwd):
             turn=data['turn']
         elif kind=='turn/end':
             require(turn is not None and data.get('turn')==turn)
+            # The bridge emits Stop even on interruption. Require the native
+            # terminal reason for the one turn requested by a local reader.
+            if selected is not None and selected(str(turn)):
+                reason=data.get('reason')
+                require(isinstance(reason,dict) and reason.get('kind')=='completed')
             turn=None
             count+=1
         elif kind in ('user/message','assistant/message','tool/result'):

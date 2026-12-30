@@ -24,6 +24,7 @@ def run(r,tick=None):
     storage=r.extension('storage')
     limited=False
     protected=r.extension('file_guard').Observer(r)
+    backups=r.extension('vault_jobs').Worker(r)
     page=None;rendered=None;retry_page=0;revision=None
     def keep_partial(items):
         nonlocal blocked
@@ -169,6 +170,7 @@ def run(r,tick=None):
                         pending=jobs.submit(r.sync);pushes+=1;unsynced_at=None;beat=0
             now=time.monotonic()
             if now>=beat:
+                if active and not limited:backups.tick(jobs)
                 if active and not limited and now>=redact_at and due is None:
                     redact_at=now+60
                     if (r.HOME/'redactions.json').is_file():

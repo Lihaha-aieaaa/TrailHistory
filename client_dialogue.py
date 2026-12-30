@@ -1,5 +1,5 @@
 """One completed turn from a registered local original. No search, export or client launch."""
-import hashlib,json,os,re
+import datetime,hashlib,json,os,re
 
 CLIENTS=frozenset(('claude','gemini','opencode','deepseek','kimi','zcode'))
 INJECTED=re.compile(r'<(?:task-notification|system-reminder|teammate-message|local-command-[\w-]+|'
@@ -72,10 +72,12 @@ def claude(rows,sid,cwd):
 
 def gemini(rows,adapter,sid,cwd):
     """CLI hook IDs are generated locally. Require a unique, unchanged stored prompt."""
+    stamps={}
     def checked():
         # The sharing converter intentionally drops unneeded fields. Reject
         # structural edits before that projection for local turn matching.
         for row in rows:
+            if row.get('type')=='gemini':stamps[row.get('id')]=row.get('timestamp')
             if '$patch' in row:
                 change=row['$patch']
                 for update in change.get('updates') or [change]:
@@ -105,7 +107,7 @@ def gemini(rows,adapter,sid,cwd):
         if row['type']=='user':
             key=prompt_key(text)
             yield key,dict(role='user',content=text)
-        elif key and text.strip():yield key,dict(role='assistant',content=text)
+        elif key and text.strip():yield key,dict(role='assistant',content=text,timestamp=stamps.get(row['id']))
 
 def _source(r,link,adapter):
     agent=link['agent']
@@ -116,14 +118,15 @@ def _source(r,link,adapter):
     rel=org.roots(r)[agent].name if agent in ('opencode','zcode') else ref['relative']
     return adapter.location(r,link,rel)
 
-def _messages(r,link,adapter,path,info,cancel):
+def _messages(r,link,adapter,path,info,cancel,selected):
     agent=link['agent']
     sid=link['session']
     cwd=r.ROOT/link['original']['cwd']
     unique=r.extension('trace_review').unique
     db=adapter.shared(agent,path)
     if db:
-        _,log=r.extension('session_store').snapshot(r,link,path,info,adapter.LIMIT,cancel=cancel)
+        _,log=r.extension('session_store').snapshot(r,link,path,info,adapter.LIMIT,cancel=cancel,
+                                                    selected=selected if agent=='zcode' else None)
         if agent=='opencode':return r.extension('opencode_trace').messages(link,log,cwd,unique)
         if agent=='zcode':return r.extension('zcode_trace').messages(log,cwd,unique)
         rows=r.extension('harness_trace').events(r,log,unique,adapter.LIMIT)
@@ -137,17 +140,18 @@ def _messages(r,link,adapter,path,info,cancel):
         rows=records()
         if agent=='claude':return claude(rows,sid,cwd)
         if agent=='gemini':return gemini(rows,adapter,sid,cwd)
-        if agent=='kimi':return r.extension('kimi_trace').messages(link,rows,path.parents[3].name,cwd)
+        if agent=='kimi':return r.extension('kimi_trace').messages(link,rows,path.parents[3].name,cwd,selected=selected)
     require(agent=='deepseek')
-    return r.extension('harness_trace').messages(rows,sid,cwd)
+    return r.extension('harness_trace').messages(rows,sid,cwd,selected=selected)
 
-def read(r,link,span,cancel):
+def read(r,link,span,cancel,*,backup=False):
     """Caller holds readers.lock. Reuse the bounded source readers, never re-enter the lock."""
     if cancel and cancel():raise InterruptedError()
     agent=link['agent']
     adapter=r.extension('trace_sources')
     path=_source(r,link,adapter)
     require(path and adapter.reference(r,link,path))
+    if agent=='kimi':r.extension('sources').kimi_binding(r,link,path)
     if not adapter.shared(agent,path) and r.host.regular_file(path).st_size>adapter.LIMIT:raise SourceLimit()
     info=adapter.checked_info(r,link,path,r.accepts_directory)
     identity=(info.st_dev,info.st_ino)
@@ -156,30 +160,42 @@ def read(r,link,span,cancel):
     common=r.extension('discussion')
     sid=link['session']
     key=link['round']
+    def selected(turn):
+        if agent=='gemini':return turn==link['accepted_prompt']
+        require(isinstance(turn,str) and turn)
+        token=sid+'|'+turn
+        return key in (r.fingerprint(token),r.fingerprint(agent+'|'+token))
+    automatic=agent=='gemini' and 'backup_scope' in link
     match=None
     rows=[]
     size=0
     last=None
-    for turn,msg in _messages(r,link,adapter,path,info,cancel):
+    for turn,msg in _messages(r,link,adapter,path,info,cancel,selected):
         if cancel and cancel():raise InterruptedError()
         role=msg['role']
         if role=='tool':continue
         text=msg['content']
         require(isinstance(turn,str) and turn and isinstance(text,str))
-        if agent=='gemini':selected=turn==link['accepted_prompt']
-        else:
-            token=sid+'|'+turn
-            selected=key in (r.fingerprint(token),r.fingerprint(agent+'|'+token))
-        if not selected:
+        if not selected(turn):
             last=None
             continue
         if role=='user':
             require(not rows and policy.refusal(text)!='record')
+            if backup:require(not r.extension('vault_store').veto(r,text))
             if agent!='gemini':require(prompt_key(text)==link['accepted_prompt'])
             match=turn
         else:
             require(role=='assistant' and match==turn and last==turn)
             if not text.strip():continue
+            if automatic:
+                # An unchanged Gemini journal may still contain a unique, older
+                # answer to today's repeated question while the new turn flushes.
+                stamp=msg.get('timestamp')
+                if stamp is None:require(link.get('backup_reply')==prompt_key(text))
+                else:
+                    require(isinstance(stamp,str))
+                    when=datetime.datetime.fromisoformat(stamp.replace('Z','+00:00'))
+                    require(when.tzinfo and round(when.timestamp()*1000)>=link['backup_scope'][1])
         require(common.visible(text) and not INJECTED.search(text))
         size+=len(text)
         if len(rows)>=common.MAX_ROWS or size>common.TEXT_LIMIT:raise common.Wide()
@@ -189,8 +205,10 @@ def read(r,link,span,cancel):
         rows.append(common.Message(i,i+1,None,role,text,key if agent!='gemini' else '','',0))
         last=turn
     require(len(rows)>=2)
+    if automatic and link.get('backup_reply'):require(link['backup_reply']==prompt_key(rows[-1].text))
     current=r.host.regular_file(path)
     require(os.path.samestat(info,current) and r.stamp(info)==r.stamp(current))
+    if agent=='kimi':r.extension('sources').kimi_binding(r,link,path)
     guard=hashlib.sha256(json.dumps([agent,sid,key,link['original'],rows[0].text],sort_keys=True).encode()).hexdigest()
     if span:
         require(span['header']==guard and 0<=span['start']<span['end']<=len(rows))

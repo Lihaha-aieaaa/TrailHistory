@@ -1,5 +1,5 @@
 """TrailHistory multi-project installer. Run with Python 3.10+."""
-import contextlib,time
+import contextlib,time,shutil
 import argparse,importlib.util,json,os,plistlib,re,shlex,subprocess,sys,tempfile
 from pathlib import Path
 os.umask(0o077)
@@ -77,6 +77,39 @@ def start(tx,r):
     tx.callback(stop)
     health(r,since)
 
+def install_libraries(dest,tx):
+    """Ship offline dependencies with full installers. Source-only updates leave them alone."""
+    libs=src/'vault-libs-1'
+    target=dest/libs.name
+    if dest==src or not libs.is_dir():return
+    require(libs.resolve()==libs and all(not host.linked(p) for p in libs.rglob('*')),'Linked crypto package')
+    if not os.path.lexists(target):
+        with tempfile.TemporaryDirectory(dir=dest) as tmp:
+            staged=Path(tmp)/libs.name
+            shutil.copytree(libs,staged)
+            staged.rename(target)
+            tx.callback(host.remove_tree,target)
+        return
+    require(target.is_dir() and target.resolve()==target,'Invalid crypto package')
+    # Older or interrupted installations may still have a partial directory.
+    # Repair only shipped components, keeping unrelated files and undoing
+    # each change if the subsequent watcher/install verification fails.
+    for item in sorted(libs.rglob('*')):
+        if '__pycache__' in item.parts:continue
+        out=target/item.relative_to(libs)
+        require(not host.linked(out) and out.resolve()==out,'Linked crypto component')
+        if item.is_dir():
+            if not out.exists():
+                out.mkdir(mode=0o700)
+                tx.callback(out.rmdir)
+            require(out.is_dir(),'Invalid library directory')
+        else:
+            data=item.read_bytes()
+            if out.exists():
+                host.regular_file(out)
+                if out.read_bytes()==data:continue
+            replace(tx,out,data)
+
 def install_files(cfg,tx,upgrade=False,folder=None):
     dest=folder or base
     # Install dependencies before switching the entry point. Hold new grants
@@ -85,6 +118,7 @@ def install_files(cfg,tx,upgrade=False,folder=None):
         require(Path(name).name==name,'Invalid manifest')
         if (name=='gitleaks.toml' and upgrade) or src==dest:continue
         replace(tx,dest/name,(src/name).read_bytes())
+    install_libraries(dest,tx)
     cfg.update(version=manifest['version'],schema=1)
     cfg.pop('updates',None)  # Old launchers must not treat this as renewed consent.
     replace(tx,dest/'manifest.json',(src/'manifest.json').read_bytes())

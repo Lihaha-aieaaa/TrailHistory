@@ -6,12 +6,15 @@ from pathlib import Path
 def key(v):return hashlib.sha256(str(v).encode()).hexdigest()[:16]
 def kimi_index(base):return base/'session_index.jsonl'
 
-def kimi(base,r,state,emit,mode,cache,classify):
+def _kimi_cache(r,mode):
+    # Each project has its own recorder module. Polling and local reads hold
+    # readers.lock, so they can reuse the same two surface-specific dictionaries.
+    return vars(r).setdefault('_kimi_indexes',{}).setdefault(mode,{})
+
+def _kimi_entries(base,r,cache):
     idx=kimi_index(base)
-    try:stat=r.host.regular_file(idx)
-    except FileNotFoundError:return
-    since=state['since']
-    stamp=(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns)
+    stat=r.host.regular_file(idx)
+    stamp=(r.ROOT,base,stat.st_dev,r.stamp(stat))
     if cache.get('stamp')!=stamp:
         entries={};mixed=set()
         with r.host.open_source(idx,expected=stat) as f:
@@ -25,10 +28,28 @@ def kimi(base,r,state,emit,mode,cache,classify):
                     mixed.add(sid)
                     continue
                 if isinstance(row.get('sessionDir'),str):
-                    entries[sid]={'workDir':row['workDir'],'sessionDir':row['sessionDir']}
+                    entry={'workDir':row['workDir'],'sessionDir':row['sessionDir']}
+                    if entries.setdefault(sid,entry)!=entry:mixed.add(sid)
+        current=r.host.regular_file(idx)
+        if not os.path.samestat(stat,current) or r.stamp(stat)!=r.stamp(current):
+            raise ValueError('Kimi index changed during read')
         for sid in mixed:entries.pop(sid,None)
         cache.update(stamp=stamp,entries=entries)
-    entries=cache['entries']
+    return cache['entries']
+
+def kimi_binding(r,link,path):
+    ref=link['original']
+    mode=ref['kind']
+    base=r.extension('originals').roots(r)[mode]
+    if not ref.get('indexed') and not os.path.lexists(kimi_index(base)):return
+    entry=_kimi_entries(base,r,_kimi_cache(r,mode)).get(link['session'])
+    if entry!=dict(workDir=str(r.ROOT/ref['cwd']),sessionDir=str(path.parents[2])):
+        raise ValueError('Kimi session no longer belongs to this project')
+
+def kimi(base,r,state,emit,mode,cache,classify):
+    try:entries=_kimi_entries(base,r,cache)
+    except FileNotFoundError:return
+    since=state['since']
     live=set()
     for sid,row in entries.items():
         d=Path(row['sessionDir'])
@@ -50,7 +71,7 @@ def kimi(base,r,state,emit,mode,cache,classify):
             session=sid if aid=='main' else 'branch-'+key(sid+aid)
             def send(turn,kind,**kwargs):
                 emit('kimi',session,turn,kind,mode if aid=='main' else 'subagent',sid if aid!='main' else '',
-                     original=dict(kind=mode,relative=path.relative_to(base).as_posix(),identity=[st.st_dev,st.st_ino],
+                     original=dict(kind=mode,relative=path.relative_to(base).as_posix(),identity=[st.st_dev,st.st_ino],indexed=True,
                                    since=since,cwd=Path(row['workDir']).relative_to(r.ROOT).as_posix()),**kwargs)
             models={}
             with r.host.open_source(path,expected=st) as f:
@@ -75,7 +96,7 @@ def kimi(base,r,state,emit,mode,cache,classify):
                         send(turn,'start',prompt=text if user else '',event_ms=o.get('time'),generated=generated)
                     if (o.get('type')=='turn.ended' and o.get('agentId')==aid and 'turn' in cursor
                             and str(o.get('turnId'))==str(cursor['turn'])):
-                        send(cursor.pop('turn'),'stop',event_ms=o.get('time'))
+                        send(cursor.pop('turn'),'stop',event_ms=o.get('time'),interrupted=o.get('reason')!='completed')
                     if o.get('type')!='context.append_loop_event':continue
                     e=o.get('event') or {}
                     if e.get('type')=='step.end':
@@ -277,6 +298,7 @@ class Reader:
         for label in self.paths:
             if label not in access:
                 self.stamps.pop(label,None)
+                if label in KIMI_HOMES:vars(self.r).get('_kimi_indexes',{}).pop(label,None)
                 continue
             since=access[label]
             source=self.state.setdefault(label,{'since':since or int(time.time()*1000)})
@@ -313,12 +335,13 @@ class Reader:
         for label,path in self.paths.items():
             if label not in self.access:continue
             latest=None
-            def emit(agent,sid,turn,kind,mode,parent,prompt='',command='',code=None,output='',file='',event_ms=None,tool_error=None,original=None,selected=None,generated=False):
+            def emit(agent,sid,turn,kind,mode,parent,prompt='',command='',code=None,output='',file='',event_ms=None,tool_error=None,original=None,selected=None,generated=False,interrupted=False):
                 nonlocal dirty,latest
                 if not re.fullmatch('[A-Za-z0-9_-]{1,100}',str(sid)):return
                 data=r.extension('adapters').pulled(r.ROOT,sid,turn,kind,mode,parent,prompt,
                     command if isinstance(command,list) else classify(command),code,output,event_ms,tool_error)
                 r.extension('adapters').model_field(data,selected)
+                if interrupted:data['hook_event_name']='Interrupt'
                 if generated:data['_generated_turn']=True
                 if original:data['_original']=original
                 if kind=='activity' and file and r.allowed(file):
@@ -348,7 +371,7 @@ class Reader:
                     if stamps:zcode(path,r,state,emit,classify)
                     self.stamps[label]=stamps
                 elif label in KIMI_HOMES:
-                    kimi(path,r,state,emit,label,self.stamps.setdefault(label,{}),classify)
+                    kimi(path,r,state,emit,label,self.stamps.setdefault(label,_kimi_cache(r,label)),classify)
                 else:raise ValueError('Unsupported reader')
                 if latest:
                     path=r.HOME/(label+'.seen')

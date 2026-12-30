@@ -5,7 +5,7 @@ from http.server import ThreadingHTTPServer
 
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
-import clients,harness,opencode
+import clients,harness,opencode,vault_cli
 
 class Local(opencode.Local):
     def do_POST(self):
@@ -90,6 +90,8 @@ def exercise(agent,exe,root,url):
         return p.stdout
     run(sys.executable,'-IB',HERE.parent/'setup.py','install',project,'--scanner',shutil.which('gitleaks'),
         '--scope','src','--'+agent,'--no-start')
+    store=home/'.local/share/trail-history'
+    phrase=run(sys.executable,'-IB','-c',vault_cli.SETUP,store).strip()
     answer=dict(deepseek=deepseek,kimi=kimi,zcode=zcode)[agent](run,exe,home,url)
     run(sys.executable,'-IB','-c',"""import sys
 sys.path.insert(0,sys.argv[1])
@@ -108,6 +110,15 @@ reopened.forget()
 assert not (r.HOME/'discussion.json').exists()
 assert reopened.preview(approved=True)==page
 """,home/'.local/share/trail-history',agent,PROMPT,answer)
+    check="""import sys
+sys.path.insert(0,sys.argv[1])
+import recorder as r
+phrase=input()
+expected={sys.argv[2]:(sys.argv[3],sys.argv[4])}
+"""+vault_cli.CHECK
+    subprocess.run([sys.executable,'-IB','-c',check,store,agent,PROMPT,answer],input=phrase+'\n',text=True,
+                   env=env,cwd=project,check=True,timeout=45)
+    print(agent,'automatic encrypted backup and offline recovery OK',flush=True)
     print(agent,'discussion · real original, local answer, round, pin, reopen, unlink OK',flush=True)
 
 if __name__=='__main__':

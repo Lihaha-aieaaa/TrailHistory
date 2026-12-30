@@ -156,7 +156,7 @@ def trial(src,prior,version,mode,*,desktop=False):
         cli('--project','second','pause')
         event=dict(cwd=str(project),hook_event_name='UserPromptSubmit',
                    session_id='demo',turn_id='sample',prompt='exercise local code')
-        if version=='1.0.0-rc.7':discussion_fixture(home,project,event)
+        if version in ('1.0.0-rc.7','1.0.0-rc.8'):discussion_fixture(home,project,event)
         cli('codex',data=event)
         script.write_bytes(b'x=2\r\n')
         cli('capture')
@@ -169,7 +169,7 @@ def trial(src,prior,version,mode,*,desktop=False):
         saved={p:p.read_bytes() for p in [reminders,project/'.codex/hooks.json',second/'.claude/settings.local.json',
                store/'last.json',extra/'last.json',store/'files.json',extra/'files.json',policy,
                *(store/'links').glob('*.json')]}
-        if version=='1.0.0-rc.7':
+        if version in ('1.0.0-rc.7','1.0.0-rc.8'):
             discussion_check(store,create=True)
             for path in (store/'discussion.json',Path(event['transcript_path'])):
                 saved[path]=path.read_bytes()
@@ -233,7 +233,7 @@ app.upgrade(manage=True)
             if path.name!='files.json':assert path.read_bytes()==contents,path
             else:assert read(path).keys()==json.loads(contents).keys()
         assert not (store/'sync.json').exists() and not (store/'share').exists()
-        if version=='1.0.0-rc.7':discussion_check(store,create=False)
+        if version in ('1.0.0-rc.7','1.0.0-rc.8'):discussion_check(store,create=False)
         assert b'exercise local code' in cli('trace',next((store/'links').glob('*.json')).stem)
         run(src/'setup.py','check')
         first=read(store/'last.json')['head']
@@ -273,7 +273,8 @@ def main(src,jobs,*,desktop=False):
                            ('1.0.0-rc.6','eb9807f5aebac10a5d0bfc9e68ccff1c7cb69a6e'),
                            ('1.0.0-rc.6','3e2f9884a85ffcac8c67a467fec20d878a23d143'),
                            ('1.0.0-rc.6','a7b4d74961dc9a8e78dd49e55b11e644b4de1669'),
-                           ('1.0.0-rc.7','f2c537f9be1021f7d347f7c0c751049764075566')]
+                           ('1.0.0-rc.7','f2c537f9be1021f7d347f7c0c751049764075566'),
+                           ('1.0.0-rc.8','fa24ba3d1566b228b1f22ee3d38ee6394ebecc78')]
     def check(entry):
         version,commit=entry
         with tempfile.TemporaryDirectory() as tmp:

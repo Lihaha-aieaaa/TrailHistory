@@ -336,3 +336,32 @@ class Installer(unittest.TestCase):
         log=child.git('log','--format=%B','main')
         self.assertIn('active fixture',log)
         self.assertNotIn('offline fixture',log)
+
+    def test_full_bundle_repairs_individual_vault_components_with_rollback(self):
+        import shutil
+        a=self.app
+        with patch.object(sys,'argv',self.args+['--no-start']):a.main()
+        source=self.root/'complete'
+        source.mkdir()
+        for name in [*a.manifest['runtime'],'manifest.json','setup.py','LICENSE']:
+            shutil.copyfile(a.src/name,source/name)
+        incoming=source/'vault-libs-1'/'nacl'
+        incoming.mkdir(parents=True)
+        (incoming/'public.py').write_bytes(b'# correct module')
+        (incoming/'utils.py').write_bytes(b'# utility')
+        target=a.base/'vault-libs-1'/'nacl'
+        target.mkdir(parents=True)
+        (target/'utils.py').write_bytes(b'# broken')
+        settings=(a.base/'settings.json').read_bytes()
+        def offered():return a.updater.newer_bundle(a.base,source,a.manifest['version'])
+        self.assertTrue(offered())
+        with patch.object(a,'src',source):
+            with patch.object(a,'loader',side_effect=[a.loader(),RuntimeError('fault')]):
+                with self.assertRaisesRegex(RuntimeError,'fault'):a.upgrade()
+            self.assertFalse((target/'public.py').exists())
+            self.assertEqual((target/'utils.py').read_bytes(),b'# broken')
+            a.upgrade()
+        self.assertEqual((target/'public.py').read_bytes(),b'# correct module')
+        self.assertEqual((target/'utils.py').read_bytes(),b'# utility')
+        self.assertEqual((a.base/'settings.json').read_bytes(),settings)
+        self.assertFalse(offered())

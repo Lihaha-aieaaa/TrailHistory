@@ -1,6 +1,7 @@
 """Interactive installer for the desktop archives. Runs from the extracted package."""
 import hashlib,importlib.util,json,os,shutil,stat,subprocess,sys,tempfile,time,urllib.request,webbrowser,zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 SRC=Path(__file__).resolve().parent
 HOME=Path.home()
@@ -162,6 +163,38 @@ def desktop_runtime():
     spec.loader.exec_module(r)
     return r
 
+def backups_panel(window,selected,language):
+    runtime=desktop_runtime()
+    target=runtime.extension('projects').bind(runtime,selected)
+    return target.extension('vault_panel').open_panel(window,target,language)
+
+def backup_action(info,tr):
+    if info.get('state')=='error' or info.get('issue'):return tr('检查对话备份…'),'Risk.TButton'
+    if info.get('due'):return tr('复核对话备份…'),'Share.TButton'
+    return tr('对话备份…'),'TButton'
+
+def watch_backups(control,project,tr):
+    """Refresh just this button, never the project list or a client transcript."""
+    vault=local_module('vault_store')
+    folder=STORE if project=='default' else STORE/'projects'/project
+    target=SimpleNamespace(HOME=folder,host=local_module('host'))
+    def refresh():
+        if not control.winfo_exists():return
+        label,style=backup_action(vault.summary(target),tr)
+        control.configure(text=label,style=style)
+    def tick():
+        nonlocal timer
+        refresh()
+        timer=control.after(60000,tick)
+    timer=control.after(60000,tick)
+    control.bind('<Destroy>',lambda event:control.after_cancel(timer),add='+')
+    return refresh
+
+def recovery_panel(window,language):
+    # No settings, recorder, client adapter, project or Git installation required.
+    local=SimpleNamespace(host=local_module('host'),extension=local_module)
+    return local_module('vault_panel').open_panel(window,local,language,standalone=True)
+
 def guard_panel(window,selected,language,changed):
     runtime=desktop_runtime()
     target=runtime.extension('projects').bind(runtime,selected)
@@ -205,19 +238,20 @@ def main():
     import tkinter as tk
     from tkinter import filedialog,messagebox,simpledialog,ttk
     global STORE
+    recovering=sys.argv[1:] in (['--recover'],['--recover','--check-panel'])
     panel=MAC and sys.argv[1:2]==['--mac-panel']
     if panel:
         name=sys.argv[2]
         if not name or name.startswith('.') or Path(name).name!=name:raise ValueError('Unexpected local store')
         STORE=HOME/'.local/share'/name
         if STORE.resolve()!=STORE:raise ValueError('Linked local store')
-    elif SRC.parent==HOME/'.local/share' and (SRC/'settings.json').is_file():STORE=SRC
+    elif not recovering and SRC.parent==HOME/'.local/share' and (SRC/'settings.json').is_file():STORE=SRC
     custom=STORE!=HOME/'.local/share/trail-history'
-    if custom and not (STORE/'settings.json').is_file():raise ValueError('No existing archive')
+    if not recovering and custom and not (STORE/'settings.json').is_file():raise ValueError('No existing archive')
     window=tk.Tk()
     dashboard.theme(window,local_module('artwork'))
     if not MAC:window.iconphoto(True,*window.trail_icons)
-    if panel:
+    if panel or (MAC and recovering):
         # The native main window owns the Dock icon. This child only hosts the manager.
         import ctypes
         objc=ctypes.CDLL('/usr/lib/libobjc.A.dylib')
@@ -238,6 +272,7 @@ def main():
     def code():return next(k for k,v in languages.NAMES.items() if v==language.get())
     def tr(text):
         return languages.translate(code(),text)
+    def recover():return recovery_panel(window,code())
     def error(typ,exc,tb):
         message=str(exc)
         if 'Busy: watch.lock' in message:
@@ -263,17 +298,22 @@ def main():
             window.after(100,finish)
         window.mainloop()
         return
-    if panel and not pending() and sys.argv[4:5] in (['--protected'],['--traces']):
+    if recovering or (panel and not pending() and sys.argv[4:5] in (['--protected'],['--traces'],['--backups'])):
         # A shortcut may open a project panel, never choose files or send data.
         window.withdraw()
-        if sys.argv[4]=='--traces':
-            child=traces_panel(window,sys.argv[3])
+        shortcut='--recover' if recovering else sys.argv[4]
+        if shortcut=='--protected':child=guard_panel(window,sys.argv[3],code(),window.destroy)
+        else:
+            if recovering:child=recover()
+            elif shortcut=='--traces':child=traces_panel(window,sys.argv[3])
+            else:child=backups_panel(window,sys.argv[3],code())
             child.bind('<Destroy>',lambda e:window.after_idle(window.destroy) if e.widget is child else None,add='+')
-        else:child=guard_panel(window,sys.argv[3],code(),window.destroy)
-        if sys.argv[5:]==['--check-panel']:
+        if sys.argv[-1:]==['--check-panel']:
             window.update()
             if not child.winfo_viewable():raise ValueError('Missing project panel')
-            window.after(80,child.destroy if sys.argv[4]=='--traces' else window.destroy)
+            if recovering and (not child.open_file.winfo_ismapped() or child.table.winfo_ismapped()):
+                raise ValueError('Missing recovery controls')
+            window.after(80,child.destroy if shortcut!='--protected' else window.destroy)
         window.mainloop()
         return
     top=ttk.Frame(window,style='Paper.TFrame',padding=(18,10))
@@ -402,11 +442,14 @@ def main():
             return ctl
         def busy(control,work,done):
             dashboard.run_setup(window,control,tr,work,done,progress='正在检查并更新，请稍候…')
+        def unavailable(message):
+            show(message)
+            button('刷新',manage)
+            button('打开加密备份…',recover)
+        damaged='安装状态异常，请保留原目录，用同版或更新的完整安装包检查。'
         if pending():
             if custom:
-                show('自定义留档正在维护。请在维护结束后刷新。如果操作已中断，请沿用原来的安装方式恢复。',13)
-                button('刷新',manage)
-                return
+                return unavailable('自定义留档正在维护。请在维护结束后刷新。如果操作已中断，请沿用原来的安装方式恢复。')
             try:
                 state=updater.check_repair(STORE,SRC,updater.platform_host())
                 if not state: return manage()
@@ -414,9 +457,7 @@ def main():
                 if not isinstance(cfg,dict) or not isinstance(cfg.get('python'),str) or not cfg['python']:
                     raise ValueError('Incomplete configuration')
             except (OSError,ValueError,KeyError,TypeError,RecursionError):
-                show('安装状态异常，请保留原目录，用同版或更新的完整安装包检查。')
-                button('刷新',manage)
-                return
+                return unavailable(damaged)
             label='修复中断的升级' if state['op']=='upgrade' else '继续完成安装'
             reason=('升级未完成。请使用同一版或更新的完整安装包修复，保留原有项目、设置和历史。'
                     if state['op']=='upgrade' else '安装或恢复未完成。继续使用原来的项目范围、客户端选择和设置完成注册。')
@@ -427,15 +468,22 @@ def main():
             if SRC!=STORE:control=button(label,repair)
             else:show('请退出此窗口，从下载的完整安装包重新打开。')
             button('刷新',manage)
+            button('打开加密备份…',recover)
             return
-        cfg=config()
+        try:
+            cfg=config()
+            if not isinstance(cfg,dict) or not all(isinstance(cfg.get(k),str) and cfg[k] for k in ('python','version','root')):
+                return unavailable(damaged)
+            installed=updater.version(cfg['version'])
+            newer=updater.newer_bundle(STORE,SRC,cfg['version'])
+        except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError):
+            return unavailable(damaged)
         if not custom and (STORE/'uninstalled').exists():
             show('已卸载，原来的历史和配置仍保留在本机。')
             button('恢复原有安装',lambda:(run(SRC/'setup.py','restore'),manage()))
+            button('打开加密备份…',recover)
             return
         cli=STORE/'recorder.py'
-        installed=updater.version(cfg['version'])
-        newer=updater.newer_bundle(STORE,SRC,cfg['version'])
         target=VERSION+('  ·  build '+str(PACKAGE['build']) if cfg['version']==VERSION and newer else '')
         def check_updates():
             dashboard.update_panel(window,STORE,updater,tr,manage,custom=custom)
@@ -456,7 +504,11 @@ def main():
         modern=installed>=updater.version('0.7.0-beta.5')
         managed=installed>=updater.version('0.8.0')
         if modern:
-            rows={row['name']:row for row in json.loads(run(cli,'projects','list','--json'))}
+            try:
+                rows={row['name']:row for row in json.loads(run(cli,'projects','list','--json'))}
+                if 'default' not in rows:raise ValueError('Missing project')
+            except (OSError,ValueError,KeyError,TypeError,RuntimeError):
+                return unavailable('无法读取本地记录。请刷新后重试。')
         else:
             rows={'default':dict(name='default',root=cfg['root'],state='legacy',files='—',sync=bool(cfg.get('repo')))}
         if current.get() not in rows:current.set('default')
@@ -503,7 +555,15 @@ def main():
                 run(cli,'--project',current.get(),'resume' if paused else 'pause')
                 manage()
             secondary.append((tr('继续此项目' if paused else '暂停此项目'),toggle,'TButton'))
-        dashboard.toolbar(body,primary,secondary)
+        backup=row.get('discussionBackup')
+        if backup:
+            def open_backups():
+                child=backups_panel(window,row['name'],code())
+                child.bind('<Destroy>',lambda e:refresh_backups() if e.widget is child else None,add='+')
+            label,style=backup_action(backup,tr)
+            primary.append((label,open_backups,style))
+        buttons=dashboard.toolbar(body,primary,secondary)
+        if backup:refresh_backups=watch_backups(buttons[open_backups],row['name'],tr)
         if row.get('rootUnavailable'):note(line(body),tr('原项目目录不可用。请将原目录移回，历史已保留。'))
         if row.get('captureBlocked') and not archived and (STORE/'privacy.py').is_file():
             warning=line(body)
@@ -545,7 +605,7 @@ def main():
             def change(*args):
                 if updater.managed(STORE):
                     return run(STORE/'setup.py','upgrade','--manage-watcher',*args)
-                restart=cfg['manual'] and not cfg.get('autostart') and updater.platform_host().stop_watcher(STORE,for_upgrade=True)
+                restart=cfg.get('manual') and not cfg.get('autostart') and updater.platform_host().stop_watcher(STORE,for_upgrade=True)
                 try:
                     run(STORE/'setup.py','upgrade',*args)
                 finally:
@@ -584,6 +644,7 @@ def main():
         replay_row=line(exports)
         action(replay_row,'按步骤还原…',lambda:replay('step'))
         action(replay_row,'从独立报告还原源码',replay)
+        action(line(exports),'打开加密备份…',recover)
         caption=tr('项目')+'  ·  '+row['name']
         if not archived and 'promptRecording' in row:
             enable=not row['promptRecording']
@@ -614,7 +675,7 @@ def main():
         if custom:
             action(line(settings),'检查更新',check_updates)
             return
-        if cfg['manual']:
+        if cfg.get('manual'):
             service=line(settings)
             for op,title in [('start','启动后台留档'),('stop','停止后台留档')]:
                 action(service,title,lambda op=op:(run(cli,op),manage()))
@@ -666,7 +727,10 @@ def main():
                     for flag in (*clients.values(),*picker.types.values()):flag.set(False)
                 picker.load(rows,optional,recommended)
             if not rows and not optional:messagebox.showinfo(tr('范围'),tr('没有找到可记录的源码，请重新选择。'))
-        button('选择项目文件夹…',browse)
+        pick_bar=ttk.Frame(frame)
+        pick_bar.pack(fill='x')
+        button('选择项目文件夹…',browse,pick_bar)
+        button('打开加密备份…',recover,pick_bar)
         box=ttk.Frame(frame)
         box.pack(fill='both',expand=True,pady=6)
         listing=tk.Listbox(box,selectmode='multiple',exportselection=False,height=7,highlightthickness=0)

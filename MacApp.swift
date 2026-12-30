@@ -73,7 +73,38 @@ struct FileProtectionInfo: Decodable {
     var alert: Bool { issue || unread > 0 }
 }
 
+struct DiscussionBackupInfo: Decodable {
+    let state: String
+    var due: Bool
+    let nextDue: TimeInterval?
+    let waiting: Int?
+    let issue: String?
+    var needsCheck: Bool { state == "error" || !(issue ?? "").isEmpty }
+    mutating func updateDue(at now: TimeInterval) -> Bool {
+        guard let nextDue, due != (now >= nextDue) else { return false }
+        due = now >= nextDue
+        return true
+    }
+}
+
+// SQLite uses a rollback journal. A committed write changes the database file itself.
+struct BackupStamp: Equatable {
+    let inode: ino_t
+    let seconds, nanos: Int
+    init?(_ file: URL) {
+        var st=stat()
+        guard directPath(file),lstat(file.path,&st)==0,st.st_nlink==1 else { return nil }
+        inode=st.st_ino
+        seconds=st.st_ctimespec.tv_sec
+        nanos=st.st_ctimespec.tv_nsec
+    }
+    func changedSince(_ start: TimeInterval) -> Bool {
+        TimeInterval(seconds)+TimeInterval(nanos)/1e9 >= start
+    }
+}
+
 struct Project: Decodable {
+    var discussionBackup: DiscussionBackupInfo?
     let protection: FileProtectionInfo?
     let traceReview: Bool?
     let name, root, state: String
@@ -187,6 +218,9 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     private weak var reminderMenu:NSMenuItem?
     private weak var reminderButton:NSButton?
     private var modelAlerts:ModelAlerts?
+    private var backupControls=[Int:(button:Click,stamp:BackupStamp?)]()
+    private var backupReadStarted: TimeInterval = 0
+    private var readingBackups = false
     private var queuedTargets=[ModelTarget]()
     var projects = [Project]()
     var timelines = [String:HistoryWindow]()
@@ -204,6 +238,13 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
     var openTitle: String { t("打开 TrailHistory","Open TrailHistory","打開 TrailHistory") }
     var manageTitle: String { t("管理项目…","Manage projects…","管理專案…") }
     var timelineTitle: String { t("打开时间线","Open timeline","打開時間軸") }
+    var backupsTitle: String { t("对话备份…","Backups…","對話備份…") }
+    var recoveryTitle: String { t("打开加密备份…","Open encrypted backup…","開啟加密備份…") }
+    func backupTitle(_ info: DiscussionBackupInfo) -> String {
+        if info.needsCheck { return t("检查对话备份…","Check backups…","檢查對話備份…") }
+        if info.due { return t("清洗提醒","Review due","清理提醒")+" · "+String(info.waiting ?? 0) }
+        return backupsTitle
+    }
     var tracesTitle: String { t("上传轨迹…","Upload traces…","上傳軌跡…") }
     var quitTitle: String { t("退出界面，保留后台留档","Quit interface, keep recording","結束介面，保留背景留檔") }
     var protectedTitle: String { t("重点文件保护…","Protected files…","重點檔案保護…") }
@@ -267,6 +308,10 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             item.menu=statusMenu
             status=item
             modelAlerts=ModelAlerts(self)
+            Timer.scheduledTimer(withTimeInterval:60,repeats:true) { [weak self] _ in
+                guard let self,self.window.occlusionState.contains(.visible) else { return }
+                self.checkBackups()
+            }.tolerance = 5
             NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(wake),name:NSWorkspace.didWakeNotification,object:nil)
         }
         buildMenus()
@@ -303,6 +348,13 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps:true)
         if !busy && Date().timeIntervalSince(refreshTime)>2 { refresh() }
+    }
+    @objc func backupsFromMenu(_ item: NSMenuItem) {
+        if let project = item.representedObject as? Project { openManager(project.name, panel:.backups) }
+    }
+    @objc func recover() { openManager("",panel:.recover) }
+    private func recoveryButton() -> Click {
+        Click(recoveryTitle,symbol:"lock.doc") { [weak self] in self?.recover() }
     }
     @objc func manage() { openManager("default") }
     @objc func quit() { NSApp.terminate(nil) }
@@ -368,6 +420,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         app.addItem(.separator())
         app.addItem(item(openTitle,#selector(show),key:"1"))
         app.addItem(item(manageTitle,#selector(manage),key:","))
+        app.addItem(item(recoveryTitle,#selector(recover)))
         let reminders=item(reminderTitle+"…",#selector(configureReminders))
         app.addItem(reminders)
         reminderMenu=reminders
@@ -408,6 +461,9 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             let parent = item(project.title+"   ·   "+state(project),nil)
             let actions = NSMenu()
             actions.addItem(item(timelineTitle,#selector(openFromMenu(_:)),project:project))
+            if let info = project.discussionBackup {
+                actions.addItem(item(backupTitle(info),#selector(backupsFromMenu(_:)),project:project))
+            }
             if project.traceReview == true {
                 actions.addItem(item(tracesTitle,#selector(tracesFromMenu(_:)),project:project))
             }
@@ -425,11 +481,20 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             menu.addItem(reminder)
         }
         if store != nil { menu.addItem(item(manageTitle,#selector(manage))) }
+        menu.addItem(item(recoveryTitle,#selector(recover)))
         menu.addItem(item(quitTitle,#selector(quit)))
     }
-    enum Panel: String { case settings="", protected="--protected", traces="--traces", discussion="--discussion" }
+    enum Panel: String { case settings="", protected="--protected", traces="--traces", backups="--backups", discussion="--discussion", recover="--recover" }
     func openManager(_ name: String, panel: Panel = .settings, step:String?=nil, reveal:((String)->Void)?=nil) {
-        guard let store else { return }
+        var arguments = ["-IB",resources.appendingPathComponent("launcher.py").path]
+        if panel == .recover {
+            // Recovery uses the app's own reader, even if the local installation is unavailable.
+            arguments.append(panel.rawValue)
+        } else {
+            guard let store else { return }
+            arguments += ["--mac-panel",store.lastPathComponent,name]
+            if panel != .settings { arguments.append(panel.rawValue) }
+        }
         if panel == .discussion {
             guard let step,step.range(of:"^[0-9a-f]{40}$",options:.regularExpression) != nil else {return}
         }
@@ -441,7 +506,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         let child = Process()
         child.executableURL = python
         child.currentDirectoryURL = resources
-        child.arguments = ["-IB",resources.appendingPathComponent("launcher.py").path,"--mac-panel",store.lastPathComponent,name] + (panel == .settings ? [] : [panel.rawValue])
+        child.arguments = arguments
         child.standardError = FileHandle.nullDevice
         let pipe = panel == .discussion ? Pipe():nil
         if let pipe,let step {
@@ -458,7 +523,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
                 if task.terminationStatus != 0 {
                     self.alert(self.t("管理窗口打开失败。请检查应用包和本地安装。","Cannot open manager. Check the app bundle and local installation.","管理視窗開啟失敗。請檢查應用程式和本機安裝。"))
                 }
-                self.refresh()
+                if panel != .recover { self.refresh() }
                 if panel == .settings { self.show() }
             }
         }
@@ -586,6 +651,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             && !files.fileExists(atPath:store.appendingPathComponent("uninstalled").path)
         if !installed { pendingChanges.removeAll(); projects = []; issue = false; display(maintenance:maintenance); return }
         busy = true
+        backupReadStarted = Date().timeIntervalSince1970
         invoke(["projects","list","--json"]) { [weak self] data in
             guard let self else { return }
             self.busy = false
@@ -607,7 +673,57 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             if self.pendingRefresh { self.pendingRefresh = false; self.refresh() }
         }
     }
-    func card(_ project: Project) -> NSView {
+    private func updateBackup(_ index:Int,_ info:DiscussionBackupInfo) {
+        guard let button=backupControls[index]?.button else { return }
+        projects[index].discussionBackup=info
+        let title=backupTitle(info)
+        guard button.title != title else {return}
+        button.title=title
+        button.image=NSImage(systemSymbolName:info.needsCheck ? "exclamationmark.lock" : "lock.doc",accessibilityDescription:button.title)
+        button.contentTintColor = info.due || info.needsCheck ? caution : nil
+    }
+    // Only visible, enabled vaults need a stat. Deadlines come from the CLI so idle
+    // windows advance the reminder without launching Python or rebuilding the page.
+    private func checkBackups(at now:TimeInterval=Date().timeIntervalSince1970,done:(()->Void)?=nil) {
+        guard !busy,!readingBackups,let store,let list=scroll,let document=list.documentView else { done?();return }
+        var changed=[(index:Int,stamp:BackupStamp?)]()
+        for (index,watch) in backupControls {
+            guard list.documentVisibleRect.intersects(watch.button.convert(watch.button.bounds,to:document)),
+                  var info=projects[index].discussionBackup,info.state != "off" else { continue }
+            let name=projects[index].name
+            let folder=name=="default" ? store : store.appendingPathComponent("projects/"+name)
+            let stamp=BackupStamp(folder.appendingPathComponent("discussion-backups/store.sqlite"))
+            // A write can race the initial project list. Compare against its start
+            // time until we have a file stamp for this card, even after scrolling.
+            let needsRead:Bool
+            if let previous=watch.stamp { needsRead = previous != stamp }
+            else if info.state=="error" { needsRead = stamp != nil }
+            else { needsRead = stamp?.changedSince(backupReadStarted) ?? true }
+            if needsRead {
+                changed.append((index,stamp))
+            } else {
+                if watch.stamp==nil,let stamp { backupControls[index]?.stamp=stamp }
+                if info.updateDue(at:now) { updateBackup(index,info) }
+            }
+        }
+        guard !changed.isEmpty else { done?();return }
+        readingBackups=true
+        invoke(["projects","backup-status"]+changed.map {projects[$0.index].name}) { [weak self,weak list] data in
+            defer { done?() }
+            guard let self else {return}
+            self.readingBackups=false
+            guard let list,list===self.scroll,let data,
+                  let rows=try? JSONDecoder().decode([String:DiscussionBackupInfo].self,from:data) else {return}
+            for (index,stamp) in changed {
+                guard let info=rows[self.projects[index].name] else {continue}
+                // Retry a transient lock once without waking Python forever on a damaged file.
+                let retry = info.state=="error" && self.projects[index].discussionBackup?.state != "error"
+                self.backupControls[index]?.stamp=retry ? nil : stamp
+                self.updateBackup(index,info)
+            }
+        }
+    }
+    func card(_ project: Project,index:Int) -> NSView {
         let card = NSBox()
         card.boxType = .custom
         card.fillColor = NSColor(name:nil) { style in
@@ -670,6 +786,15 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         actions.addArrangedSubview(spacer())
         actions.addArrangedSubview(Click(t("项目设置…","Settings…","專案設定…"),symbol:"slider.horizontal.3") { [weak self] in self?.openManager(project.name) })
         var lines: [NSView] = [headline,summary]
+        if let info = project.discussionBackup {
+            let review = Click(backupTitle(info),symbol:info.needsCheck ? "exclamationmark.lock" : "lock.doc") { [weak self] in
+                self?.openManager(project.name,panel:.backups)
+            }
+            review.setContentCompressionResistancePriority(.required,for:.horizontal)
+            if info.due || info.needsCheck { review.contentTintColor = caution }
+            if info.state != "off" { backupControls[index]=(review,nil) }
+            lines[1] = stack([summary,spacer(),review],spacing:6)
+        }
         if project.storagePaused {
             let tip = t("源码留档已暂停。请将已核对的导出移出留档目录，再到「项目设置」检查存储。",
                         "Source capture paused. Move reviewed exports out of the archive, then check storage in Settings.",
@@ -720,7 +845,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
             label(t("从一个项目开始","Start with one project","從一個專案開始"),21,.bold,ink),
             label(t("选好范围，保存代码时自动记录。","Pick a scope. Edits are logged on save.","選好範圍，儲存程式時自動記錄。"),13,.regular,secondary),
             label(t("客户端接入和上传由你决定。","You choose clients and when to share.","用戶端接入和上傳由你決定。"),13,.regular,secondary),
-            choose],vertical:true,spacing:10)
+            choose,recoveryButton()],vertical:true,spacing:10)
         intro.setCustomSpacing(20,after:intro.arrangedSubviews[2])
         let sample=stack([label(t("示例时间线","Example timeline","範例時間軸"),12,.semibold,secondary)],vertical:true,spacing:14)
         for (n,text) in [t("测试通过","Tests passed","測試通過"),t("修改 app.py","Edit app.py","修改 app.py"),t("项目起点","Initial snapshot","專案起點")].enumerated() {
@@ -794,7 +919,8 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         list.hasVerticalScroller = true
         list.autohidesScrollers = true
         list.scrollerStyle = .overlay
-        let rows = stack(projects.map(card),vertical:true,spacing:12)
+        backupControls.removeAll()
+        let rows = stack(projects.enumerated().map { card($0.element,index:$0.offset) },vertical:true,spacing:12)
         if firstRun { rows.addArrangedSubview(welcome()) }
         else if projects.isEmpty {
             let heading, text: String
@@ -822,6 +948,7 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
                 start.addArrangedSubview(Click(title,symbol:maintenance ? "wrench" : "folder.badge.plus",primary:true) { [weak self] in self?.manage() })
                 if checking && maintenance { print("Maintenance",title) }
             }
+            start.addArrangedSubview(recoveryButton())
             start.edgeInsets = NSEdgeInsets(top:50,left:8,bottom:8,right:8)
             rows.addArrangedSubview(start)
         }
@@ -863,16 +990,28 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
         }
         if checking {
             populate(statusMenu)
+            func hasButton(_ view:NSView,_ title:String) -> Bool {
+                if let button=view as? Click,button.title==title {return button.isEnabled && button.window===window}
+                return view.subviews.contains { hasButton($0,title) }
+            }
+            let recoveryOK = statusMenu.item(withTitle:recoveryTitle) != nil && (!projects.isEmpty || hasButton(rows,recoveryTitle))
+            if projects.isEmpty {print("Recovery",recoveryTitle,recoveryOK)}
             let actions = statusMenu.items.filter { $0.submenu != nil }
             let sizesOK = rows.arrangedSubviews.allSatisfy { $0.bounds.width > 440 && $0.bounds.height >= 80 }
             let controlsOK = !installed || (reminderButton?.title==reminderTitle && reminderButton?.window===window &&
                 reminderMenu?.isHidden==false && statusMenu.item(withTitle:reminderTitle+"…") != nil)
             if status==nil {print("system status item absent; reminder controls",controlsOK)}
-            let enabled = status==nil && routeIcon != nil && statusMenu.delegate != nil && !issue && sizesOK && controlsOK
+            let enabled = status==nil && routeIcon != nil && statusMenu.delegate != nil && !issue && sizesOK && controlsOK && recoveryOK
                 && actions.count == projects.filter({ $0.state != "archived" }).count
                 && zip(actions,projects.filter { $0.state != "archived" }).allSatisfy { action, project in
                     let menu=action.submenu
-                    return menu?.items.count == (project.protection == nil ? 2 : 3) + (project.traceReview == true ? 1 : 0)
+                    if let info=project.discussionBackup {
+                        let title=backupTitle(info)
+                        let shown=menu?.item(withTitle:title) != nil && hasButton(rows,title)
+                        if info.due {print("Backup menu",title,shown)}
+                        if !shown {return false}
+                    }
+                    return menu?.items.count == (project.protection == nil ? 2 : 3) + (project.traceReview == true ? 1 : 0) + (project.discussionBackup == nil ? 0 : 1)
                         && (menu?.item(withTitle:tracesTitle) != nil) == (project.traceReview == true)
                 }
             print("Native window",Int(content.bounds.width),"x",Int(content.bounds.height),
@@ -882,6 +1021,28 @@ final class Trail: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDele
                     let tag=ModelTarget(ModelTarget.projectKey(p),"","").badge(in:projects)
                     if tag.isEmpty || !p.title.hasPrefix(tag) {print("Inconsistent local badge");exit(1)}
                 }
+            }
+            if enabled && CommandLine.arguments.contains("--exercise-backups") {
+                guard let i=projects.firstIndex(where:{$0.name=="default"}),let button=backupControls[i]?.button,
+                      let info=projects[i].discussionBackup,let deadline=info.nextDue else {exit(1)}
+                let focus=window.firstResponder,position=list.contentView.bounds.origin
+                checkBackups(at:deadline-1)
+                guard button.title==backupsTitle,button.contentTintColor==nil else {exit(1)}
+                checkBackups(at:deadline)
+                guard button.title==backupTitle(info),button.contentTintColor==caution else {exit(1)}
+                print("Backup clock OK")
+                fflush(stdout)
+                guard readLine()=="refresh" else {exit(1)}
+                checkBackups {
+                    self.populate(self.statusMenu)
+                    let title=self.t("清洗提醒","Review due","清理提醒")+" · 5"
+                    guard self.scroll===list,list.contentView.bounds.origin==position,self.window.firstResponder===focus,
+                          button.window===self.window,button.title==title,
+                          self.statusMenu.items.contains(where:{$0.submenu?.item(withTitle:title) != nil}) else {exit(1)}
+                    print("Backup count OK")
+                    exit(0)
+                }
+                return
             }
             if enabled && CommandLine.arguments.contains("--timeline") {
                 let name = ProcessInfo.processInfo.environment["TRAIL_TEST_PROJECT"] ?? "default"
@@ -905,6 +1066,7 @@ final class FlippedView: NSView {
 // passwords or reusable approvals enter this process.
 private func verifyOwner(_ app: NSApplication) -> Never {
     let prompts = [
+        "discussion-purge":["永久移除这份本机对话备份","Permanently remove this local discussion backup","永久移除這份本機對話備份"],
         "review-purge":["永久删除选中的已发送草稿在本机的清洗副本和报告","Permanently remove selected sent drafts’ local copies and reports","永久刪除選取的已傳送草稿在本機的清洗副本和報告"],
         "guard-add":["开启所选文件的本机备份和盯防","Enable local backup and monitoring for the selected file","啟用所選檔案的本機備份和監看"],
         "guard-stop":["取消所选文件的盯防，保留保护副本","Stop watching the selected file and keep its backup","取消監看所選檔案，保留保護副本"],

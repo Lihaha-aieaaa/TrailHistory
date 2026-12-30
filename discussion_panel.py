@@ -1,4 +1,4 @@
-"""Per-step, in-memory viewer. This panel has no export, share or auto-read action."""
+"""Per-step, in-memory viewer. A local encrypted selection requires separate consent."""
 import queue,threading,time
 
 def stamp(when,fmt='%m-%d %H:%M'):
@@ -101,6 +101,7 @@ def open_panel(parent,project,t,load,jump):
         enable(saved,allowed and reader.saved)
         enable(remove,ready and reader.saved)
         enable(save,allowed and page and selected())
+        enable(copy_button,allowed and page and selected() and getattr(reader,'can_backup',False))
         enable(choice,allowed and page and choice.get())
         enable(back,allowed and page and choice.get())
     def pick(event=None):
@@ -182,6 +183,12 @@ def open_panel(parent,project,t,load,jump):
                 if kind in ('Wide','SourceLimit') and not timed():
                     status.set(t('原件或本轮文字过大。请在原客户端查看。','Session or turn too large. Open it in the original client.',
                                  '原件或本輪文字過大。請在原用戶端查看。'))
+                elif kind in ('Full','QuotaReached'):
+                    status.set(t('已到存储上限。请检查对话备份和项目额度。','Storage limit reached. Check backup and project limits.',
+                                 '已達儲存上限。請檢查對話備份和專案額度。'))
+                elif kind=='Duplicate':
+                    status.set(t('此片段已有备份。保留已有遮盖，没有再次保存。','Selection already saved. Existing masks kept. No duplicate created.',
+                                 '此片段已有備份。保留已有遮蓋，沒有再次儲存。'))
                 elif kind=='Ambiguous':
                     status.set(t('无法唯一核对这轮问答。请在原客户端检查重复提问、分支或消息变更。',
                                  'Cannot identify this exchange. Check repeated prompts, branches or edited messages in the client.',
@@ -212,7 +219,11 @@ def open_panel(parent,project,t,load,jump):
             status.set(t('请从更近的步骤打开。','Open a closer step.','請從較近的步驟開啟。'))
             return
         clear()
-        if pinned:interval.configure(text=t('已关联的片段','Linked excerpt','已關聯的片段'))
+        if pinned and timed():
+            interval.configure(text=t('已关联片段。备份请先读取对应时段，以便核对拒绝备份的要求。',
+                                      'Linked excerpt. Open its time window before backup to check opt-outs.',
+                                      '已關聯片段。備份請先讀取對應時段，以便核對拒絕備份的要求。'))
+        elif pinned:interval.configure(text=t('已关联的片段','Linked excerpt','已關聯的片段'))
         else:locate()
         options=dict(approved=True,cross=cross.get(),minutes=amount,shift=shift,saved=pinned,cancel=done.is_set)
         run(lambda:reader.preview(**options),render)
@@ -228,6 +239,26 @@ def open_panel(parent,project,t,load,jump):
         run(lambda:reader.pin(reviewed,numbers[0],numbers[-1],approved=True,cancel=done.is_set),
             lambda _:status.set(t('已关联到本机。原会话删除后不能还原正文。','Linked locally. If the original is deleted, text cannot be recovered.',
                                   '已在本機關聯。原對話刪除後無法還原原文。')))
+    def save_copy():
+        numbers=selected()
+        if not page or not numbers or win.busy:return
+        runtime=reader.r
+        vault=runtime.extension('vault_store')
+        if not vault.exists(runtime):
+            language=runtime.extension('languages')
+            runtime.extension('vault_panel').open_panel(win,runtime,language.read(language.preference()))
+            status.set(t('请先设置恢复口令，再点一次备份所选。','Set up a recovery passphrase, then choose Back up again.',
+                         '請先設定復原口令，再按一次備份所選。'))
+            return
+        count=len(numbers)
+        prompt=t(f'将所选 {count} 条原文加密保存在本机？可能含隐私或其他项目内容。移除关联或原件后副本仍保留。不上传。',
+                 f'Save these {count} messages in the local encrypted vault? Text can include private or cross-project details. Copies survive unlinking and source removal. No upload.',
+                 f'將選取的 {count} 則原文加密儲存在本機？可能含隱私或其他專案內容。移除關聯或原檔後副本仍保留。不上傳。')
+        if not messagebox.askyesno(title,prompt,parent=win,default='no'):return
+        reviewed=page
+        run(lambda:reader.backup(reviewed,numbers[0],numbers[-1],approved=True,cancel=done.is_set),
+            lambda _:status.set(t('已加密保存。可在项目的「对话备份」独立打开。','Encrypted. Open the copy in project Backups.',
+                                  '已加密儲存。可在專案的「對話備份」獨立開啟。')))
     def unlink():
         if messagebox.askyesno(title,t('仅移除此步的关联？原会话和留档不变。','Remove this link? Conversation and archive stay intact.',
                 '只移除此步的關聯？原對話和留檔保持不變。'),parent=win,default='no'):
@@ -280,6 +311,7 @@ def open_panel(parent,project,t,load,jump):
     interval=ttk.Label(bar)
     interval.pack(side='left')
     saved=win.saved_button=button(strip,t('查看已关联','Open linked','查看已關聯'),lambda:preview(pinned=True))
+    copy_button=win.backup_button=button(strip,t('备份所选…','Back up…','備份所選…'),save_copy)
     check=win.cross_check=ttk.Checkbutton(strip,variable=cross,command=reset,text=t(
             '同意跨目录查看，可能含其他项目内容','Include linked chat. Other projects may appear.',
             '同意跨目錄查看，可能含其他專案內容'))

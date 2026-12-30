@@ -27,6 +27,11 @@ def translate(code,key):
     return key
 
 DESKTOP={
+    '打开加密备份…':('Open encrypted backup…','開啟加密備份…'),
+    '检查对话备份…':('Check backups…','檢查對話備份…'),
+    '对话备份…':('Backups…','對話備份…'),
+    '复核对话备份…':('Review backups…','複核對話備份…'),
+    '清理时间线不会移除加密对话备份。':('Clearing the timeline keeps encrypted discussion backups.','清理時間軸不會移除加密對話備份。'),
     '检查更新':('Check for updates', '檢查更新'),
     '请在「设置」中点击「检查更新」。':('In Settings, choose Check for updates.', '請在「設定」中點選「檢查更新」。'),
     '正在查询 GitHub 发布列表…':('Checking GitHub releases…', '正在查詢 GitHub 發布清單…'),

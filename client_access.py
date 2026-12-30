@@ -1,5 +1,5 @@
 """Per-project consent, reader cutoffs and client settings. No client parsers or UI."""
-import json
+import hashlib,json,secrets
 from contextlib import contextmanager
 
 def readers(r,home=None):
@@ -27,9 +27,14 @@ def select_readers(r,previous,names):
 def initial_readers(r,args):
     select_readers(r,{},r.extension('adapters').requested_readers(args))
 
+SCOPE_FIELDS=('scope','scope_types','excluded_files','extensions','include_top','extra','demo','codex')
+
+def scope_digest(cfg):
+    value=json.dumps([cfg.get(k) for k in SCOPE_FIELDS],sort_keys=True)
+    return hashlib.sha256(value.encode()).hexdigest()
+
 def same_scope(r,cfg):
-    fields=('scope','scope_types','excluded_files','extensions','include_top','extra','demo','codex')
-    return cfg.get('root')==str(r.ROOT) and all(cfg.get(k)==r.CFG.get(k) for k in fields)
+    return cfg.get('root')==str(r.ROOT) and all(cfg.get(k)==r.CFG.get(k) for k in SCOPE_FIELDS)
 
 def project_settings(r):
     # Earlier installations also wrote an explicit home for the main project.
@@ -88,6 +93,7 @@ def clients(r,argv):
         updates={k:k in on for k in on|off if catalog.CLIENTS[k].bridge}
         changed=any(cfg.get(k) is not value for k,value in updates.items())
         if changed:
+            if any(not value for value in updates.values()):updates['bridge_epoch']=secrets.token_hex(16)
             cfg=cfg|updates
             r.write(path,settings|{r.HOME.name:cfg} if r.HOME!=r.BASE else cfg)
         try:select_readers(r,previous,(previous.keys()|on)-off)

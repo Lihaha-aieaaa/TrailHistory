@@ -158,6 +158,19 @@ def install(base,folder,cfg,host):
     finally:
         if restart:subprocess.run([cfg['python'],'-IB',base/'recorder.py','start'],cwd=base,check=True)
 
+def incomplete_libraries(base,folder):
+    """Explicitly opened full installer, fixed package paths only. Never read vault data."""
+    source=folder/'vault-libs-1'
+    target=base/source.name
+    if folder==base or not source.is_dir():return False
+    if not target.is_dir():return True
+    if source.resolve()!=source or target.resolve()!=target:raise ValueError('Linked crypto package')
+    for item in source.rglob('*'):
+        if item.is_file() and '__pycache__' not in item.parts:
+            dest=target/item.relative_to(source)
+            if not dest.is_file() or dest.stat().st_size!=item.stat().st_size:return True
+    return False
+
 def newer_bundle(base,folder,current):
     """Only an explicitly opened installer can supersede an earlier build of the same RC."""
     incoming=json.loads((folder/'manifest.json').read_bytes())
@@ -167,7 +180,8 @@ def newer_bundle(base,folder,current):
     if '-rc.' not in current or not (base/'manifest.json').is_file():return False
     previous=json.loads((base/'manifest.json').read_bytes())
     new,old=incoming.get('build',1),previous.get('build',1)
-    return previous['version']==current and type(new) is int and type(old) is int and new>old>=1
+    return previous['version']==current and type(new) is int and type(old) is int and old>=1 and (new>old or
+            (new==old and incomplete_libraries(base,folder)))
 
 def bundled(base,folder):
     # The user opened this installer. It must never fetch a different release.

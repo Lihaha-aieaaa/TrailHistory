@@ -7,6 +7,19 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 import mac_bundle
 
+class CryptoPackages(unittest.TestCase):
+    def test_only_pinned_platform_wheels_in_installers(self):
+        import package_release as pack
+        for target in pack.PLATFORMS:
+            pins=pack.wheels(target)
+            self.assertEqual({n.split('-')[0] for n,_,_ in pins},{'pynacl','cffi','pycparser'})
+            self.assertEqual(len(pins),3)
+            for name,digest,url in pins:
+                self.assertRegex(digest,'^[0-9a-f]{64}$')
+                self.assertTrue(url.startswith('https://files.pythonhosted.org/packages/'))
+                self.assertTrue(url.endswith('/'+name))
+        with self.assertRaises(KeyError):pack.wheels('other')
+
 class Scanner(unittest.TestCase):
     def test_stage_only_the_verified_executable_on_each_runner(self):
         with patch.object(sys,'path',[str(ROOT/'.github'),*sys.path]):

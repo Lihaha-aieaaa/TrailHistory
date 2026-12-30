@@ -87,6 +87,9 @@ def exercise(exe,base,server,codex=None):
     setup=[sys.executable,'-IB',SRC/'setup.py']
     cli=[sys.executable,'-IB',store/'recorder.py','--project','default']
     cmd(*setup,'install',project,'--scope','demo.js','--no-start','--opencode',*(['--codex'] if codex else []))
+    sys.path.insert(0,str(SRC/'tests'))
+    import vault_cli
+    phrase=cmd(sys.executable,'-IB','-c',vault_cli.SETUP,store).strip()
     if codex:clients().trust_codex(codex,cfg,project,env,url)
     def status():return json.loads(cmd(*cli,'clients','--check'))['clients']['opencode']
     assert status()['setup']=='configured'
@@ -157,6 +160,20 @@ for step,prompt in zip(steps[:2],questions[:2]):
     discussion.forget()
 """,store,str(n))
     check_original(2)
+    check="""import sys,time
+sys.path.insert(0,sys.argv[1])
+import recorder as r
+v=r.extension('vault_store')
+phrase=input()
+for _ in range(2):assert r.extension('vault_jobs').run_one(r,int(time.time())+100)=='saved'
+items=v.entries(r)
+assert len(items)==2 and v.status(r)['waiting']==1
+questions=[v.restore(r,item['uid'],phrase)['rows'][0][1] for item in items]
+assert any('Check the parser in demo.js' in q for q in questions) and any('Retry the parser' in q for q in questions)
+"""
+    subprocess.run([sys.executable,'-IB','-c',check,store],input=phrase+'\n',text=True,env=env,
+                   cwd=project,check=True,timeout=45)
+    print('Two OpenCode backups for the same session count as one review',flush=True)
     print('OpenCode earlier and retried discussion turns matched their own steps',flush=True)
     rows=run(4,'task','Delegate a final parser check to an independent helper.',sid)
     child,=[x for x in rows if x.get('mode')=='subagent']

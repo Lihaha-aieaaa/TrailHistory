@@ -91,6 +91,7 @@ def open_panel(window,projects,selected,preview,apply,tr,backend,*,labels=None):
         count=state['steps']
         size=state['archive_bytes']/1048576
         summary=tr('{n} 步 · 本地留档 {size:.2f} MiB').format(n=count,size=size)
+        summary+='    ·    '+tr('清理时间线不会移除加密对话备份。')
         notice.configure(text=(tr(message)+'    ·    ' if message else '')+summary)
         if not backend:note(body,tr('此设备无法验证本人身份，仅可查看记录。'))
         if state['backup']:

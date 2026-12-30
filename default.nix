@@ -8,7 +8,7 @@
 let
   inherit (pkgs) lib;
   manifest = builtins.fromJSON (builtins.readFile ./manifest.json);
-  python = pkgs.python313.withPackages (ps: [ ps.tkinter ]);
+  python = pkgs.python313.withPackages (ps: [ ps.tkinter ps.pynacl ]);
   tools = lib.makeBinPath [ pkgs.git pkgs.gitleaks ];
 
   # Never copy the checkout (including local archives) into the shared store.
@@ -83,7 +83,7 @@ let
     cfg = json.loads((store / "settings.json").read_text())
     for key in ("python", "git", "scanner"):
         assert cfg[key].startswith("${builtins.storeDir}/"), (key, cfg[key])
-    subprocess.run([cfg["python"], "-IB", "-c", "import tkinter, _tkinter"], check=True, env={})
+    subprocess.run([cfg["python"], "-IB", "-c", "import tkinter, _tkinter, nacl.public"], check=True, env={})
     path, entry = runpy.run_path(str(store / "startup.py"))["entry"](home, cfg["python"], store)
     assert path.parent.name == "autostart" and not path.exists()
     assert f'Exec="{cfg["python"]}" -IB "{store / "login.py"}"' in entry.decode()

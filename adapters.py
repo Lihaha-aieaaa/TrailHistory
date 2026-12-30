@@ -396,7 +396,10 @@ def locations(args):
 def signal(row,data,key,*,transcript=True):
     if transcript and isinstance(data.get('transcript_path'),str):row['transcript_path']=data['transcript_path']
     reply=data.get(key)
-    if row.get('hook_event_name')=='Stop' and isinstance(reply,str) and reply.strip():row['_reply_observed']=True
+    if row.get('hook_event_name')=='Stop' and isinstance(reply,str) and reply.strip():
+        row['_reply_observed']=True
+        if key=='prompt_response' or key=='last_assistant_message' and data.get('turn_id'):
+            row['_reply_digest']=hashlib.sha256(reply.replace('\r\n','\n').strip().encode()).hexdigest()
 
 def exit_value(result):
     """Native clients use two spellings. A conflicting pair has no reliable value."""

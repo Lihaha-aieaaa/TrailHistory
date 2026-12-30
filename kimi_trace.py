@@ -11,11 +11,12 @@ def project(r,link,rows,workspace,cwd):
         yield dict(type='message',message=msg)
     require(last is not None and r.turn_key('kimi',link['session'],last)==link['round'])
 
-def messages(link,rows,workspace,cwd):
+def messages(link,rows,workspace,cwd,*,selected=None):
     meta=next(rows)
     require(meta.get('type')=='metadata' and meta.get('protocol_version')=='1.5')
     bound=False
     turn=None
+    chosen=False
     step=None
     complete=0
     for row in rows:
@@ -28,21 +29,30 @@ def messages(link,rows,workspace,cwd):
             require(row.get('environmentId')=='local')
         elif kind=='turn.prompt':
             require(bound and turn is None and row.get('agentId')=='main' and row['origin']['kind']=='user')
-            require(type(row['turnId']) in (int,str) and type(row['time']) is int
-                    and row['time']>=link['original']['since'])
+            require(type(row['turnId']) in (int,str) and type(row['time']) is int)
             turn=str(row['turnId'])
+            # Keep checking the workspace and turn boundaries for the entire wire.
+            # Only the full-session converter may materialize more than one turn.
+            chosen=selected is None or selected(turn)
+            if not chosen:continue
+            require(row['time']>=link['original']['since'] and (selected is None or not complete))
             parts=row['input']
             text=parts if isinstance(parts,str) else '\n'.join(p['text'] for p in parts if p['type']=='text')
             require(text.strip())
             yield turn,dict(role='user',content=text)
         elif kind=='turn.ended':
             require(turn is not None and str(row['turnId'])==turn and step is None)
+            if chosen:
+                require(row.get('reason')=='completed')
+                complete+=1
             turn=None
-            complete+=1
+            chosen=False
         elif kind=='context.append_loop_event':
             event=row['event']
+            require(turn is not None and isinstance(event,dict) and str(event.get('turnId',turn))==turn
+                    and row.get('agentId')=='main')
+            if not chosen:continue
             what=event['type']
-            require(turn is not None and str(event.get('turnId',turn))==turn and row.get('agentId')=='main')
             if what=='step.begin':
                 require(step is None)
                 step=event['step']
@@ -68,4 +78,4 @@ def messages(link,rows,workspace,cwd):
                 if calls or msg['content'].strip():yield turn,msg
                 for result in outputs:yield turn,result
                 step=None
-    require(bound and complete and turn is None and step is None)
+    require(bound and complete and not chosen and step is None)

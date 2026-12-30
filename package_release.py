@@ -15,6 +15,36 @@ PLATFORMS={
     'b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5')}
 FILES=json.loads((ROOT/'manifest.json').read_bytes())['runtime']+['setup.py','LICENSE','manifest.json']
 
+# These exact wheels also supply their license and native dependency notices.
+WHEELS=(
+    ('pynacl-1.6.2-cp38-abi3-macosx_10_10_universal2.whl',
+     'c949ea47e4206af7c8f604b8278093b674f7c79ed0d4719cc836902bf4517465',
+     'be/7b/4845bbf88e94586ec47a432da4e9107e3fc3ce37eb412b1398630a37f7dd'),
+    ('pynacl-1.6.2-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl',
+     '22de65bb9010a725b0dac248f353bb072969c94fa8d6b1f34b87d7953cf7bbe4',
+     '7f/81/d60984052df5c97b1d24365bc1e30024379b42c4edcd79d2436b1b9806f2'),
+    ('pynacl-1.6.2-cp38-abi3-win_amd64.whl',
+     '62985f233210dee6548c223301b6c25440852e13d59a8b81490203c3227c5ba0',
+     '41/ad/334600e8cacc7d86587fe5f565480fde569dfb487389c8e1be56ac21d8ac'),
+    ('cffi-2.1.1-cp313-cp313-macosx_11_0_arm64.whl',
+     '19ee6127ee34de7d83ce3d371ebc5ed91addbdcc39f9ab15ce4eb35a4e534971',
+     '55/41/4c7042f317b9217502988f0873af87e16ad606dc20f84e546e3e6ce9764c'),
+    ('cffi-2.1.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl',
+     'a931079504ecc49efed7744c476a5c343a92fabf66dec2db95edb1b2fdc770e2',
+     '95/95/86342356ff5953b3fb06f7ef7c5bee212d45e770abc7218d451b9148313c'),
+    ('cffi-2.1.1-cp313-cp313-win_amd64.whl',
+     '1aa5645c30469b09530c4ebca77ebf8f17618293c58f8549cb1a543a50236e7d',
+     '60/a6/8b149b2c3f2e11aaa1618ef64500b45f50f22c57a977a4dff1aff1f91042'),
+    ('pycparser-3.12-py3-none-any.whl',
+     'a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e',
+     'b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf'),
+)
+
+def wheels(platform):
+    tag={'mac':'macosx','linux':'manylinux','windows':'win_amd64'}[platform]
+    return [(name,digest,'https://files.pythonhosted.org/packages/'+prefix+'/'+name)
+            for name,digest,prefix in WHEELS if tag in name or name.endswith('-none-any.whl')]
+
 def asset(path,url,digest):
     if not path.exists():
         with urllib.request.urlopen(url,timeout=90) as response,path.open('xb') as out:
@@ -34,6 +64,9 @@ def package(platform,cache,out):
         folder=Path(tmp)/'TrailHistory'
         folder.mkdir()
         for f in FILES+['selftest.py','README.md','AGENT_GUIDE.md']:shutil.copyfile(ROOT/f,folder/f)
+        for filename,digest,url in wheels(platform):
+            with zipfile.ZipFile(asset(cache/filename,url,digest)) as wheel:
+                wheel.extractall(folder/'vault-libs-1')
         # Ship the scanner binary and its license only, never credential examples from docs.
         if platform=='windows':
             with tarfile.open(py) as archive:archive.extractall(folder,filter='data')
