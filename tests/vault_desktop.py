@@ -65,7 +65,8 @@ def test(src,home):
         assert v.status(r)['state']=='auto'
         phrase1='Do a private parser check'
         answer='A1234 在 工程\u00a0组 👩\u200d💻'
-        uid=v.seal(r,v.settings(r)['epoch'],'kimi','client-session','t1',[['user',phrase1],['assistant',answer]])
+        with patch.object(v.time,'time',return_value=time.time()-v.DAY-30):
+            uid=v.seal(r,v.settings(r)['epoch'],'kimi','client-session','t1',[['user',phrase1],['assistant',answer]])
         assert v.entries(r)[0]['uid']==uid
         press(panel,'refresh')
         select(panel)
@@ -86,6 +87,11 @@ def test(src,home):
         assert v.status(r)['state']=='auto' and v.status(r)['remind']=='never'
         press(stale,'refresh')
         assert stale.auto.get() and stale.remind.current()==2
+        # Reopening a previously reviewed, day-old item should immediately
+        # reactivate the review reminder if the user masks it again.
+        panel.remind.current(0)
+        press(panel,'apply')
+        assert panel.later.instate(['!disabled'])
         select(panel)
         select(stale)
         press(stale,'remove')
@@ -96,6 +102,7 @@ def test(src,home):
         press(panel,'review')
         select(panel)
         assert panel.table.set(uid,'review')=='已复核'
+        assert panel.later.instate(['disabled'])
         press(panel,'read')
         first=panel.text.search('A1234','1.0')
         assert first
@@ -103,7 +110,8 @@ def test(src,home):
         press(panel,'mask')
         assert '[REDACTED] 在' in panel.text.get('1.0','end')
         assert panel.table.set(uid,'review')=='待复核'
-        assert v.status(r)['waiting']==1
+        assert v.status(r)['waiting']==1 and v.status(r)['due']
+        assert panel.later.instate(['!disabled'])
         assert v.restore(r,uid,phrase)['rows'][1][1]==answer.replace('A1234','[REDACTED]')
         panel.text.tag_add('sel','2.0','2.2')
         press(panel,'mask')

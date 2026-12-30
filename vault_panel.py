@@ -216,6 +216,9 @@ def open_panel(parent,r,language,*,standalone=False):
         if not path:return
         run(lambda:v.export(r,uid,Path(path),expected=revision),lambda _:status.set(t('已导出加密文件。请单独保管恢复口令。',
             'Encrypted file saved. Keep the passphrase separately.','已匯出加密檔案。請分開保管復原口令。')))
+    def show_usage(cfg):
+        mode=t('自动','Automatic','自動') if cfg['state']=='auto' else t('仅手选','Manual','僅手選')
+        stat.configure(text=mode+'   ·   '+str(cfg['total'])+t(' 份',' saved',' 份')+f"   ·   {cfg['bytes']/1048576:.2f} / {cfg['limit']} MiB")
     def reload(message='',*,options_too=False):
         nonlocal ready,page,options_snapshot
         blank()
@@ -240,8 +243,7 @@ def open_panel(parent,r,language,*,standalone=False):
             stat.configure(text=t('尚未开启。取消勾选自动备份即可只保存手选片段。','Off. Leave automatic backups unchecked to save selections only.',
                                   '尚未開啟。不勾選自動備份即可只儲存手選片段。'))
         else:
-            mode=t('自动','Automatic','自動') if cfg['state']=='auto' else t('仅手选','Manual','僅手選')
-            stat.configure(text=mode+'   ·   '+str(n)+t(' 份',' saved',' 份')+f"   ·   {cfg['bytes']/1048576:.2f} / {cfg['limit']} MiB")
+            show_usage(cfg)
             try:
                 for row in v.entries(r,page*per_page,per_page):
                     if row.get('damaged'):
@@ -311,6 +313,11 @@ def open_panel(parent,r,language,*,standalone=False):
     def later():
         run(lambda:v.snooze(r),lambda _:reload(t('已延后 24 小时','Snoozed for 24 hours','已延後 24 小時')),edit=True)
     def masked(item):
+        nonlocal ready
+        # Masking reopens review and may change the reminder or size. Retain
+        # selection and unsaved options without fetching the full page again.
+        ready=v.summary(r)
+        if ready['state'] in ('auto','manual'):show_usage(ready)
         uid=item['uid']
         revisions[uid]=item.revision
         table.set(uid,'review',t('待复核','Pending','待複核'))
