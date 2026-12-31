@@ -705,7 +705,7 @@ tool="$HOME/.local/bin/trail-history"
 | v0.6.1 | 时间线和新导出的报告显示生成版本，补充使用示例和升级说明。可从 v0.6.0 直接升级。 |
 | v0.6.0 | 新增 Claude Code 项目级钩子、原生子代理识别，以及 Codex 和 DeepSeek Harness 调用 Claude Code 的关联。 |
 
-[三端工作流](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml)按提交验证桌面安装、旧版升级、登录入口、恢复后继续采集，以及跨系统的六个方向重放。[客户端支持矩阵](#客户端支持矩阵)列出各入口的验证范围。Windows 使用 GitHub 托管的服务器版系统，Linux 图形测试用虚拟显示器。登录入口测试不包含整机重启。Intel Mac 作业只重放 Windows 和 Linux 的留档，不覆盖客户端或桌面安装。
+[三端工作流](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml)在准备发布时验证桌面安装、旧版升级、登录入口、恢复后继续采集，以及跨系统的六个方向重放。[客户端支持矩阵](#客户端支持矩阵)列出各入口的验证范围。Windows 使用 GitHub 托管的服务器版系统，Linux 图形测试用虚拟显示器。登录入口测试不包含整机重启。Intel Mac 作业只重放 Windows 和 Linux 的留档，不覆盖客户端或桌面安装。
 
 安装后运行 `~/.local/bin/trail-history status` 查看当前版本和构建编号。反馈问题时请附上工具版本、操作系统版本、所用客户端版本和最小复现步骤，避免粘贴私人路径、提示词或完整日志。
 
@@ -1096,7 +1096,7 @@ OpenCode、Claude Code、Codex、DeepSeek、Gemini、Antigravity、Kimi 和 ZCod
 
 ## 开发和许可
 
-首次参与请读[贡献指南](CONTRIBUTING.md)。在仓库根目录运行 `python3 -IB dev.py` 进行隔离快检。PR 和 main 的快检与开发分支的完整验收分开。涉及隐私或安全的问题请按[安全报告指引](SECURITY.md)私下反馈。
+首次参与请读[贡献指南](CONTRIBUTING.md)。在仓库根目录运行 `python3 -IB dev.py` 进行隔离快检。开发分支和 PR 按改动范围运行 Linux 检查，每次都验证隐私和数据安全。准备发布时，将候选提交推到 `ci/release`，触发[完整三端验收](CONTRIBUTING.md#日常检查与发布验收)。涉及隐私或安全的问题请按[安全报告指引](SECURITY.md)私下反馈。
 
 可选的 OpenCode 实测命令为 `python3 -IB tests/opencode.py /path/to/opencode`。1.x 可追加 Codex CLI 路径，核对跨客户端调用。使用独立临时目录、真实 CLI 和本机固定模型回复，验证测试失败与重试、会话恢复、子代理、原件选择和卸载恢复。需要 Node.js、Git 和 Gitleaks。
 

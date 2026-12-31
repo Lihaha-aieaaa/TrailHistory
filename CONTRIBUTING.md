@@ -32,7 +32,27 @@ python3 -IB -m pip install --require-hashes --only-binary=:all: -r requirements-
 python3 -IB dev.py test_vault test_vault_jobs test_reader_turns
 ```
 
-macOS 完整回归用 `python3 -IB test_suite.py`。改动客户端桥接、安装器或重放流程时，请参考[开发和许可](README.md#开发和许可)选择对应测试。拉取请求和向 `main` 推送会触发 Linux 快检。向 `feature/portable-runtime` 推送会触发三平台、六个方向的跨平台重放及其他完整检查。快检通过只说明所选用例通过。
+macOS 完整回归用 `python3 -IB test_suite.py`。改动客户端桥接、安装器或重放流程时，请参考[开发和许可](README.md#开发和许可)选择对应测试。
+
+### 日常检查与发布验收
+
+推送到 `feature/portable-runtime` 或提交 PR 会在 Linux 上运行 Quick checks。每次都保留默认快检，并验证拒录、隐私拦截、项目隔离、范围变更、备份撤权、独立恢复、发送回执和清理中断恢复。使用固定版本的 Gitleaks 和经哈希校验的备份依赖。日志中的 `Daily checks` 显示本次范围。
+
+| 变更 | 追加的检查 |
+| --- | --- |
+| 仅修改根目录四份指南（docs） | 无 |
+| 图标、语言、主面板或指定的界面测试（ui） | 配色、语言模板、复核面板。主面板还会检查客户端授权、讨论关联和健康状态 |
+| 其他改动（extended） | 界面检查和 Linux、Windows 发布时共用的回归清单，在 Linux 上执行 |
+
+以 `ci_checks.py` 的文件清单为准，混合改动取较大范围。比较整个推送或 PR，改名同时检查新旧路径。找不到基准或差异为空时走 extended。安装上面的备份依赖后，可用 `python3 -IB dev.py --ci-base "$(git rev-parse HEAD^)"` 检查最近一次提交。只比较已提交内容。
+
+准备发布时，核对候选提交后执行以下命令。只把候选提交快进推送到专用验收分支，无需修改 `main`、打标签或创建版本。
+
+```sh
+git push origin HEAD:refs/heads/ci/release
+```
+
+核对 [Portable archive checks](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml) 的提交 SHA 与候选一致。完整验收包含三端安装包、桌面、旧版升级、客户端回环、NixOS、六向源码重放和独立讨论恢复。只使用这次完整验收通过的安装包。候选有改动时重新推送，原提交重试可在 Actions 重跑失败任务。验收不会自动发布、上传个人轨迹或替换本机程序。
 
 ### 原始讨论与客户端
 
