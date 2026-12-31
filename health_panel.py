@@ -211,7 +211,6 @@ def build(parent,lang,stats,select_steps,action):
     bar.pack(fill='x',pady=(0,5))
     ttk.Label(bar,text='   ·   '.join(f'{name} {n}' for name,n in counts)).pack(side='left')
     table=ttk.Frame(parent)
-    table.pack(fill='both',expand=True)
     tree=ttk.Treeview(table,show='headings',columns=('metric','count','view'),selectmode='browse',height=8)
     for key,title,width in (('metric',t('记录项目','Record','記錄項目'),265),
                             ('count',t('结果 / 适用范围','Result / applicable','結果 / 適用範圍'),190),
@@ -223,14 +222,16 @@ def build(parent,lang,stats,select_steps,action):
     scroll.pack(side='right',fill='y')
     tree.pack(fill='both',expand=True)
     footer=ttk.Frame(parent)
-    footer.pack(fill='x',pady=4)
     note=tk.Text(footer,wrap='word',width=20,height=4,relief='flat',font='TkDefaultFont',state='disabled')
     y=ttk.Scrollbar(footer,orient='vertical',command=note.yview)
     note.configure(yscrollcommand=y.set)
     y.pack(side='right',fill='y')
     note.pack(fill='x',expand=True)
     controls=ttk.Frame(parent)
-    controls.pack(fill='x',pady=2)
+    # Reserve room for the actions and explanation before expanding the list.
+    controls.pack(side='bottom',fill='x',pady=2)
+    footer.pack(side='bottom',fill='x',pady=4)
+    table.pack(fill='both',expand=True)
     inspect=ttk.Button(controls,text=t('查看对应步骤','Show steps','查看對應步驟'))
     inspect.pack(side='left')
     fix=ttk.Button(controls)

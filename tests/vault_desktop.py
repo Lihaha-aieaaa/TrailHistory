@@ -10,7 +10,30 @@ def load(src,name):
     spec.loader.exec_module(module)
     return module
 
-def test(src,home):
+def contrast(window,first,second):
+    def light(color):
+        rgb=[v/65535 for v in window.winfo_rgb(color)]
+        linear=[v/12.92 if v<=.04045 else ((v+.055)/1.055)**2.4 for v in rgb]
+        return sum(w*v for w,v in zip((.2126,.7152,.0722),linear))
+    low,high=sorted((light(first),light(second)))
+    return (high+.05)/(low+.05)
+
+def check_colors(win,skin,palette):
+    paper=skin.lookup('Treeview','background')
+    if palette!='native':assert paper==('#20293b' if palette=='dark' else '#ffffff'),(palette,paper)
+    for widget,field,states in [('Treeview','background',('','selected','background','disabled')),
+                                ('TEntry','fieldbackground',('','readonly','disabled')),
+                                ('TCombobox','fieldbackground',('readonly','disabled')),
+                                ('Meta.TLabel','background',('',))]:
+        for mode in states:
+            state=(mode,) if mode else ()
+            fg=skin.lookup(widget,'foreground',state)
+            bg=skin.lookup(widget,field,state)
+            assert contrast(win,fg,bg)>=4.5,(palette,widget,mode,fg,bg)
+            if widget=='Treeview' and mode in ('selected','background'):
+                assert contrast(win,paper,bg)>=3,(palette,paper,bg)
+
+def test(src,home,palette):
     import tkinter as tk
     from tkinter import filedialog,messagebox,simpledialog
     project=home.parent/'Demo project'
@@ -24,9 +47,15 @@ def test(src,home):
     v=r.extension('vault_store')
     win=tk.Tk()
     win.attributes('-alpha',0)
-    app.dashboard.theme(win,app.local_module('artwork'))
     from tkinter import ttk
     skin=ttk.Style(win)
+    # Vary only this isolated Tk interpreter's starting colors, never the OS.
+    if palette!='native':
+        dark=palette=='dark'
+        skin.configure('TLabel',foreground='white' if dark else 'black')
+        skin.configure('TFrame',background='black' if dark else 'white')
+    app.dashboard.theme(win,app.local_module('artwork'))
+    check_colors(win,skin,palette)
     # The installed theme must use one palette for occupied and empty areas.
     assert skin.lookup('Treeview','background')==skin.lookup('Paper.TFrame','background')
     assert skin.lookup('Treeview','fieldbackground')==skin.lookup('Treeview','background')
@@ -44,6 +73,32 @@ def test(src,home):
             time.sleep(.03)
         win.update()
         assert not errors and not w.busy,errors
+    def exercise_tabs(locale):
+        def walk(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from walk(child)
+        panel=r.extension('coverage_panel').open_panel(win,r,locale,lambda:None)
+        panel.geometry('800x540')
+        wait(panel)
+        for i in range(4):
+            panel.book.select(i)
+            win.update()
+            page=panel.book.nametowidget(panel.book.select())
+            widgets=list(walk(page))
+            assert widgets,(locale,i)
+            for w in widgets:
+                if isinstance(w,ttk.Button) and w.winfo_manager():
+                    assert w.winfo_ismapped(),(locale,i,w.cget('text'))
+                    assert w.winfo_height()>=w.winfo_reqheight()-2,(locale,i,w.cget('text'),'height')
+                    assert w.winfo_width()>=w.winfo_reqwidth()-4,(locale,i,w.cget('text'),w.winfo_width(),w.winfo_reqwidth())
+                if isinstance(w,tk.Text):
+                    assert contrast(win,w.cget('foreground'),w.cget('background'))>=4.5
+                if isinstance(w,ttk.Treeview):
+                    assert w.winfo_height()>=50,(locale,i,w.winfo_height())
+                    if i==0:assert w.get_children() and w.bbox(w.get_children()[0])
+        panel.destroy()
+        win.update()
     def press(panel,name):
         widget=getattr(panel,name)
         assert widget.winfo_ismapped() and widget.instate(['!disabled']),name
@@ -60,6 +115,9 @@ def test(src,home):
         panel=app.backups_panel(win,'default','zh')
         wait(panel)
         assert not v.exists(r)
+        assert panel.placeholder.winfo_ismapped() and panel.read.instate(['disabled'])
+        assert contrast(win,panel.text.cget('fg'),panel.text.cget('bg'))>=4.5
+        assert contrast(win,panel.text.cget('selectforeground'),panel.text.cget('selectbackground'))>=4.5
         panel.automatic.invoke()
         press(panel,'apply')
         assert not v.exists(r)
@@ -76,11 +134,24 @@ def test(src,home):
             uid=v.seal(r,v.settings(r)['epoch'],'kimi','client-session','t1',[['user',phrase1],['assistant',answer]])
         assert v.entries(r)[0]['uid']==uid
         press(panel,'refresh')
-        select(panel)
+        assert panel.placeholder.winfo_ismapped() and panel.read.instate(['disabled'])
+        table=panel.table
+        x,y,width,height=table.bbox(uid,'time')
+        assert height>0 and width>0 and table.identify_row(y+height//2)==uid
+        for event in ('<ButtonPress-1>','<ButtonRelease-1>'):
+            table.event_generate(event,x=x+width//2,y=y+height//2)
+        win.update()
+        assert table.selection()==(uid,) and panel.read.instate(['!disabled'])
+        assert '已选中' in panel.placeholder.cget('text')
         assert phrase1 not in panel.text.get('1.0','end')
-        press(panel,'read')
+        table.focus_force()
+        win.update()
+        table.event_generate('<Return>')
+        wait(panel)
+        assert not panel.placeholder.winfo_ismapped()
         assert phrase1 in panel.text.get('1.0','end')
         press(panel,'hide')
+        assert panel.placeholder.winfo_ismapped()
         assert phrase1 not in panel.text.get('1.0','end')
         press(panel,'save')
         assert out.exists() and phrase1.encode() not in out.read_bytes()
@@ -139,13 +210,17 @@ def test(src,home):
         panel.destroy()
         win.update()
         for locale in ('zh','zh-Hant','en'):
+            if palette=='dark':exercise_tabs(locale)
             panel=app.backups_panel(win,'default',locale)
             wait(panel)
             panel.geometry('800x540')
             win.update()
-            for name in ('save','apply','read','remove','open_file','refresh'):
+            assert panel.table.bbox(uid) and panel.text.winfo_height()>=40
+            for name in ('save','apply','read','remove','open_file','refresh','review','mask','later','hide'):
                 w=getattr(panel,name)
                 assert w.winfo_ismapped(),name
+                assert w.winfo_width()>=w.winfo_reqwidth()-4,(locale,name,w.winfo_width(),w.winfo_reqwidth())
+                assert w.winfo_rooty()+w.winfo_height()<=panel.winfo_rooty()+panel.winfo_height()+1,(locale,name)
                 assert w.winfo_rootx()+w.winfo_width()<=panel.winfo_rootx()+panel.winfo_width()+1,(locale,name)
             select(panel)
             press(panel,'read')
@@ -167,19 +242,24 @@ def test(src,home):
     win.destroy()
     assert not errors,errors
 
-if __name__=='__main__':
+def main():
     src=Path(sys.argv[1]).resolve()
     if len(sys.argv)==2:
         binary=src/('python/python.exe' if os.name=='nt' else 'python/bin/python3.13')
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp).resolve()
-            home=root/'trial account'
-            home.mkdir()
-            env={k:v for k,v in os.environ.items() if k in ('PATH','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','LANG','DISPLAY','XAUTHORITY')}
-            env.update(HOME=str(home),USERPROFILE=str(home),TEMP=str(root),TMP=str(root),TMPDIR=str(root),
-                       APPDATA=str(home/'AppData/Roaming'),XDG_CONFIG_HOME=str(home/'.config'),XDG_DATA_HOME=str(home/'.local/share'))
-            subprocess.run([binary,'-IB',Path(__file__).resolve(),src,home],env=env,check=True,timeout=90)
+        for palette in ('native','dark','light'):
+            with tempfile.TemporaryDirectory() as tmp:
+                run(binary,src,Path(tmp).resolve(),palette)
     else:
         assert Path.home()==Path(sys.argv[2])
-        test(src,Path.home())
-        print('Desktop consent, automatic mode, review, encrypted export and first-launch recovery passed')
+        test(src,Path.home(),sys.argv[3])
+        print('Desktop consent, automatic mode, review, encrypted export and first-launch recovery passed',sys.argv[3])
+
+def run(binary,src,root,palette):
+    home=root/'trial account'
+    home.mkdir()
+    env={k:v for k,v in os.environ.items() if k in ('PATH','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','LANG','DISPLAY','XAUTHORITY')}
+    env.update(HOME=str(home),USERPROFILE=str(home),TEMP=str(root),TMP=str(root),TMPDIR=str(root),
+               APPDATA=str(home/'AppData/Roaming'),XDG_CONFIG_HOME=str(home/'.config'),XDG_DATA_HOME=str(home/'.local/share'))
+    subprocess.run([binary,'-IB',Path(__file__).resolve(),src,home,palette],env=env,check=True,timeout=90)
+
+if __name__=='__main__':main()

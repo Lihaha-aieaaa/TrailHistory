@@ -41,7 +41,8 @@ def build(parent,lang,r,events,groups,run,action):
     if groups['revision'] is None:
         tip=t('本机修正索引异常，暂时只显示自动归组，已停止写入。','Local corrections unavailable. Showing automatic groups read-only.',
               '本機修正索引異常，暫時只顯示自動歸組，已停止寫入。')
-    ttk.Label(parent,text=tip,wraplength=840).grid(row=0,column=0,sticky='w',pady=5)
+    instructions=ttk.Label(parent,text=tip,wraplength=680)
+    instructions.grid(row=0,column=0,sticky='w',pady=5)
     lists=ttk.Frame(parent)
     lists.grid(row=1,column=0,sticky='nsew')
     lists.columnconfigure(0,weight=1)
@@ -65,8 +66,13 @@ def build(parent,lang,r,events,groups,run,action):
                        total=(t('步数','Steps','步數'),46),state=(t('结果','Outcome','結果'),94)))
     steps=table(1,dict(n=('#',55),time=(t('时间','Time','時間'),96),
                        link=(t('原始证据','Evidence','原始證據'),105),detail=(t('步骤','Activity','步驟'),210)))
-    detail=tk.Text(parent,height=4,wrap='word',relief='flat',state='disabled',font='TkDefaultFont')
-    detail.grid(row=2,column=0,sticky='ew',pady=5)
+    info=ttk.Frame(parent)
+    info.grid(row=2,column=0,sticky='ew',pady=5)
+    detail=tk.Text(info,width=1,height=4,wrap='word',relief='flat',state='disabled',font='TkDefaultFont')
+    scroll=ttk.Scrollbar(info,command=detail.yview)
+    scroll.pack(side='right',fill='y')
+    detail.configure(yscrollcommand=scroll.set)
+    detail.pack(fill='x',expand=True)
     editor=ttk.Frame(parent)
     editor.grid(row=3,column=0,sticky='ew')
     editor.columnconfigure(1,weight=1)
@@ -84,6 +90,7 @@ def build(parent,lang,r,events,groups,run,action):
         detail.delete('1.0','end')
         detail.insert('1.0',text)
         detail['state']='disabled'
+        detail.yview_moveto(0)
 
     def submit(op):
         ids=[int(i) for i in steps.selection()]
@@ -96,18 +103,21 @@ def build(parent,lang,r,events,groups,run,action):
     save=ttk.Button(editor,command=lambda:submit('group'))
     save.grid(row=0,column=3)
     buttons={}
-    for op,title in [('split',('选中步骤另组','Group selected steps','選取步驟另組')),
-                     ('exclude',('移出任务','Ungroup steps','移出任務')),
-                     ('restore',('恢复自动归组','Restore automatic','還原自動歸組')),
-                     ('undo',('撤销上次修正','Undo last edit','復原上次修正'))]:
+    for op,title in [('split',('选中步骤另组','Group steps','選取步驟另組')),
+                     ('exclude',('移出任务','Ungroup','移出任務')),
+                     ('restore',('恢复自动归组','Restore auto','還原自動歸組')),
+                     ('undo',('撤销上次修正','Undo edit','復原上次修正'))]:
         button=ttk.Button(bar,text=t(*title),command=lambda op=op:submit(op))
         button.pack(side='left',padx=2)
         buttons[op]=button
     ttk.Button(bar,text=t('讨论关联','Discussions','討論關聯'),command=lambda:action('archive')).pack(side='right')
-    ttk.Label(parent,text=t('名称限 64 字，不填隐私信息。结果由你标记，只适用于本次选中的步骤。修正不会更改历史或导出报告。',
-          'Use up to 64 non-sensitive characters. Outcomes apply only to selected steps. Corrections stay out of history and exports.',
-          '名稱限 64 字，不填隱私資訊。結果由你標記，只適用於本次選取的步驟。修正不會修改歷程或匯出報告。'),
-          wraplength=840).grid(row=5,column=0,sticky='w')
+    help_text=ttk.Label(parent,text=t('名称限 64 字，请勿填隐私信息。结果仅适用于选中的步骤。协作清单可能包含你的判断。',
+          'Up to 64 characters. Avoid private details. Outcomes apply to selected steps and may appear in collaboration exports.',
+          '名稱限 64 字，請勿填隱私資訊。結果僅適用於選取的步驟。協作清單可能包含你的判斷。'),wraplength=680)
+    help_text.grid(row=5,column=0,sticky='w')
+    def wrap(event):
+        for label in (instructions,help_text):label.configure(wraplength=max(440,event.width-32))
+    parent.bind('<Configure>',wrap)
 
     def controls():
         writable=groups['revision'] is not None

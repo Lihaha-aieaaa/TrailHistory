@@ -51,6 +51,8 @@ def open_panel(parent,r,language,*,standalone=False,focus=None):
         bar.grid(row=1,column=0,columnspan=2,sticky='ew',pady=6)
     text=win.text=tk.Text(content,wrap='word',height=5,padx=12,pady=9,relief='flat',borderwidth=0,
                           state='disabled',undo=False,exportselection=False,font='TkDefaultFont')
+    # Keep guidance separate from the selectable/decrypted text and its offsets.
+    placeholder=win.placeholder=ttk.Label(text,style='Meta.TLabel',wraplength=430,justify='center')
     body_scroll=ttk.Scrollbar(content,command=text.yview)
     body_scroll.grid(row=2,column=1,sticky='ns')
     text.configure(yscrollcommand=body_scroll.set)
@@ -122,6 +124,24 @@ def open_panel(parent,r,language,*,standalone=False,focus=None):
         status.set(msg)
         touch()
     def state():
+        if current or win.busy or standalone:
+            placeholder.place_forget()
+        else:
+            if selected():
+                guide=t('已选中备份。点「解密查看」或按回车输入恢复口令。','Backup selected. Click Unlock or press Enter to enter the recovery passphrase.',
+                        '已選取備份。點「解密檢視」或按 Enter 輸入復原口令。')
+            elif table.get_children():
+                guide=t('选中上方一行，再点「解密查看」。','Select a row above, then click Unlock.','選取上方一列，再點「解密檢視」。')
+            elif ready.get('state')=='off':
+                guide=t('还未开启备份。点「保存设置」设置恢复口令。','Backups are off. Click Save settings to set a recovery passphrase.',
+                        '尚未啟用備份。點「儲存設定」設定復原口令。')
+            elif ready.get('total') or ready.get('state')=='error':
+                guide=t('未能读取备份列表，请刷新。','Could not read the backup list. Refresh to retry.','無法讀取備份清單，請重新整理。')
+            else:
+                guide=t('暂无项目内副本。独立文件请用「打开备份文件」。','No project copies yet. Use Open file for a separate backup.',
+                        '尚無專案內副本。獨立檔案請用「開啟備份檔」。')
+            placeholder.configure(text=guide)
+            placeholder.place(relx=.5,rely=.5,anchor='center')
         for w in controls:w.state(['disabled'] if win.busy else ['!disabled'])
         if win.busy:return
         if not current:win.hide.state(['disabled'])
@@ -259,10 +279,9 @@ def open_panel(parent,r,language,*,standalone=False,focus=None):
                     revisions[row['uid']]=row['digest']
                     amounts[row['uid']]=row['amount']
             except Exception:damaged=True
-        guide=t('选中一行，再点「解密查看」。','Select a row and click Unlock. ','選取一列，再點「解密檢視」。') if table.get_children() else ''
-        hint.configure(text=guide+t('只保存可见问答，可能含隐私。备份与时间线分开保留，不参与同步或投稿。原会话不会被修改。',
-                                    'Visible text can be private. Backups are separate from timeline, sync and uploads. Originals stay unchanged.',
-                                    '只儲存可見問答，可能含隱私。備份與時間線分開保留，不參與同步或投稿。原對話不會被修改。'))
+        hint.configure(text=t('只保存可见问答，可能含隐私。备份与时间线分开保留，不参与同步或投稿。原会话不会被修改。',
+                              'Visible text can be private. Backups are separate from timeline, sync and uploads. Originals stay unchanged.',
+                              '只儲存可見問答，可能含隱私。備份與時間線分開保留，不參與同步或投稿。原對話不會被修改。'))
         waiting=cfg.get('waiting',0)
         count=t(f'{waiting} 个会话待复核',f'{waiting} sessions pending',f'{waiting} 個對話待複核')
         if cfg.get('queued'):count+='   ·   '+t('排队 ','Queued ','排隊 ')+str(cfg['queued'])
@@ -411,7 +430,14 @@ def open_panel(parent,r,language,*,standalone=False,focus=None):
         button(actions,t('明天提醒','Remind tomorrow','明天提醒'),later,'later')
     button(actions,t('隐藏正文','Hide text','隱藏原文'),clear,'hide')
     ttk.Button(actions,text=t('关闭','Close','關閉'),width=0,command=win.destroy).pack(side='right')
+    def unlock(event):
+        if (not standalone and not current and not win.busy and selected() and win.read.instate(['!disabled'])
+                and (event.keysym=='Return' or table.identify_row(event.y)==selected())):
+            read()
+        return 'break'
     table.bind('<<TreeviewSelect>>',selected_event)
+    table.bind('<Return>',unlock)
+    table.bind('<Double-Button-1>',unlock)
     text.bind('<ButtonPress>',touch)
     text.bind('<KeyPress>',touch)
     text.bind('<MouseWheel>',touch)

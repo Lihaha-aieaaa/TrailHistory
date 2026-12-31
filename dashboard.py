@@ -265,8 +265,14 @@ def theme(window,art):
     skin.configure('Share.TButton',foreground='#b0daff' if dark else '#154f99',font=(family,unit,'bold'))
     skin.configure('Inline.TButton',padding=(8,3),background=paper,foreground='#afd9ff' if dark else '#154f99',
                    bordercolor=paper,lightcolor=paper,darkcolor=paper,font=(family,unit,'bold'))
-    skin.configure('TCombobox',arrowcolor=ink,arrowsize=12,padding=6,borderwidth=1)
-    skin.map('TCombobox',fieldbackground=[('readonly',paper)],foreground=[('readonly',ink)],
+    # Clam has its own light backgrounds for read-only and disabled fields.
+    skin.configure('TEntry',insertcolor=ink)
+    skin.map('TEntry',fieldbackground=[('disabled',paper),('readonly',paper)],
+             foreground=[('disabled',quiet),('readonly',ink)])
+    skin.configure('TCombobox',arrowcolor=ink,arrowsize=12,padding=6,borderwidth=1,insertcolor=ink)
+    skin.map('TCombobox',fieldbackground=[('disabled',paper),('readonly',paper)],
+             foreground=[('disabled',quiet),('readonly',ink)],background=[('pressed',active),('active',hover)],
+             arrowcolor=[('disabled',quiet)],
              selectforeground=[('readonly',ink)],selectbackground=[('readonly',paper)])
     skin.configure('TCheckbutton',padding=(4,3))
     skin.map('TCheckbutton',background=[('active',hover)])
@@ -285,19 +291,24 @@ def theme(window,art):
              **{key:[('selected','#2458ac'),('active',hover)] for key in ('background','lightcolor','darkcolor')})
     # Clam sets a separate white row background even when the empty field is dark.
     # Set both halves of every state together, including an unfocused selection.
+    selection='#3173ce' if dark else '#2458ac'
     skin.configure('Treeview',background=paper,fieldbackground=paper,stripedbackground=paper,foreground=ink)
-    skin.map('Treeview',background=[('disabled',paper),('selected',active),('background',active)],
-             foreground=[('disabled',quiet),('selected',ink),('background',ink)])
+    skin.map('Treeview',background=[('disabled',paper),('selected',selection),('background',selection)],
+             foreground=[('disabled',quiet),('selected','#ffffff'),('background','#ffffff')])
     skin.configure('Nav.Treeview',rowheight=39,fieldbackground=page,background=page,foreground=ink,
                    borderwidth=0,font=(family,unit,'bold'),relief='flat')
     skin.map('Nav.Treeview',background=[('selected',active)],foreground=[('selected',ink)])
     skin.layout('Nav.Treeview',[('Treeview.treearea',{'sticky':'nswe'})])
     skin.configure('Vertical.TScrollbar',arrowsize=10,width=10)
     window.configure(background=page)
+    for option,color in (('background',paper),('foreground',ink),('insertBackground',ink),
+                         ('selectBackground',selection),('selectForeground','#ffffff'),
+                         ('inactiveSelectBackground',selection)):
+        window.option_add('*Text.'+option,color)
     window.option_add('*Listbox.background',paper)
     window.option_add('*Listbox.foreground',ink)
-    window.option_add('*Listbox.selectBackground',active)
-    window.option_add('*Listbox.selectForeground',ink)
+    window.option_add('*Listbox.selectBackground',selection)
+    window.option_add('*Listbox.selectForeground','#ffffff')
     window.option_add('*Listbox.font',face)
     window.trail_icons=[tk.PhotoImage(data=base64.b64encode(art.png(n))) for n in (32,48,128)]
     return paper

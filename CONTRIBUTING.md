@@ -55,7 +55,7 @@ python3 -IB tests/other_clients.py --kimi "$(command -v kimi)"
 python3 -IB tests/other_clients.py --zcode-cli /path/to/Resources/glm/zcode.cjs
 ```
 
-定位失败时，先分清原件是否可用、轮次是否唯一、项目是否仍有权限。记录失败用例名、客户端版本和复现所需的合成字段。桌面操作和迁移用例见 `tests/desktop.py`、`tests/timeline_desktop.py` 与 `tests/upgrades.py --desktop`，会占用前台，宜在独立桌面运行。Actions 里作业零步取消时先核对运行器注释。由此跳过的重放方向仍待验收。
+定位失败时，先分清原件是否可用、轮次是否唯一、项目是否仍有权限。记录失败用例名、客户端版本和复现所需的合成字段。备份窗口的桌面测试 `tests/vault_desktop.py` 在临时账户分别检查系统默认、深色和浅色主题，验证真实控件的配色、行选择、解密、隐藏和小窗口操作。桌面操作和迁移用例见 `tests/desktop.py`、`tests/timeline_desktop.py` 与 `tests/upgrades.py --desktop`，会占用前台，宜在独立桌面运行。Actions 里作业零步取消时先核对运行器注释。由此跳过的重放方向仍待验收。
 
 ## 提交改动
 

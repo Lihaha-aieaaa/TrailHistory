@@ -27,6 +27,8 @@ class TableTheme(unittest.TestCase):
                     self.assertEqual(table[key],paper)
                 for state in ('normal','selected','background','disabled'):
                     bg,fg=[dict(colors[k]).get(state,table[k]) for k in ('background','foreground')]
-                    if state in ('selected','background'):self.assertNotEqual(bg,paper)
+                    if state in ('selected','background'):
+                        low,high=sorted(map(luminance,(bg,paper)))
+                        self.assertGreaterEqual((high+.05)/(low+.05),3)
                     low,high=sorted(map(luminance,(bg,fg)))
                     self.assertGreaterEqual((high+.05)/(low+.05),4.5)
