@@ -225,7 +225,8 @@ def check_optional_clients(app,window):
             assert command==cli and args[:2]==('--project','second')
             if args[2:]==('privacy','--locate','--json'):
                 return json.dumps(dict(state='blocked',pending=3,checked=2,truncated=False,findings=[
-                    dict(kind='email',file='src/tasks.py',line=7),dict(kind='home',file='',line=9)]))
+                    dict(kind='email',file='src/tasks.py',line=7),dict(kind='home',file='',line=9),
+                    dict(kind='url_userinfo',file='src/tasks.py',line=10)]))
             if args[2:]==('tasks','--json'):
                 return json.dumps(dict(tasks=[dict(id='round-0123456789',steps=[1,3],clients=['codex'])]))
             assert args[2:]==('report','--task','round-0123456789','--preview')
@@ -233,6 +234,7 @@ def check_optional_clients(app,window):
         panel=app.dashboard.privacy_panel(window,row,inspect,cli,tr)
         text=next(widgets(panel,tk.Text)).get('1.0','end-1c')
         assert 'src/tasks.py   #7\n' in text and tr('名称已隐藏')+'   #9' in text,text
+        assert tr('网址中疑似含登录信息')+'    src/tasks.py   #10' in text,text
         panel.destroy()
         panel=app.dashboard.preview_panel(window,row,inspect,cli,tr)
         detail=next(w.cget('text') for w in widgets(panel,ttk.Label) if '#1' in w.cget('text'))

@@ -119,7 +119,8 @@ class Pilot(unittest.TestCase):
 
     def test_prompts(self):
         data=dict(cwd=str(r.ROOT),session_id='session-private',turn_id=1,hook_event_name='UserPromptSubmit')
-        for msg in ['心理课内容','password: dontstore','/Users/a/test','<system>context','不留档','mail me at a@example.com']:
+        for msg in ['心理'+'课内容','password'+': dontstore','/'+'Users/a/test','<system>context',
+                    '不留档','mail me at a'+'@example.com']:
             r.record('codex',data|{'prompt':msg})
             self.assertEqual(r.head(),self.base)
         with patch.object(r,'scan',side_effect=RuntimeError('blocked')):

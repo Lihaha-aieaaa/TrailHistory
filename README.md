@@ -1,8 +1,8 @@
-# TrailHistory v1.0.0-rc.11 · build 1（开发分支）
+# TrailHistory v1.0.0-rc.11 · build 2（预发布版）
 
 **TrailHistory 给多模型协作的编程项目留一条能回看的本地时间线。** 在 macOS、Windows 或 Linux 上追踪源码版本、主会话与子代理、检查结果和复测过程。准备向 [CommonTraces](https://commontraces.org/) 分享时，按项目找到对应的真实会话，先在本机清洗、复核，再由本人决定是否发送无图私有草稿。
 
-**[已发布的 RC.9 build 2](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.9.build.2)**　[Mac · Apple 芯片](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.9.build.2/TrailHistory-macOS-arm64.tar.gz) · [Windows x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.9.build.2/TrailHistory-Windows-x64.zip) · [Linux x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.9.build.2/TrailHistory-Linux-x64.tar.gz) · [NixOS 源码安装](#nixos) · [校验与首次启动](#首次打开被拦截怎么办)
+**[RC.11 build 2 预发布版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.11.build.2)**　[Mac · Apple 芯片](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.11.build.2/TrailHistory-macOS-arm64.tar.gz) · [Windows x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.11.build.2/TrailHistory-Windows-x64.zip) · [Linux x64](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.11.build.2/TrailHistory-Linux-x64.tar.gz) · [NixOS 源码安装](#nixos) · [校验与首次启动](#首次打开被拦截怎么办)
 
 **English**　Use Settings → Check for updates. Checking alone never installs an update. Extract the entire desktop package, open the launcher and select English. Choose one project and review its files and folders. Source history stays local until you enable a separate connection. To upgrade, launch the new package and select “Upgrade from this package”. Never send a standalone report without inspecting its baseline and patches.
 
@@ -12,9 +12,9 @@
 
 ## 试用 1.0 候选版
 
-**RC.11 开发版**　在「范围与活动…」预览并修改现有项目的记录范围，在「记录健康与任务… → 公开协作」核对已公开的编号并生成协作清单。见[范围变更与公开协作](#范围变更与公开协作)。
+**RC.11**　在「范围与活动…」预览并修改现有项目的记录范围，在「记录健康与任务… → 公开协作」核对已公开的编号并生成协作清单。见[范围变更与公开协作](#范围变更与公开协作)。
 
-从「管理项目 → 项目与会话 → 记录健康与任务…」查[记录缺口、跨目录讨论与任务归组](#记录健康与任务)。这个入口需要新版运行文件，现有下载仍为 RC.9。升级不自动读取旧对话。
+从「管理项目 → 项目与会话 → 记录健康与任务…」查[记录缺口、跨目录讨论与任务归组](#记录健康与任务)。升级不自动读取旧对话。
 
 **RC.9 build 2**　修正客户端后台消息被当作用户提问的情况。旧版已保存的 Codex 跟进建议会在时间线标为「后台跟进建议」，保留步骤编号和原始留档，不再计作任务、参与者或待清洗会话。仅识别已核对的固定模板，出现会话原件、工具活动或父子关系等相反证据时保留原分类。OpenCode、Kimi 和 ZCode 依据各自上报的来源标记处理自动消息。升级后请在方便时重新启动正在运行的 OpenCode 服务，让插件加载新版。
 
@@ -174,7 +174,7 @@
 1. 在目标项目点「对话备份…」。勾选「自动备份新问答」或保留手选模式，选提醒频率与容量，点「保存设置」。本人确认后设置至少 12 个字符的独立恢复口令。请用密码管理器另存，口令遗失无法重置。
 2. **从现在开始**　在项目内新开一轮主会话。只有客户端已授权、提示词允许留档、提问与原件能核对且收到结束事件时才进入备份流程。等「排队」完成，点「刷新」，选择客户端与会话短号对应的记录，点「解密查看」核对。RC.11 也可双击该行，或选中后按回车。单击只会选择，不会显示正文。只有提示词、关联、排队或源码步骤时还不能保证恢复。
 3. **保留旧讨论**　从时间线打开「查看原始讨论…」，按 Shift 连选需要的消息，点「备份所选…」并确认。Codex 的「查看已关联」只授权回看选段，如需备份，请先打开对应时段，程序会在这个范围内检查拒绝备份的要求。跨目录 Codex 仅支持用户单独核准的片段。自动模式不会追溯旧轮次、扫描其他目录找原件，或批量导入父目录聊天。
-4. **换电脑**　选中一份副本，点「导出加密文件…」，保存到所有登记项目和留档目录以外的新文件。把 `.thbackup` 放到可信位置，口令分开保管。用另一台电脑的完整 RC.9 客户端点「打开加密备份…」或「打开备份文件…」。只读打开这一份文字，无需原项目、客户端、网络或登录。不会写回客户端、还原文件或接续运行。仅打开可信来源的文件，恢复的文字不能证明作者身份。
+4. **换电脑**　选中一份副本，点「导出加密文件…」，保存到所有登记项目和留档目录以外的新文件。把 `.thbackup` 放到可信位置，口令分开保管。用另一台电脑的完整 RC.9 或更新版客户端点「打开加密备份…」或「打开备份文件…」。只读打开这一份文字，无需原项目、客户端、网络或登录。不会写回客户端、还原文件或接续运行。仅打开可信来源的文件，恢复的文字不能证明作者身份。
 5. **清洗提醒**　可选有未复核副本满 24 小时、积满 5 个不同会话或关闭。同一会话的多轮合计一次。提醒显示在项目入口，可延后 24 小时。解密后选中单条消息里的文字，点「遮盖所选文字…」，确认后永久替换为 `[REDACTED]`。核对完再点「标记已复核」。遮盖和复核只影响该本机副本。原会话、已导出文件、其他片段及投稿文件保持原样。
 
 | 情况 | 对备份的影响 |
@@ -501,7 +501,7 @@ RC.9 build 2 桌面包使用下表中的文件。首次运行请先[核对下载
 
 ### 首次打开被拦截怎么办
 
-**先核对下载包。** 从[本仓库下载 RC.9 build 2](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.9.build.2)。在压缩包所在文件夹打开终端（Mac 默认下载目录可先运行 `cd ~/Downloads`），只运行对应系统的一条命令。将输出的 64 个十六进制字符与 [RC.9 build 2 校验清单 SHA256SUMS.txt](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.9.build.2/SHA256SUMS.txt) 中同名文件的值逐位对照，忽略字母大小写。其他版本请用各自发布页的清单。若浏览器已自动解压且没保留原包，请重新下载并保留压缩包。
+**先核对下载包。** 从[本仓库下载 RC.11 build 2](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.11.build.2)。在压缩包所在文件夹打开终端（Mac 默认下载目录可先运行 `cd ~/Downloads`），只运行对应系统的一条命令。将输出的 64 个十六进制字符与 [RC.9 build 2 校验清单 SHA256SUMS.txt](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.11.build.2/SHA256SUMS.txt) 中同名文件的值逐位对照，忽略字母大小写。其他版本请用各自发布页的清单。若浏览器已自动解压且没保留原包，请重新下载并保留压缩包。
 
 | 系统 | 在下载目录核对原始压缩包 |
 | --- | --- |
@@ -528,7 +528,7 @@ RC.9 build 2 桌面包使用下表中的文件。首次运行请先[核对下载
 
 若双击只显示脚本文本，在解压出的 `TrailHistory` 文件夹打开终端，运行 `bash ./TrailHistory.sh`。如提示找不到文件，先用 `ls` 确认能同时看到 `TrailHistory.sh` 和 `python` 目录。若提示 `Permission denied`，请检查是否完整解压、所在位置是否允许执行。不要用 `sudo` 启动或递归放宽权限。
 
-**NixOS** 请解压 [`TrailHistory-source.zip`](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.9.build.2/TrailHistory-source.zip)，在含 `default.nix` 的目录按 [Nix 构建步骤](#nixos) 启动。
+**NixOS** 请解压 [`TrailHistory-source.zip`](https://github.com/Lihaha-aieaaa/TrailHistory/releases/download/v1.0.0-rc.11.build.2/TrailHistory-source.zip)，在含 `default.nix` 的目录按 [Nix 构建步骤](#nixos) 启动。
 
 ## NixOS
 
@@ -645,7 +645,7 @@ tool="$HOME/.local/bin/trail-history"
 - 升级前先执行 `stop`，在新版本目录运行 `python -IB setup.py upgrade`，然后再执行 `start`。卸载用 `python -IB setup.py uninstall`，保留个人历史，可用 `python -IB setup.py restore` 恢复后重新启动。Linux 请将 `python` 换为 `python3`。
 - Windows 和 Linux 已测试本地 Git 推送、GitHub CLI 凭据助手、CommonTraces 目录筛选和合成数据检查。远端建库、浏览器授权和私有草稿发送使用测试替身，未向真实账号写入。
 
-[查看三端验证结果](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml) · [当前三端预发布版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.9.build.2)
+[查看三端验证结果](https://github.com/Lihaha-aieaaa/TrailHistory/actions/workflows/portable.yml) · [当前三端预发布版](https://github.com/Lihaha-aieaaa/TrailHistory/releases/tag/v1.0.0-rc.11.build.2)
 
 ## 使用示例
 
@@ -667,7 +667,8 @@ tool="$HOME/.local/bin/trail-history"
 
 | 版本 | 主要变化 |
 | --- | --- |
-| v1.0.0-rc.11 · build 1（开发分支） | 修改现有范围、核对公开编号和导出协作清单。修正深色主题下备份等表格的行底色。 |
+| v1.0.0-rc.11 · build 2（预发布版） | 拦截提示区分网址登录信息、邮箱和疑似凭据。修正两个测试样本引起的邮箱命中，保留原有隐私拦截规则。 |
+| v1.0.0-rc.11 · build 1（预发布版） | 修改现有范围、核对公开编号和导出协作清单。修正深色主题下备份等表格的行底色。 |
 | v1.0.0-rc.10 · build 1（开发分支） | 只读覆盖统计、单文件讨论授权与增量备份、可撤销任务视图。加密文件格式不变。拒录规则已更新，按旧规则生成的副本若要做外部遮盖，请先重新清洗。 |
 | v1.0.0-rc.9 · build 2（预发布版） | 区分 Codex 跟进建议与真实请求，保留旧步骤，防止其他客户端的自动消息抢占用户或子代理的工具回执。 |
 | v1.0.0-rc.9 · build 1（开发分支） | 项目内可选加密备份、手选旧讨论、独立只读打开和清洗提醒。 |

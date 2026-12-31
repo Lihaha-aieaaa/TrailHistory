@@ -4,6 +4,24 @@ from pathlib import Path
 from unittest.mock import patch
 import recorder as r,test_recorder
 
+class SourceFixtures(unittest.TestCase):
+    def test_no_literal_email_in_test_sources(self):
+        # Even synthetic addresses (including URL userinfo) isolate a monitored file.
+        category=r.extension('privacy').category
+        hits=[]
+        for path in sorted(Path(__file__).parent.glob('test_*.py')):
+            text=path.read_text(encoding='utf-8')
+            for match in r.BLOCK.finditer(text):
+                if category(match) in ('email','url_userinfo'):
+                    hits.append((path.name,1+text.count('\n',0,match.start())))
+        self.assertEqual(hits,[])
+
+    def test_url_userinfo_and_contacts_still_blocked(self):
+        address='person+test'+'@example.invalid'
+        for value in (address,'https://'+address+'/item/x','https://example.invalid/?contact='+address):
+            self.assertTrue(r.blocked_source('sample.py',value))
+        self.assertFalse(r.blocked_source('sample.py','https://commontraces.org/item/x'))
+
 class PartialCapture(unittest.TestCase):
     def setUp(self):
         case=test_recorder.Pilot()

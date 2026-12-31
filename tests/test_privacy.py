@@ -83,6 +83,19 @@ class Diagnose(unittest.TestCase):
                 with self.subTest(field=field),patch.object(os,'fstat',side_effect=[handle,handle,changed]):
                     with self.assertRaises(ValueError):r.read_selected(rel,expected)
             with self.assertRaises(RuntimeError):r.read_selected(rel,expected[:2]+[expected[2]+1]+expected[3:])
+    def test_url_userinfo_is_distinct_from_contacts_and_secrets(self):
+        address='person'+'@example.invalid'
+        self.p.f.write_text('\n'.join(['https://'+address+'/item/x','SSH://demo:'+address+'/repo',
+            'https://example.invalid/?contact='+address,'https://example.invalid/'+address,
+            'mailto:'+address,'password'+'='+address]))
+        marker=self.block()
+        info=self.query(True)
+        self.assertEqual(info['state'],'blocked')
+        self.assertEqual([(item['line'],item['kind']) for item in info['findings']],
+                         list(enumerate(['url_userinfo','url_userinfo','email','email','email','secret'],1)))
+        self.assertNotIn(address,json.dumps(info))
+        self.assertNotIn(address.encode(),marker)
+
     def test_selective_no_dump_or_writes(self):
         excluded='pair-lab/ignore.py'
         with patch.dict(r.CFG,excluded_files=[excluded]):

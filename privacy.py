@@ -5,8 +5,16 @@ import argparse,json,os,re,subprocess
 # diagnosis of the exact rejected delta, never an arbitrary path or stale tree.
 LIMIT=100
 
-def category(value):
-    if '@' in value:return 'email'
+def category(match):
+    value=match[0]
+    if '@' in value:
+        if ':' in value or '=' in value:return 'secret'
+        # Only label already blocked matches. Paths, queries and fragments can contain contacts.
+        start=match.start()
+        prefix=match.string[max(0,start-256):start]
+        if re.search(r"""\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/?#@"'<>]*\Z""",prefix):
+            return 'url_userinfo'
+        return 'email'
     if value.startswith(('/','\\')) or value[1:3] in (':\\',':/'):return 'home'
     if value.isdecimal():return 'phone'
     if len(value)>=300 or '\x00' in value:return 'binary'
@@ -57,7 +65,7 @@ def inspect_delta(r,locate=False):
             for match in r.source_matches(name,text):
                 line+=text.count('\n',offset,match.start())
                 offset=match.start()
-                info['findings'].append(dict(file=file,line=line,kind=category(match[0])))
+                info['findings'].append(dict(file=file,line=line,kind=category(match)))
                 if len(info['findings'])>=LIMIT:break
             if account and (match:=account.search(text)) and not any(item['file']==file for item in info['findings']):
                 info['findings'].append(dict(file=file,line=text.count('\n',0,match.start())+1,kind='account'))

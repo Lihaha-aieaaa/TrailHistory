@@ -87,8 +87,10 @@ class Publication(unittest.TestCase):
         self.assertNotIn('"example"',(r.HOME/self.pub.FILE).read_text())
         self.assertFalse(self.case.sent)
     def test_wrong_id_private_redirect_and_unrelated_content(self):
-        for bad in ('../1','http://commontraces.org/item/x','https://commontraces.org.evil/item/x',
-                    'https://user@commontraces.org/item/x','a/x','example?session=xyz','x#more',''):
+        # Keep the userinfo case without embedding an email-shaped literal in source.
+        host='commontraces.org'
+        for bad in ('../1',f'http://{host}/item/x',f'https://{host}.evil/item/x',
+                    f'https://user@{host}/item/x','a/x','example?session=xyz','x#more',''):
             with self.assertRaises(ValueError):self.link(bad)
         self.assertFalse(self.calls)
         self.assertEqual(self.link('wrong'),'unavailable')

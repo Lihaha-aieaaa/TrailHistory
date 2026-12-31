@@ -253,6 +253,7 @@ DESKTOP={
     '外部扫描器已拦截，未保存匹配内容或位置。':('The scanner blocked these changes. It saved no matches or locations.','外部掃描器已攔截，未儲存相符內容或位置。'),
     '本机路径':('Home path','本機路徑'),
     '电子邮件地址':('Email address','電子郵件地址'),
+    '网址中疑似含登录信息':('Possible login details in URL','網址中疑似含登入資訊'),
     '电话号码':('Phone number','電話號碼'),
     '疑似凭据':('Possible credential','疑似憑證'),
     '编码或二进制数据':('Encoded or binary data','編碼或二進位資料'),

@@ -579,7 +579,8 @@ def privacy_panel(parent,row,run,cli,tr):
     win,box=modal(parent,tr('查看拦截位置…'))
     states={'clear':'拦截已解除。','changed':'待保存的文件已变化，请刷新项目。','paused':'项目已暂停，未读取源码。',
             'blocked':'本次变动未入档','scanner':'外部扫描器已拦截，未保存匹配内容或位置。','unavailable':'无法安全核对'}
-    kinds={'home':'本机路径','email':'电子邮件地址','phone':'电话号码','secret':'疑似凭据','binary':'编码或二进制数据',
+    kinds={'home':'本机路径','email':'电子邮件地址','url_userinfo':'网址中疑似含登录信息',
+           'phone':'电话号码','secret':'疑似凭据','binary':'编码或二进制数据',
            'personal':'个人资料','account':'本机账户名','filename':'文件名含敏感内容','scanner':'Gitleaks'}
     isolated=result.get('isolated',row.get('isolated',0))
     text=tr(states[result['state']])
