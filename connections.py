@@ -77,7 +77,8 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
             else:
                 parent=on_error() if on_error else win
                 messagebox.showerror(title,tr(value or '操作未完成，请检查本机工具和项目权限。'),parent=parent)
-        if not read_only:win.protocol('WM_DELETE_WINDOW',lambda:status.set(tr('请等待当前操作完成。')))
+        # A hidden review form belongs to this window until restore() runs.
+        if not read_only or on_error:win.protocol('WM_DELETE_WINDOW',lambda:status.set(tr('请等待当前操作完成。')))
         for b in buttons:b.configure(state='disabled')
         status.set(title+'…')
         threading.Thread(target=worker,daemon=True).start()
@@ -497,11 +498,39 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
     def reopen(recheck=False):
         share.require_project(r)
         if not available():return
-        if recheck:
-            name=ask(tr('复核外部脱敏…'),tr('输入复核代号。仅核对这一份原件、报告和改过的副本，不发送。'))
-        else:
-            name=ask(tr('打开已有复核副本…'),tr('输入本项目的复核代号。只读取已有副本和留档索引。'))
-        if name and name.strip():inspect(name.strip(),recheck)
+        title=tr('复核外部脱敏…' if recheck else '打开已有复核副本…')
+        def pick(names):
+            if not names:
+                messagebox.showinfo(title,tr('当前项目没有可选副本，请先选择已结束的会话进行本机清洗。'),parent=win)
+                return
+            dialog,body=dashboard.modal(win,title+' · '+project_title)
+            hint=tr('选择或粘贴复核代号。仅核对这一份原件、报告和改过的副本，不发送。' if recheck else
+                    '选择或粘贴本项目的复核代号。只读取已有副本和留档索引。')
+            ttk.Label(body,text=hint,wraplength=490).pack(anchor='w')
+            code=tk.StringVar(master=dialog)
+            choice=ttk.Combobox(body,textvariable=code,values=names,width=50)
+            choice.pack(fill='x',pady=10)
+            def close(_=None):
+                code.trace_remove('write',watch)
+                dialog.destroy()
+                win.grab_set()
+            def submit(_=None):
+                name=code.get().strip()
+                if name not in names:return
+                close()
+                inspect(name,recheck)
+            go=ttk.Button(body,text=tr('核对所选副本' if recheck else '查看所选副本'),command=submit,state='disabled')
+            go.pack(side='right')
+            ttk.Button(body,text=tr('取消'),command=close).pack(side='right',padx=6)
+            def changed(*_):
+                go.configure(state='normal' if code.get().strip() in names else 'disabled')
+            watch=code.trace_add('write',changed)
+            if len(names)==1:choice.current(0)
+            choice.focus_set()
+            dialog.bind('<Return>',submit)
+            dialog.bind('<Escape>',close)
+            dialog.protocol('WM_DELETE_WINDOW',close)
+        job(title,lambda _:r.extension('publication').review_names(r,include_local=not recheck),pick,read_only=True)
     choose_button=button(tr('选择会话，清洗与复核…'),choose,'Primary.TButton' if traces_only else 'TButton')
     activity=ttk.Frame(box,style='Paper.TFrame',padding=(10,7))
     message=ttk.Label(activity,style='Paper.TLabel',wraplength=464,justify='left')

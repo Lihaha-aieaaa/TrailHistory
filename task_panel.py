@@ -94,7 +94,10 @@ def build(parent,lang,r,events,groups,run,action):
 
     def submit(op):
         ids=[int(i) for i in steps.selection()]
-        if op=='group':ids=[n for key in tasks.selection() for n in items[key]['steps']]
+        if op=='group':
+            keys=tasks.selection()
+            if 'unassigned' in keys:return
+            ids=[n for key in keys for n in items[key]['steps']]
         if op!='undo' and not ids:return
         title=name.get().strip() if op in ('group','split') else ''
         outcome=module.OUTCOMES[result.current()] if op in ('group','split') else op
@@ -120,6 +123,7 @@ def build(parent,lang,r,events,groups,run,action):
     parent.bind('<Configure>',wrap)
 
     def controls():
+        if parent.winfo_toplevel().busy:return
         writable=groups['revision'] is not None
         keys=tasks.selection()
         merge=t('合并所选任务','Merge tasks','合併所選任務')
@@ -203,6 +207,7 @@ def build(parent,lang,r,events,groups,run,action):
              t('不显示后台建议或隐藏步骤。','Background suggestions and hidden steps are excluded.',
                '不顯示背景建議或隱藏步驟。'))
 
+    parent.refresh_controls=controls
     tasks.bind('<<TreeviewSelect>>',choose)
     steps.bind('<<TreeviewSelect>>',describe)
     for key,item in reversed(items.items()):

@@ -107,11 +107,12 @@ def test(src,home,palette):
                     assert w.winfo_height()>=50,(locale,i,w.winfo_height())
                     if i in (0,1):assert w.get_children() and w.bbox(w.get_children()[0])
             if i==1:
-                tree=next(w for w in widgets if isinstance(w,ttk.Treeview))
-                tree.selection_set('0')
+                archive_tree=next(w for w in widgets if isinstance(w,ttk.Treeview))
+                archive_tree.selection_set('0')
                 win.update()
-                assert any(isinstance(w,ttk.Button) and w.instate(['!disabled']) and
-                           w.cget('text') in ('预览待确认片段…','預覽待確認片段…','Preview pending…') for w in widgets)
+                preview=next(w for w in widgets if isinstance(w,ttk.Button) and
+                             w.cget('text') in ('预览待确认片段…','預覽待確認片段…','Preview pending…'))
+                assert preview.instate(['!disabled'])
             if i==3:
                 pub=r.extension('publication')
                 first='1234567890-firstcopy'
@@ -122,7 +123,9 @@ def test(src,home,palette):
                                  any(k in w.cget('text') for k in ('离线','離線','offline')))
                     offline.invoke()
                     assert offline.instate(['disabled'])
+                    archive_tree.selection_remove('0')
                     wait(panel)
+                    assert preview.instate(['disabled'])
                     turn,folder=[w for w in widgets if isinstance(w,ttk.Combobox)]
                     assert turn.get()=='1234567890' and not folder.get()
                     folder.current(1)

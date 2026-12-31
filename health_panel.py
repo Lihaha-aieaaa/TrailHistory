@@ -254,7 +254,11 @@ def build(parent,lang,stats,select_steps,action):
         tree.see(key)
         tree.focus(key)
     def update(event=None):
-        if not tree.selection():return
+        if parent.winfo_toplevel().busy:return
+        if not tree.selection():
+            inspect.configure(state='disabled')
+            fix.pack_forget()
+            return
         steps,description,dest=items[tree.selection()[0]]
         note.configure(state='normal')
         note.delete('1.0','end')
@@ -269,6 +273,7 @@ def build(parent,lang,stats,select_steps,action):
     for row in details(stats,t):
         key=add(row)
         ttk.Button(bar,text=row[0],command=lambda k=key:choose(k)).pack(side='right',padx=2)
+    parent.refresh_controls=update
     tree.bind('<<TreeviewSelect>>',update)
     choose(next(iter(items)))
     update()

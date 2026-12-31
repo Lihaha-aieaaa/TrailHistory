@@ -280,9 +280,9 @@ def open_panel(window,project_title,root,language,load,protect,save_copy,acknowl
             lines=[(reason,'risk')]
         elif operation=='restore':
             heading=tr('恢复到原位置','Restore in place','還原至原位置')
-            reason=tr('本人验证后，用固定基线恢复此文件。若原件存在，当前内容会先暂存为一份恢复前版本，替换上次的暂存，然后覆盖原件。',
-                      'After identity verification, restore this file from its baseline. If the file exists, its current contents replace the one saved pre-restore version before the original is overwritten.',
-                      '本人驗證後，用固定基準還原此檔案。若原件存在，目前內容會先暫存為一份還原前版本，取代上次的暫存，然後覆寫原件。')
+            reason=tr('本人验证后，用固定基线恢复此文件。若原件存在且内容不同，先用当前内容替换上次暂存，再覆盖原件。内容一致时两者都不改。',
+                      'After identity verification, restore this file from its baseline. If contents differ, save the current file over the last safety copy before restoring. Matching contents leave both unchanged.',
+                      '本人驗證後，用固定基準還原此檔案。若原件存在且內容不同，先用目前內容取代上次暫存，再覆寫原件。內容一致時兩者都不改。')
             missing=tr('若原件已删除，将重新创建，并保留已有的恢复前版本。固定基线不变。',
                        'A missing file is recreated without replacing any saved pre-restore version. The baseline stays unchanged.',
                        '若原件已刪除，將重新建立，並保留既有的還原前版本。固定基準不變。')

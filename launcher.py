@@ -510,14 +510,12 @@ def main():
             update_button.pack(side='right')
         modern=installed>=updater.version('0.7.0-beta.5')
         managed=installed>=updater.version('0.8.0')
-        if modern and snapshot is not None:
-            rows=snapshot
-        elif modern:
-            try:
-                rows={row['name']:row for row in json.loads(run(cli,'projects','list','--json'))}
-                if 'default' not in rows:raise ValueError('Missing project')
-            except (OSError,ValueError,KeyError,TypeError,RuntimeError):
-                return unavailable('无法读取本地记录。请刷新后重试。')
+        def read_projects():
+            try:return {row['name']:row for row in json.loads(run(cli,'projects','list','--json'))}
+            except (OSError,ValueError,KeyError,TypeError,RuntimeError):return {}
+        if modern:
+            rows=read_projects() if snapshot is None else snapshot
+            if 'default' not in rows:return unavailable('无法读取本地记录。请刷新后重试。')
         else:
             rows={'default':dict(name='default',root=cfg['root'],state='legacy',files='—',sync=bool(cfg.get('repo')))}
         if current.get() not in rows:current.set('default')
@@ -532,9 +530,13 @@ def main():
         trace_projects.update(k for k,v in rows.items() if v.get('traceReview'))
         state={'legacy':'需要更新','attention':'需要检查','archived':'已归档','running':'后台运行中','offline':'后台未响应','paused':'已暂停'}
         def select(name):
-            current.set(name)
-            active_tab[0]=0
-            manage(snapshot=rows if name in rows else None)
+            # Another window may have changed consent or archived this project.
+            fresh={}
+            def show_project():
+                current.set(name)
+                active_tab[0]=0
+                manage(snapshot=fresh)
+            busy(refresh_button,lambda:fresh.update(read_projects()),show_project)
         def add():
             folder=filedialog.askdirectory(parent=window,mustexist=True)
             if not folder:return
@@ -543,8 +545,9 @@ def main():
                 raise ValueError(tr('项目目录不能重叠。'))
             dashboard.add_panel(window,root,rows,choices,recommended,selection,run,cli,tr,select,catalog)
         controls,body=dashboard.overview(frame,rows,current.get(),state,tr,select)
-        for title,command in ([('添加项目…',add)] if managed else [])+[('刷新',manage)]:
-            ttk.Button(controls,text=tr(title),command=command,style='Quiet.TButton' if title=='刷新' else 'TButton').pack(fill='x',pady=3)
+        if managed:ttk.Button(controls,text=tr('添加项目…'),command=add).pack(fill='x',pady=3)
+        refresh_button=ttk.Button(controls,text=tr('刷新'),command=manage,style='Quiet.TButton')
+        refresh_button.pack(fill='x',pady=3)
         primary=[(tr('打开时间线'),open_page,'Primary.TButton')]
         secondary=[]
         if row['name'] in trace_projects:

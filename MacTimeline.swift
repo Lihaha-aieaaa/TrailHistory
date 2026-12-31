@@ -916,10 +916,12 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     @objc private func enter() {
         if NSApp.currentEvent?.type == .keyDown { jump(NSApp.currentEvent?.modifierFlags.contains(.shift)==true ? -1 : 1) }
     }
+    private static func match(_ hits:[Int],from index:Int?,forward:Bool) -> Int? {
+        if forward { return hits.first(where:{ $0 > (index ?? -1) }) ?? hits.first }
+        return hits.last(where:{ $0 < (index ?? Int.max) }) ?? hits.last
+    }
     private func jump(_ step:Int) {
-        guard !matching.isEmpty else { return }
-        let index=matching.firstIndex(of:selection ?? -1) ?? (step>0 ? -1:0)
-        select(matching[(index+step+matching.count)%matching.count])
+        if let hit=Self.match(matching,from:selection,forward:step>0) { select(hit) }
     }
     private func toggleAgent(_ i:Int,_ collapse:Bool?) {
         guard tree,graph.nodes.indices.contains(i) else { return }
@@ -965,8 +967,6 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             matching=term.isEmpty ? [] : lookups.indices.filter { lookups[$0].contains(term) }
         }
         graph.matches=Set(matching)
-        previous.isEnabled=matching.count>1
-        next.isEnabled=previous.isEnabled
         if missing {
             select(nil)
             title.stringValue=t("所选节点已不在协作树中","Selected node no longer present","所選節點已不在協作樹中")
@@ -975,6 +975,8 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     }
     private func select(_ i:Int?) {
         selection=i
+        previous.isEnabled = !matching.isEmpty && (matching.count>1 || matching.first != i)
+        next.isEnabled=previous.isEnabled
         graph.selected=i
         if let i { graph.reveal(i) }
         if let i, let at=matching.firstIndex(of:i) { result.stringValue="\(at+1) / \(matching.count)" }
@@ -1749,7 +1751,10 @@ final class HistoryWindow: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             if flags.contains("--jump-version") { openFirst();return }
         }
         if flags.contains("--exercise") {
-            guard graph.nodes.count>=2,let first=graph.nodes.first else { finishCheck(false);return }
+            let hits=[1,4,8]
+            guard Self.match(hits,from:3,forward:true)==4,Self.match(hits,from:3,forward:false)==1,
+                  Self.match(hits,from:8,forward:true)==1,Self.match(hits,from:1,forward:false)==8,
+                  graph.nodes.count>=2,let first=graph.nodes.first else { finishCheck(false);return }
             if mode=="archive",let n=first.steps.first?.n, n>0 {
                 search.stringValue="#\(n)"
                 searchChanged()

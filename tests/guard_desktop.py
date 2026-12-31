@@ -93,6 +93,7 @@ def test(src):
         copies.clear()
     def restore(key,rev,dialog):
         action('restore',key,rev,dialog)
+        if source.exists() and source.read_bytes()==copies['original']:return False
         if source.exists():
             copies['previous']=source.read_bytes()
             item['previous']=True
@@ -190,6 +191,11 @@ def test(src):
                 press('confirm')
                 assert source.read_bytes()==b'first!' and copies['previous']==b'second' and visible('previous')
                 assert item['unread']==0 and item['events'][0]['kind']=='recovered'
+                press('restore')
+                press('consent')
+                press('confirm')
+                assert copies['previous']==b'second' and len(item['events'])==4
+                assert {'zh':'未写入','en':'unchanged','zh-Hant':'未寫入'}[lang] in w('notice').cget('text')
                 press('stop')
                 assert relative in text('summary') and not visible('consent')
                 press('cancel')

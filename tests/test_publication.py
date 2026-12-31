@@ -126,9 +126,11 @@ class Publication(unittest.TestCase):
         for name in ('bad-path','0000000000-second'):
             (folder.parent/name).mkdir()
         (folder.parent/'bad-path'/'checks.json').write_text('ignored')
+        (folder.parent/'0000000000-second'/'local.json').write_text('local only')
         with patch.object(r.host,'read_stable',side_effect=AssertionError),patch.object(r,'open_rollout',side_effect=AssertionError):
             self.assertEqual(self.pub.review_names(r),[folder.name])
             self.assertEqual(self.pub.review_names(r,'0000000000'),[])
+            self.assertEqual(self.pub.review_names(r,include_local=True),['0000000000-second',folder.name])
         self.assertFalse(self.calls)
     def test_malformed_response_limits_duplicate_fields_and_local_change(self):
         for body in (b'{}',trace().replace(b'"one"',b'"one","id":"two"',1),trace()+b' '*1024):

@@ -494,7 +494,7 @@ def mask_preview(page,tr,reader,result,apply):
     box.pack(fill='both',expand=True)
     ttk.Label(box,text=tr('涉及 {lines} 行，共替换 {count} 处。尚未写入，不会上传。').format(
               lines=len(result['lines']),count=result['count']),style='Section.TLabel').pack(anchor='w',pady=5)
-    ttk.Label(box,text=tr('只改本机清洗副本。替换后需重新逐行核对，表单将清空。'),wraplength=650).pack(anchor='w')
+    ttk.Label(box,text=tr('只改本机清洗正文。标题和备注将保留，不会一起遮盖。发送前请重新逐行复核，并检查标题、备注和型号。'),wraplength=650).pack(anchor='w')
     buttons=ttk.Frame(box)
     buttons.pack(side='bottom',fill='x',pady=(8,0))
     ttk.Button(buttons,text=tr('取消'),command=close).pack(side='left')

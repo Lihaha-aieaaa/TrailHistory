@@ -445,13 +445,14 @@ def scroll_form(parent,padding=12):
         canvas.configure(width=min(width,parent.winfo_screenwidth()-60),
                          height=min(height,parent.winfo_screenheight()-140))
         visible=canvas.winfo_height()
-        canvas.itemconfigure(item,width=canvas.winfo_width(),height=max(visible,height))
+        # Let Tk propagate height changes (e.g. a cleaning job adds a progress row).
+        canvas.itemconfigure(item,width=canvas.winfo_width())
         canvas.configure(scrollregion=(0,0,canvas.winfo_width(),height))
         if height>visible:
             if not bar.winfo_manager():bar.pack(side='right',fill='y',before=canvas)
         elif bar.winfo_manager():bar.pack_forget()
     def scroll(event):
-        if not bar.winfo_ismapped() or not str(event.widget).startswith(str(body)):return
+        if not bar.winfo_ismapped() or not str(event.widget).startswith(str(body)) or isinstance(event.widget,str):return
         if event.widget.winfo_class() in ('Text','Listbox','Treeview','TCombobox'):return
         if event.type==tk.EventType.FocusIn:
             top=event.widget.winfo_rooty()-canvas.winfo_rooty()

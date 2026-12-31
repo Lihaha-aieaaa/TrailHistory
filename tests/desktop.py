@@ -662,8 +662,10 @@ def test(src,root):
         press('确认添加项目')
         assert not (app.STORE/'projects/second').exists()
         messagebox.askyesno=lambda *a,**kw:True
+        old_picker=next(w for w in walk(window) if isinstance(w,ttk.Treeview))
         press('确认添加项目')
         wait_closed(panel)
+        wait_closed(old_picker)
         window.update()
         assert not panel.winfo_exists()
         other_home=app.STORE/'projects/second'
@@ -685,7 +687,9 @@ def test(src,root):
         section(0)
         def select(name):
             picker=next(w for w in walk(window) if isinstance(w,ttk.Treeview))
+            if picker.selection()==(name,):return
             picker.selection_set(name)
+            wait_closed(picker)
             window.update()
         select('second')
         check_storage(app,window,json.loads(app.call(app.config()['python'],app.STORE/'recorder.py','projects','list','--json')),walk)
@@ -1021,6 +1025,9 @@ def test(src,root):
                 window.update()
                 assert notes.get('1.0','end-1c')=='Delivered.\nVerified.'
                 press('我已复核，确认发送私有草稿…')
+                host=busy.winfo_toplevel()
+                host.tk.call(host.protocol('WM_DELETE_WINDOW'))
+                assert host.winfo_exists() and page.winfo_exists()
                 tick()
                 dialog=window.grab_current()
                 assert page.title() in dialog.title()
@@ -1166,6 +1173,7 @@ def test(src,root):
             tick()
             preview_window=next((w for w in walk(page) if isinstance(w,tk.Toplevel) and w.title()=='本机遮盖预览'),None)
             assert preview_window and preview_window.winfo_viewable(),[w.title() for w in walk(page) if isinstance(w,tk.Toplevel)]
+            assert any(isinstance(w,ttk.Label) and '不会一起遮盖' in w.cget('text') for w in walk(preview_window))
             preview_window.tk.call(preview_window.protocol('WM_DELETE_WINDOW'))
             window.update()
             assert cleaned.read_text()==sample_body and window.grab_current()==page
@@ -1209,20 +1217,30 @@ def test(src,root):
             page.destroy()
             search=runtime.extension('privacy_search')
             sample=(fake_link,folder,summary,search.Index(),coverage['sessions'][0],search.Index())
+            def select_copy(label,recheck=False):
+                press(label)
+                tick()
+                dialog=window.grab_current()
+                combo=next(w for w in walk(dialog) if isinstance(w,ttk.Combobox))
+                assert combo.get()==folder.name
+                go=next(w for w in walk(dialog) if isinstance(w,ttk.Button) and '所选副本' in w.cget('text'))
+                assert go.cget('text')==('核对所选副本' if recheck else '查看所选副本')
+                combo.set('not-in-this-project')
+                assert go.instate(['disabled'])
+                combo.current(0)
+                go.invoke()
+                tick()
             with patch.object(search,'open_review',return_value=sample) as opened,\
-                    patch.object(simpledialog,'askstring',return_value=folder.name),\
                     patch.object(share,'prepare',side_effect=AssertionError('must reuse copy')):
                 for label,recheck in [('打开已有复核副本…',False),('复核外部脱敏…',True)]:
-                    press(label)
-                    tick()
+                    select_copy(label,recheck)
                     opened.assert_called_once_with(runtime,folder.name,recheck=recheck,allow_blocked=not recheck)
                     opened.reset_mock()
                     page=next(w for w in walk(window) if isinstance(w,tk.Toplevel) and '本地复核' in w.title())
                     page.destroy()
             with patch.object(runtime.extension('publication'),'read',return_value={folder.name:{'status':'detached'}}),\
-                    patch.object(search,'open_review',return_value=sample),patch.object(simpledialog,'askstring',return_value=folder.name):
-                press('打开已有复核副本…')
-                tick()
+                    patch.object(search,'open_review',return_value=sample):
+                select_copy('打开已有复核副本…')
                 page=window.grab_current()
                 assert any(isinstance(w,ttk.Label) and '不能重复投稿' in w.cget('text') for w in walk(page))
                 assert not any(isinstance(w,ttk.Button) and '私有草稿' in w.cget('text') for w in walk(page))

@@ -60,6 +60,7 @@ def open_panel(parent,r,lang,association):
                      ('tasks',t('任务归组','Tasks','任務分組')),
                      ('public',t('公开协作','Public links','公開協作'))]:
         pages[key]=ttk.Frame(book,padding=10)
+        pages[key].refresh_controls=None
         book.add(pages[key],text=text)
     def action(dest):
         if win.busy:return
@@ -109,6 +110,10 @@ def open_panel(parent,r,lang,association):
             win.busy=False
             for child in frozen:
                 if child.winfo_exists():child.state(['!disabled'])
+            # Selections can change while a worker is running. Recompute dynamic actions
+            # from the current rows, without reloading or replacing unfinished edits.
+            for page in pages.values():
+                if page.refresh_controls:page.refresh_controls()
             cancel['state']='disabled'
             refresh['state']='normal'
             status['text']={
@@ -128,6 +133,7 @@ def open_panel(parent,r,lang,association):
     def render(payload):
         rows,groups,stats,data=payload
         for page in pages.values():
+            page.refresh_controls=None
             for child in page.winfo_children():child.destroy()
         select=r.extension('task_panel').build(pages['tasks'],lang,r,rows,groups,run,action)
         def jump(ids):
@@ -270,8 +276,10 @@ def discussions(page,r,t,data,stats,rows,jump,action,run,progress,cancel,lang):
     steps=button(footer,t('查看匹配步骤','Show steps','查看相符步驟'),lambda:jump(
         [n for n,e in enumerate(rows,1) if e['commit'] in selected()['hits']]))
     def update(event=None):
+        if page.winfo_toplevel().busy:return
         view['state']='normal' if tree.selection() and not paused and selected()['status']=='pending' else 'disabled'
         saved['state']='normal' if tree.selection() and selected()['status']=='saved' else 'disabled'
         steps['state']='normal' if tree.selection() and selected()['hits'] else 'disabled'
+    page.refresh_controls=update
     tree.bind('<<TreeviewSelect>>',update)
     update()

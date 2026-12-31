@@ -51,15 +51,17 @@ def remember(r,folder,link,receipt,item):
             proof=_proof(r,link,receipt),clean_sha256=receipt['hashes'][1],linked=False)
     write(r,entries)
 
-def review_names(r,key=None):
+def review_names(r,key=None,*,include_local=False):
     # Local metadata only. Opening or linking a copy still requires full validation.
     root=r.HOME/'share'
     if not root.exists():return []
     require(not r.host.linked(root) and root.resolve()==root and root.is_dir())
     valid=r.extension('sent_reviews').NAME.fullmatch
-    return [p.name for p in root.iterdir() if valid(p.name) and (key is None or p.name.startswith(key+'-'))
-            and not r.host.linked(p) and p.resolve()==p and p.is_dir()
-            and not r.host.linked(p/'checks.json') and (p/'checks.json').is_file()]
+    markers=['checks.json']
+    if include_local:markers.extend(('local.json','blocked.json'))
+    return sorted(p.name for p in root.iterdir() if valid(p.name) and (key is None or p.name.startswith(key+'-'))
+                  and not r.host.linked(p) and p.resolve()==p and p.is_dir()
+                  and any(not r.host.linked(p/m) and (p/m).is_file() for m in markers))
 
 def select(r,key,name=None):
     require(isinstance(key,str) and re.fullmatch('[0-9a-f]{10}',key))
