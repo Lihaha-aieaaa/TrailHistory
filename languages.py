@@ -373,6 +373,8 @@ DESKTOP={
     '同时核对本轮型号':('Also check model IDs by turn','同時核對本輪型號'),
     '允许读取所选对话的轮次元数据和工具回执编号。仅为补丁匹配的文件保留候选型号，关闭后清除。':('Allow turn metadata and tool receipt IDs for this conversation. Keep candidate model IDs only for matched patches. Turning this off clears them.','允許讀取所選對話的輪次中繼資料和工具回條編號。僅為補丁相符的檔案保留候選型號，關閉後清除。'),
     '有候选型号的文件变动 {count} 条':('{count} file changes with a candidate model','有候選型號的檔案變動 {count} 筆'),
+    '范围已变更，原关联暂停。续用只核对之后的补丁。':('Scope changed. Link paused. Resume for future patches only.','範圍已變更，原關聯暫停。續用只核對之後的補丁。'),
+    '续用原关联':('Resume link','續用原關聯'),
     '应用型号设置':('Apply model settings','套用型號設定'),
     '同时核对已有快照（最多 4096 条）':('Include existing snapshots (up to 4,096)','同時核對已有快照（最多 4096 筆）'),
     '已关联一个对话':('One conversation linked','已關聯一個對話'),

@@ -219,7 +219,8 @@ def zcode(path,r,state,emit,classify):
             turn_cut=max(state['since'],turns['time']-60000)
             tool_cut=max(state['since'],seen.get('time',0)-60000)
             batch=[]
-            tool_folder,tool_join,tool_filter='NULL','',''
+            tool_folder,tool_filter='NULL',''
+            tool_join='left join turn_usage t on t.session_id=u.session_id and t.turn_id=u.turn_id'
             # Join the same user message once for both direct CLI and promoted
             # inputs. An optional selection never replaces the promoted text.
             if direct and not parent and mode!='subagent':
@@ -253,8 +254,7 @@ def zcode(path,r,state,emit,classify):
                 # A tool may arrive before turn_usage, or long after the prompt
                 # cutoff. Check only its own turn, preserving live tool receipts.
                 tool_folder="json_extract(m.data,'$.contextSnapshot.envInfo.cwd')"
-                tool_join="""left join turn_usage t on t.session_id=u.session_id and t.turn_id=u.turn_id and t.started_at>=:since
-                    left join message m on m.id=t.user_message_id and m.session_id=t.session_id and json_valid(m.data)"""
+                tool_join+=""" left join message m on t.started_at>=:since and m.id=t.user_message_id and m.session_id=t.session_id and json_valid(m.data)"""
                 tool_filter=f"and {visible} and coalesce({author},1)"
             else:
                 for turn,ts,text in db.execute("""select u.turn_id,u.started_at,json_extract(i.payload,'$.text')
@@ -266,7 +266,8 @@ def zcode(path,r,state,emit,classify):
                 {tool_folder}
                 from tool_usage u left join part p on p.session_id=u.session_id and json_extract(p.data,'$.callID')=u.tool_call_id
                 {tool_join}
-                where u.session_id=:sid and u.completed_at>=:cut and u.tool_name in ('Bash','Edit','Write','Shell','ApplyPatch')
+                where u.session_id=:sid and u.completed_at>=:cut and (t.turn_id is null or t.started_at>=:since)
+                  and u.tool_name in ('Bash','Edit','Write','Shell','ApplyPatch')
                   and not coalesce(json_extract(p.data,'$.synthetic'),0)
                   and not coalesce(json_extract(p.data,'$.ignored'),0) {tool_filter}""",dict(sid=sid,cut=tool_cut,since=state['since'])):
                 if folder is not None and folder!=cwd and not r.accepts_directory(folder):continue
@@ -358,6 +359,7 @@ class Reader:
         self.access=access
 
     def refresh(self):
+        self.r.scope.require_current(self.r)
         if self.stamp()!=self.saved_stamp or (self.r.HOME/'reset.json').exists():self.reload()
         else:self.authorize()
 
@@ -370,7 +372,7 @@ class Reader:
         r=self.r
         if (r.HOME/'paused').exists():return
         dirty=False
-        since=r.read(r.HOME/'resumed.json',{}).get('since',0)
+        since=max(r.read(r.HOME/'resumed.json',{}).get('since',0),r.CFG.get('scope_since',0))
         for source in self.state.values():
             if source['since']<since:
                 source.clear();source.update(since=since)

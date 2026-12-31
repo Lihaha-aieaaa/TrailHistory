@@ -194,7 +194,8 @@ def closed(r,link):
     # Called only for a recorded Stop. Coalesce all turns of a single session.
     if not eligible(link) or not (r.HOME/STATE).is_file() or r.extension('prompt_policy').disabled(r):return
     with edit(r) as data:
-        if data['mode']=='off' or link['time']<=data['enabled'] or data.get('root_id')!=identity(r):return
+        if (data['mode']=='off' or link['time']<=data['enabled'] or data.get('root_id')!=identity(r)
+                or link['time']*1000<r.CFG.get('scope_since',0)):return
         key=r.fingerprint(link['session'])
         queue=data['pending']
         if key not in queue and len(queue)>=MAX_PENDING:
@@ -285,7 +286,7 @@ def tick(r):
 
 def auto_source(r,link,share,job):
     # No "list --all": automatic work may inspect only this project's exact recorded reference.
-    if (not eligible(link) or r.fingerprint(link['session'])!=job['key'] or
+    if (not eligible(link) or link['time']*1000<r.CFG.get('scope_since',0) or r.fingerprint(link['session'])!=job['key'] or
             share.current_round(r,link['session'])!=link['round']):return
     rules=share.cli('folders')
     if not job['local_only'] and not share.permitted(r.ROOT,rules):return
@@ -304,7 +305,8 @@ def auto_source(r,link,share,job):
     def created(value):
         if not isinstance(value,str):return False
         stamp=datetime.datetime.fromisoformat(value.replace('Z','+00:00'))
-        return stamp.tzinfo and job['enabled']<stamp.timestamp()<=now()
+        return (stamp.tzinfo and job['enabled']<stamp.timestamp()<=now()
+                and stamp.timestamp()*1000>=r.CFG.get('scope_since',0))
     stamp=header.get('timestamp')
     if (header.get('type')!='session_meta' or meta.get('id')!=link['session'] or
         not created(stamp) or not created(meta.get('timestamp',stamp)) or

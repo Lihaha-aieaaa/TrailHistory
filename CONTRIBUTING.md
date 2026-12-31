@@ -43,6 +43,8 @@ python3 -IB dev.py test_discussion test_discussion_clients test_trace_sources
 python3 -IB dev.py test_health test_bound_archive test_task_index
 ```
 
+RC.11 专项可运行 `python -IB dev.py test_scope_update test_publication test_collaboration_graph test_table_theme`。范围测试在临时登记项目上执行。核验测试替换 HTTPS 传输，检查发出的请求、响应大小、消息摘要、撤权和冲突。协作图使用合成多层调用。表格配色测试不创建桌面窗口。切勿为了测试向真实站点提交样本。
+
 RC.10 的健康统计、授权和任务测试使用隔离项目。合成会话可模拟跨目录绑定、增长、截断、撤权与拒录。复现时请用合成片段，不要将本机真实会话、索引或副本放入测试目录。
 
 如已安装可信的客户端，可在 POSIX 终端用下列脚本实测。只指定要验证的入口即可。脚本会启动真实 CLI，使用临时账号目录、合成项目和回环模型服务。无需提供账号密钥。ZCode 要用应用随附的脚本和配套配置，Node 需在 PATH 中。Harness 安装本地插件包时也会调用 pnpm，运行前可用 `pnpm --version` 核对。Linux CI 使用 Node 24.22.3、pnpm 11.25.0 和 DSH 0.4.0-rc.2。

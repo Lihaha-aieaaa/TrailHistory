@@ -11,7 +11,7 @@ CATEGORIES={
     'vault':('discussion-backups',),
     'guard':('file-guard',),
     'reports':('reports','share'),
-    'index':('links','current','milestones','calls.json','files.json','discussion.json','association.json',
+    'index':('publication.json','inventory-scope.json','links','current','milestones','calls.json','files.json','discussion.json','association.json',
              'candidates.json','bound-archive.json','task-index.json','sources.json','model-notes.json'),
     'cache':('__pycache__','latest.html','usage.json'),
 }
@@ -36,7 +36,7 @@ def binding(r):
             data=a.local(r,a.BINDING)
             if not data:return 'off'
             access=r.extension('client_access')
-            if not r.scope.active(r) or r.CFG.get('demo'):return 'unchecked'
+            if not a.current(r,data) or not r.scope.active(r) or r.CFG.get('demo'):return 'unchecked'
             cfg=access.project_settings(r)[2]
             if not access.same_scope(r,cfg) or not r.extension('adapters').enabled('codex',cfg):return 'unchecked'
             rel=r.extension('originals').relative_path(data.get('file'))

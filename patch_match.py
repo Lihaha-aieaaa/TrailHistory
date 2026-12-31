@@ -176,7 +176,7 @@ def match(r,cfg,head,*,keys=None):
     rows=sorted(patches(r,cfg['after'],head))
     cutoff=cfg['since']
     resumed=r.read(r.HOME/'resumed.json',{}).get('since',0)/1000
-    if cfg['after']:cutoff=max(cutoff,resumed)
+    if cfg['after']:cutoff=max(cutoff,resumed,r.CFG.get("scope_since",0)/1000)
     times=[];items=[];windows=[]
     for stamp,sha,files in rows:
         if keys is not None:

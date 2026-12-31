@@ -12,7 +12,18 @@ def render(r,report,build):
     return report.build(r,None,r.HOME,True,running_build=build),revision
 
 def run(r,tick=None):
+    # Drain jobs and close old descriptors before binding fresh module globals.
+    # The controller keeps watch.lock, its PID and all unrelated workers.
+    while True:
+        cfg=watch(r,tick)
+        if cfg is None:return
+        projects=r.extension('projects')
+        r=projects.bind(r,projects.project_name(r),cfg)
+
+def watch(r,tick):
     import concurrent.futures
+    policy=r.BASE/('settings.json' if r.HOME==r.BASE else 'projects.json')
+    policy_stamp=None
     build=r.build_id()
     package_build=r.package_build()
     r.COUNTS.update(dict.fromkeys(r.COUNTS,0))
@@ -52,6 +63,18 @@ def run(r,tick=None):
                 page=None
             active=not ((r.HOME/'paused').exists() or os.path.lexists(r.BASE/'maintenance'))
             last=None
+            if active and (r.HOME==r.BASE or r.HOME.parent==r.BASE/'projects'):
+                try:
+                    info=policy.lstat()
+                    stamp=info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns
+                    if stamp!=policy_stamp:
+                        cfg=r.scope.changed(r)
+                        if cfg:return cfg
+                        policy_stamp=stamp
+                except (OSError,ValueError) as exc:
+                    r.notice('watch',exc)
+                    wait(1)
+                    continue
             if active:
                 try:protected.tick(now)
                 except Exception:
@@ -79,9 +102,11 @@ def run(r,tick=None):
                 try:
                     retry_blocked=blocked is not None and due is not None and now>=due
                     if retry_blocked or (now>=audit and (due is None or now<due)):
-                        items=r.inventory()
+                        with r.lock('capture.lock'):
+                            r.scope.require_current(r)
+                            items=r.inventory()
+                            watching=register(items)
                         checked=True
-                        watching=register(items)
                         # A slow filesystem must still get the full idle interval.
                         now=time.monotonic()
                         if blocked==items:
@@ -90,7 +115,8 @@ def run(r,tick=None):
                             # Includes a revert to the last committed tree. Clear the warning
                             # only after a successful capture, including a verified no-op.
                             if due is None:dirty_at=now;due=now+(2 if watching else 3.1)
-                        elif (observed!=items or watching) and items!=r.saved_inventory():
+                        elif ((observed is None and r.inventory_scope_pending())
+                              or (observed!=items or watching) and items!=r.saved_inventory()):
                             if dirty_at is None:dirty_at=now
                             due=min(now+(2 if watching else 3.1),dirty_at+20)
                         observed=items
@@ -127,8 +153,10 @@ def run(r,tick=None):
                         blocked=None
                         if sources:sources.capture(on_partial=keep_partial)
                         else:r.snapshot('filesystem','local','change',on_partial=keep_partial)
-                        observed=blocked if blocked is not None else (r.saved_inventory() or {})
-                        watching=register(observed)
+                        with r.lock('capture.lock'):
+                            r.scope.require_current(r)
+                            observed=blocked if blocked is not None else (r.saved_inventory() or {})
+                            watching=register(observed)
                         checked=True
                         now=time.monotonic()
                         audit=now+(60 if watching else 3)

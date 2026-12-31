@@ -259,9 +259,10 @@ def open_panel(parent,r,language,*,standalone=False,focus=None):
                     revisions[row['uid']]=row['digest']
                     amounts[row['uid']]=row['amount']
             except Exception:damaged=True
-        hint.configure(text=t('只保存可见问答，可能含隐私。备份与时间线分开保留，不参与同步或投稿。原会话不会被修改。',
-                              'Visible text can be private. Backups are separate from timeline, sync and uploads. Originals stay unchanged.',
-                              '只儲存可見問答，可能含隱私。備份與時間線分開保留，不參與同步或投稿。原對話不會被修改。'))
+        guide=t('选中一行，再点「解密查看」。','Select a row and click Unlock. ','選取一列，再點「解密檢視」。') if table.get_children() else ''
+        hint.configure(text=guide+t('只保存可见问答，可能含隐私。备份与时间线分开保留，不参与同步或投稿。原会话不会被修改。',
+                                    'Visible text can be private. Backups are separate from timeline, sync and uploads. Originals stay unchanged.',
+                                    '只儲存可見問答，可能含隱私。備份與時間線分開保留，不參與同步或投稿。原對話不會被修改。'))
         waiting=cfg.get('waiting',0)
         count=t(f'{waiting} 个会话待复核',f'{waiting} sessions pending',f'{waiting} 個對話待複核')
         if cfg.get('queued'):count+='   ·   '+t('排队 ','Queued ','排隊 ')+str(cfg['queued'])

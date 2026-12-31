@@ -473,7 +473,9 @@ def test(src,root):
             window.update()
             time.sleep(.02)
         assert not health.busy
-        assert len(health.book.tabs())==3
+        assert len(health.book.tabs())==4
+        assert health.book.tab(3,'text')=='公开协作'
+        assert control('核对全部编号（含草稿）') and control('导出新清单…')
         assert len([w for w in walk(health) if isinstance(w,ttk.Treeview)])==3
         health.book.select(1)
         window.update()

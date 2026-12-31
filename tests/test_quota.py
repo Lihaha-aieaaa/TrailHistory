@@ -18,6 +18,8 @@ class Quota(unittest.TestCase):
         local=patch.multiple(r,BASE=r.HOME,REPO='',build_id=lambda:'fixture')
         local.start()
         self.addCleanup(local.stop)
+        # A live primary store includes a policy, which workers recheck before capture.
+        r.write(r.BASE/'settings.json',r.CFG)
         self.issue=r.HOME/'storage.issue'
         self.cache=r.HOME/'usage.json'
         r.write(self.cache,dict(time=time.time(),used=256*1048576))

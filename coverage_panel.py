@@ -57,7 +57,8 @@ def open_panel(parent,r,lang,association):
     pages={}
     for key,text in [('health',t('健康与缺口','Coverage','健康與缺口')),
                      ('archive',t('讨论关联','Discussions','討論關聯')),
-                     ('tasks',t('任务归组','Tasks','任務分組'))]:
+                     ('tasks',t('任务归组','Tasks','任務分組')),
+                     ('public',t('公开协作','Public links','公開協作'))]:
         pages[key]=ttk.Frame(book,padding=10)
         book.add(pages[key],text=text)
     def action(dest):
@@ -66,7 +67,7 @@ def open_panel(parent,r,lang,association):
         if dest=='association':return association()
         book.select(pages[dest])
 
-    def run(fn=None,done=None):
+    def run(fn=None,done=None,*,online=False):
         if win.busy:return
         win.busy=True
         stop.clear()
@@ -74,7 +75,8 @@ def open_panel(parent,r,lang,association):
         cancel['state']='normal'
         meter.configure(mode='indeterminate')
         meter.start(25)
-        status['text']=t('正在本机处理…','Working locally…','正在本機處理…')
+        checking=t('正在核对公开编号…','Checking public IDs…','正在核對公開編號…')
+        status['text']=checking if online else t('正在本机处理…','Working locally…','正在本機處理…')
         def worker():
             try:
                 value=fn() if fn else None
@@ -94,18 +96,18 @@ def open_panel(parent,r,lang,association):
                 if kind!='progress':break
                 meter.stop()
                 meter.configure(mode='determinate',value=value)
-                status['text']=t('核对已授权会话','Checking approved session','核對已授權對話')+f'  {value:.0f}%'
+                status['text']=(checking if online else t('核对已授权会话','Checking approved session','核對已授權對話'))+f'  {value:.0f}%'
             meter.stop()
             win.busy=False
             cancel['state']='disabled'
             refresh['state']='normal'
             status['text']={
-                'done':t('仅本机 · 按需刷新','Local only · refresh on demand','僅本機 · 按需更新'),
+                'done':t('核对完成，未上传','Check complete. No upload.','核對完成，未上傳') if online else t('仅本机 · 按需刷新','Local only · refresh on demand','僅本機 · 按需更新'),
                 'cancel':t('已取消。刷新后可继续。','Cancelled. Refresh to continue.','已取消。重新整理後可繼續。'),
                 'index':t('讨论索引已满，已停止增量。备份仍可独立打开。','Discussion index full. Copies remain available.','討論索引已滿。備份仍可獨立開啟。'),
                 'busy':t('后台正在处理，请稍后刷新。','Worker busy. Refresh shortly.','背景處理中，請稍後重新整理。'),
                 'quota':t('备份空间不足，请核对预算。','Check the backup budget.','備份空間不足，請核對預算。'),
-                'error':t('未完成。请刷新并核对权限、原件、扫描器或存储空间。','Incomplete. Refresh and check access, original, scanner and storage.',
+                'error':t('请核对编号、复核目录、权限和输出路径。','Check the ID, review folder, permissions and destination.','請核對編號、複核目錄、權限和輸出路徑。') if online else t('未完成。请刷新并核对权限、原件、扫描器或存储空间。','Incomplete. Refresh and check access, original, scanner and storage.',
                           '未完成。請重新整理並核對權限、原件、掃描器或儲存空間。')}[kind]
             if kind=='done':(done or render)(value)
         threading.Thread(target=worker,daemon=True).start()
@@ -122,6 +124,7 @@ def open_panel(parent,r,lang,association):
             action('tasks')
             select(ids)
         r.extension('health_panel').build(pages['health'],lang,stats,jump,action)
+        r.extension('project_controls').public(pages['public'],r,t,run,progress,stop.is_set)
         discussions(pages['archive'],r,t,data,stats,rows,jump,action,run,progress,stop.is_set,lang)
     win.bind('<Destroy>',lambda e:stop.set() if e.widget is win else None,add='+')
     refresh.configure(command=run)
@@ -160,6 +163,11 @@ def discussions(page,r,t,data,stats,rows,jump,action,run,progress,cancel,lang):
         line(t('原件尾号','Original suffix','原件尾號')+' '+data.get('suffix','—')+'  ·  '+interval)
     if mode=='error':
         line(t('索引或备份库不可用，请检查本机文件。','Check index and backup storage.','索引或備份庫不可用，請檢查本機檔案。'))
+        return
+    if data.get('suspended'):
+        line(t('范围变更后已暂停。若要继续，请在「管理绑定」中续用原关联，然后刷新。已有副本仍可打开。',
+               'Paused after scope change. Resume in Binding and refresh to continue. Existing copies remain available.',
+               '範圍變更後已暫停。請在「管理綁定」中續用原關聯，然後重新整理。已有副本仍可開啟。'))
         return
     if not alias or stats['vault']['state'] in ('off','error'):
         line(t('请先绑定一个 Codex 原件，在「对话备份」里设置本项目恢复口令，再刷新。默认只关联修改证据。',

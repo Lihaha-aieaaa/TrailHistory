@@ -57,6 +57,7 @@ class SentReviews(unittest.TestCase):
             verify.assert_called_once()
             with self.assertRaises(ValueError):self.api.remove(r,[record],self.window,'zh')
         self.assertFalse(self.folder.exists())
+        self.assertFalse(r.extension('publication').read(r)[self.folder.name]['remote_id'])
         self.assertEqual(self.case.source.read_bytes(),self.raw)
         self.assertEqual({p:p.read_bytes() for p in other.iterdir()},files)
     def test_changed_after_owner_verification_or_new_file_preserves_everything(self):

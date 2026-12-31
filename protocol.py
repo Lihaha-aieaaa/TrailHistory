@@ -103,6 +103,7 @@ def ingest(r,argv):
         return _record(r,row)
 
 def _record(r,row):
+    r.scope.require_current(r)
     require_active(r)
     if (r.HOME/'paused').exists():raise ValueError('Recording unavailable')
     if row['adapter'] not in configured(r):raise ValueError('Adapter not enabled here')

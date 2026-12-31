@@ -39,6 +39,14 @@ class Originals(unittest.TestCase):
                 self.assertNotIn(word,out.getvalue())
         return json.loads(out.getvalue())
 
+    def no_original_read(self):
+        # Scope is rechecked under the reader barrier. Any other open is forbidden.
+        original=r.host.open_source
+        def only_policy(path,*args,**kwargs):
+            self.assertEqual(path,r.BASE/'settings.json')
+            return original(path,*args,**kwargs)
+        return patch.object(r.host,'open_source',side_effect=only_policy)
+
     def test_explicit_probe_only(self):
         meta=dict(type='session_meta',payload=dict(id=self.sid,cwd=str(r.ROOT)))
         self.store(self.codex,meta,dict(text='private reply'))
@@ -47,8 +55,8 @@ class Originals(unittest.TestCase):
         with patch.object(r.host,'open_source',wraps=r.host.open_source) as read,\
              patch.object(r.host,'regular_file',wraps=r.host.regular_file) as stats:
             self.assertEqual(self.run_cli(self.link,'--verify')['status'],'matched')
-            self.assertEqual(read.call_count,1)
-            self.assertEqual(stats.call_count,2)  # one before opening, one after reading
+            self.assertEqual([c.args[0] for c in read.call_args_list],[r.BASE/'settings.json',self.codex])
+            self.assertEqual([c.args[0] for c in stats.call_args_list],[r.BASE/'settings.json',self.codex,self.codex])
         with patch.object(r.host,'regular_file',wraps=r.host.regular_file) as stats:
             with r.open_rollout(self.codex,self.sid) as stream:self.assertTrue(stream.readline())
             self.assertEqual(stats.call_count,1)
@@ -65,7 +73,7 @@ class Originals(unittest.TestCase):
         other=self.home/self.codex.name
         self.store(other,dict(type='session_meta',payload=dict(id=self.sid,cwd=str(r.ROOT))))
         r.SESSIONS.mkdir(parents=True)
-        with patch.object(r.host,'open_source',side_effect=AssertionError):
+        with self.no_original_read():
             for rel in ('../../'+other.name,str(other),'../../pass.jsonl','x\\..\\'+self.codex.name,'x:'+self.codex.name,
                         '../sessions/'+self.codex.name,'bad-name.jsonl'):
                 row=self.run_cli(self.link|dict(rollout=rel),'--verify','--show-path')
@@ -116,7 +124,7 @@ class Originals(unittest.TestCase):
         ref=dict(kind='kimi-cli',relative=file.relative_to(self.home/'.kimi-code').as_posix(),
                  identity=[file.stat().st_dev,file.stat().st_ino])
         row=dict(agent='kimi',session=self.sid,round=self.turn,original=ref)
-        with patch.object(r.host,'open_source',side_effect=AssertionError):
+        with self.no_original_read():
             self.assertEqual(self.run_cli(row,'--verify')['status'],'disabled')
             (r.HOME/'sources.enabled').touch()
             self.assertEqual(self.run_cli(row,'--verify')['status'],'file_only')

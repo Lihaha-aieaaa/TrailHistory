@@ -283,6 +283,11 @@ def theme(window,art):
     skin.map('Manager.TNotebook.Tab',padding=[('selected',(14,8))],expand=[('selected',(0,0,0,0))],
              foreground=[('selected','#ffffff'),('active',ink)],
              **{key:[('selected','#2458ac'),('active',hover)] for key in ('background','lightcolor','darkcolor')})
+    # Clam sets a separate white row background even when the empty field is dark.
+    # Set both halves of every state together, including an unfocused selection.
+    skin.configure('Treeview',background=paper,fieldbackground=paper,stripedbackground=paper,foreground=ink)
+    skin.map('Treeview',background=[('disabled',paper),('selected',active),('background',active)],
+             foreground=[('disabled',quiet),('selected',ink),('background',ink)])
     skin.configure('Nav.Treeview',rowheight=39,fieldbackground=page,background=page,foreground=ink,
                    borderwidth=0,font=(family,unit,'bold'),relief='flat')
     skin.map('Nav.Treeview',background=[('selected',active)],foreground=[('selected',ink)])
@@ -825,7 +830,7 @@ def association_panel(parent,row,run,cli,tr):
     previous.pack(anchor='w',pady=4)
     def show(result):
         linked=result.get('linked')
-        state.update(result)
+        state.update(result,suspended=result.get("suspended",False))
         models.set(bool(result.get('models')))
         history.set(False)
         line=tr('已关联一个对话' if linked else '未选择对话')+'  ·  '+tr('核对 {checked} 条，候选 {candidates} 条，冲突 {conflicts} 条').format(**result)
@@ -833,7 +838,8 @@ def association_panel(parent,row,run,cli,tr):
         status.set(line)
         active='codex' in row['hooks'] and row['state']!='paused'
         choose.configure(state='normal' if active and not linked else 'disabled')
-        opt.configure(state='normal' if active or models.get() else 'disabled')
+        if state['suspended']:status.set(line+'\n'+tr('范围已变更，原关联暂停。续用只核对之后的补丁。'))
+        opt.configure(state='normal' if (active or models.get()) and not state['suspended'] else 'disabled')
         clear.configure(state='normal' if linked or result.get('candidates') or result.get('conflicts') else 'disabled')
         changes()
     def changes():
@@ -841,7 +847,9 @@ def association_panel(parent,row,run,cli,tr):
         updating=linked and models.get()!=bool(state.get('models'))
         previous.configure(state='normal' if (not linked or (updating and models.get())) and
                            'codex' in row['hooks'] and row['state']!='paused' else 'disabled')
-        save.configure(state='normal' if updating else 'disabled')
+        renew=state.get('suspended')
+        save.configure(text=tr('续用原关联' if renew else '应用型号设置'),
+                       state='normal' if updating or renew and 'codex' in row['hooks'] and row['state']!='paused' else 'disabled')
     def submit(args):
         if history.get() and args[0] in ('--link','--enable-models'):args.append('--history')
         results=queue.Queue()
@@ -868,7 +876,7 @@ def association_panel(parent,row,run,cli,tr):
     opt.configure(command=changes)
     choose=ttk.Button(box,text=tr('选择一个 Codex 对话文件'),command=link)
     choose.pack(fill='x',pady=4)
-    save=ttk.Button(box,text=tr('应用型号设置'),command=lambda:submit(['--enable-models' if models.get() else '--disable-models']))
+    save=ttk.Button(box,text=tr('应用型号设置'),command=lambda:submit(['--renew-scope' if state.get('suspended') else '--enable-models' if models.get() else '--disable-models']))
     save.pack(fill='x',pady=4)
     clear=ttk.Button(box,text=tr('断开并清除候选'),command=forget)
     clear.pack(fill='x',pady=4)

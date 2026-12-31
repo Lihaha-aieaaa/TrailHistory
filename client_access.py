@@ -30,19 +30,22 @@ def initial_readers(r,args):
 SCOPE_FIELDS=('scope','scope_types','excluded_files','extensions','include_top','extra','demo','codex')
 
 def scope_digest(cfg):
-    value=json.dumps([cfg.get(k) for k in SCOPE_FIELDS],sort_keys=True)
+    fields=[cfg.get(k) for k in SCOPE_FIELDS]
+    if 'scope_revision' in cfg:fields.append(cfg['scope_revision'])
+    value=json.dumps(fields,sort_keys=True)
     return hashlib.sha256(value.encode()).hexdigest()
 
 def same_scope(r,cfg):
-    return cfg.get('root')==str(r.ROOT) and all(cfg.get(k)==r.CFG.get(k) for k in SCOPE_FIELDS)
+    return cfg.get('root')==str(r.ROOT) and all(cfg.get(k)==r.CFG.get(k) for k in (*SCOPE_FIELDS,'scope_revision'))
 
-def project_settings(r):
+def project_settings(r,*,allow_archived=False):
     # Earlier installations also wrote an explicit home for the main project.
     path=r.BASE/('projects.json' if r.HOME!=r.BASE else 'settings.json')
     with r.host.open_source(path) as f:settings=json.load(f)
     if not isinstance(settings,dict):raise ValueError('Invalid project settings')
     cfg=settings.get(r.HOME.name,{}) if r.HOME!=r.BASE else settings
-    if not isinstance(cfg,dict) or cfg.get('archived') or any(cfg.get(k)!=r.CFG.get(k) for k in ('root','identity')):
+    if (not isinstance(cfg,dict) or cfg.get('archived') and not allow_archived or cfg.get('root')!=r.CFG.get('root')
+            or cfg.get('identity')!=r.CFG.get('identity') and not ('identity' not in r.CFG and cfg.get('scope_revision'))):
         raise ValueError('Project settings changed')
     return path,settings,cfg
 
@@ -53,6 +56,10 @@ def permission(r,kind,*,event=None):
     # Hold the reader barrier for a whole event, never while waiting on stdin.
     # Cleanup uses the same lock so it cannot split a tool call across archives.
     with r.lock('readers.lock'):
+        if catalog.CLIENTS[kind].bridge and not catalog.enabled(kind,r.CFG):
+            yield False
+            return
+        cfg=r.scope.require_current(r)
         if kind not in catalog.optional():
             allowed=catalog.enabled(kind,r.CFG)
             # A shell can inherit a now-revoked bridge. Consult the project
@@ -61,13 +68,13 @@ def permission(r,kind,*,event=None):
             upstream=(event or {}).get('_upstream')
             if (allowed and upstream in catalog.CLIENTS and catalog.CLIENTS[upstream].bridge
                     and (event.get('_launcher') or event.get('hook_event_name')=='Stop')
-                    and not (catalog.enabled(upstream,r.CFG) and catalog.enabled(upstream,project_settings(r)[2]))):
+                    and not (catalog.enabled(upstream,r.CFG) and catalog.enabled(upstream,cfg or project_settings(r)[2]))):
                 # Drop only the relationship. The child retains its own
                 # permission and no other event sees a mutated configuration.
                 event.update(_upstream='',_launcher='',_call='',_bridge_revoked=True)
             yield allowed
         elif catalog.CLIENTS[kind].bridge:
-            yield catalog.enabled(kind,r.CFG) and catalog.enabled(kind,project_settings(r)[2])
+            yield catalog.enabled(kind,cfg or project_settings(r)[2])
         else:yield kind in readers(r)
 
 def clients(r,argv):

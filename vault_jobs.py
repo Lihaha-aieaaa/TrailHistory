@@ -40,7 +40,8 @@ def arm(r,link,data,received):
     event=data.get('event_ms')
     if link['agent'] in ('kimi','zcode') and type(event) not in (int,float):return
     if event is None:event=received
-    if type(event) not in (int,float) or not cfg['since']<=event<=received+60000 or received<cfg['since']:return
+    since=max(cfg['since'],r.CFG.get('scope_since',0))
+    if type(event) not in (int,float) or not since<=event<=received+60000 or received<since:return
     # Certain clients create the journal only after the prompt event.
     if link['agent']!='codex' and not link.get('original'):return
     try:identity=_identity(r,link)
@@ -88,7 +89,7 @@ def _check(r,job,epoch):
     except (ValueError,TypeError,KeyError):raise Revoked() from None
     if not link.get('closed'):raise OSError('Waiting for committed Stop')
     if identity and identity!=_identity(r,link):raise Revoked()
-    return dict(link,backup_reply=job['reply'],backup_since=max(resumed,settings['since']))
+    return dict(link,backup_reply=job['reply'],backup_since=max(resumed,settings['since'],cfg.get('scope_since',0)))
 
 def _messages(r,link):
     client=r.extension('client_dialogue')

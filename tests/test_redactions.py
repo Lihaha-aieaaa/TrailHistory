@@ -219,6 +219,25 @@ class LocalJobs(unittest.TestCase):
         with self.assertRaises(ValueError):self.api.configure(r,'count',0)
         with self.assertRaises(ValueError):self.api.configure(r,'unknown',2)
 
+    def test_auto_cleaning_cannot_backfill_a_session_after_scope_expands(self):
+        self.api.configure(r,'count',1)
+        self.clock+=8
+        cfg=dict(r.CFG,scope_since=(self.clock-2)*1000)
+        r.write(r.HOME/'settings.json',cfg)
+        with patch.dict(r.CFG,cfg):
+            self.link(1,time=self.clock-3,born=self.clock-5)
+            self.assertFalse(self.api.status(r)['pending'])
+            self.link(2,born=self.clock-5)
+            self.clock+=601
+            self.api.tick(r)
+            with patch.object(self.share,'prepare',side_effect=AssertionError):self.api.run(r,self.started[0])
+            self.assertEqual(self.api.status(r)['results'][0]['state'],'skipped')
+            self.link(3)
+            self.clock+=601
+            self.api.tick(r)
+            self.api.run(r,self.started[-1])
+            self.assertTrue(any(row['state']=='ready' for row in self.api.status(r)['results']))
+
     def test_new_turn_in_an_old_chat_and_uncertain_parents_are_not_eligible(self):
         self.api.configure(r,'count',1)
         self.clock+=2

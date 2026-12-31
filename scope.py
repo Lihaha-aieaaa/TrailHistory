@@ -5,7 +5,7 @@ from pathlib import Path
 OPTIONAL_SUFFIXES=('.java','.kt','.kts','.rb','.php','.sql','.md','.yaml','.yml')
 
 def extra_suffixes(cfg):
-    """Only new projects can opt in. A malformed policy must not expand scope."""
+    """Only an explicit opt-in can expand the set of file types."""
     values=cfg.get('extensions',[])
     if not isinstance(values,list) or any(item not in OPTIONAL_SUFFIXES for item in values):
         raise ValueError('Invalid optional file extensions')
@@ -111,8 +111,15 @@ def exclusions(cfg,names):
         if (p.anchor or len(p.parts)<2 or '..' in p.parts or name.endswith(('/','\\')) or '\\' in name and os.name!='nt'
                 or cfg['scope_types'].get(p.parts[0])!='directory'):
             raise ValueError('Exclude a project-relative file inside a selected directory')
-        target=Path(cfg['root'])/p
-        if target.resolve()!=target or target.is_dir():raise ValueError('Expected an unlinked file, not a folder')
+        # Stop before following a linked ancestor into an unrelated tree.
+        target=Path(cfg['root'])
+        for index,part in enumerate(p.parts):
+            target=target/part
+            try:info=target.lstat()
+            except FileNotFoundError:break
+            expected=stat.S_ISREG if index==len(p.parts)-1 else stat.S_ISDIR
+            if not expected(info.st_mode) or getattr(info,'st_file_attributes',0)&stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError('Expected an unlinked file, not a folder')
         selected.add(p.as_posix())
     cfg['excluded_files']=sorted(selected)
 
@@ -126,6 +133,24 @@ def validate_initial(r,items):
             with os.scandir(path) as entries:
                 if next(entries,None) is None:continue
         raise ValueError('Choose an empty source directory or one with eligible files')
+
+def live(r):
+    """A detached context (e.g. a staged installation) has no live registry."""
+    if r.HOME!=r.BASE and r.HOME.parent!=r.BASE/'projects':return
+    return r.extension('client_access').project_settings(r)[2]
+
+def stale(r,cfg):
+    return cfg and cfg.get('scope_revision')!=r.CFG.get('scope_revision')
+
+def changed(r):
+    cfg=live(r)
+    if stale(r,cfg):return cfg
+
+def require_current(r):
+    cfg=live(r)
+    if stale(r,cfg):
+        raise ValueError('Project selection changed. Retry with current settings.')
+    return cfg
 
 def active(r):
     if r.CFG.get('archived') or any((p/k).exists() for p in {r.HOME,r.BASE} for k in ('maintenance','uninstalled','stop.request')):

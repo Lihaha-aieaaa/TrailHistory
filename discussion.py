@@ -144,7 +144,7 @@ class Discussion:
         assoc=r.extension('associations')
         if _parent(row.source,row.turn):
             cfg=assoc.local(r,assoc.BINDING)
-            if not cfg:return {}
+            if not cfg or not assoc.current(r,cfg):return {}
             return dict(kind='parent',**{k:cfg[k] for k in ('file','identity','alias','since','size')})
         link=r.relationship(row.turn)
         if row.source=='codex':

@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-DISCUSSION=('1.0.0-rc.7','1.0.0-rc.8','1.0.0-rc.9')
+DISCUSSION=('1.0.0-rc.7','1.0.0-rc.8','1.0.0-rc.9','1.0.0-rc.10')
 PREVIOUS={'0.7.0-beta.3':'d2b5d783149bea47ea64829cf4f441907951c354',
           '0.7.0-beta.4':'06eeb84421e69c34542c7495f5c3c1574198b6c1',
           '0.7.0-beta.5':'96c6b21e7d89190c933c8fc29fd8da81a1879cf5',
@@ -195,7 +195,7 @@ def trial(src,prior,version,mode,*,desktop=False):
             discussion_check(store,create=True)
             for path in (store/'discussion.json',Path(event['transcript_path'])):
                 saved[path]=path.read_bytes()
-        if version=='1.0.0-rc.9':
+        if version in ('1.0.0-rc.9','1.0.0-rc.10'):
             sent_check(store,create=True)
             for path in (store/'share'/'1234567890-example').iterdir():saved[path]=path.read_bytes()
         cfg=read(store/'settings.json')
@@ -258,7 +258,7 @@ app.upgrade(manage=True)
             if path.name!='files.json':assert path.read_bytes()==contents,path
             else:assert read(path).keys()==json.loads(contents).keys()
         assert not (store/'sync.json').exists()
-        if version=='1.0.0-rc.9':sent_check(store,create=False)
+        if version in ('1.0.0-rc.9','1.0.0-rc.10'):sent_check(store,create=False)
         else:assert not (store/'share').exists()
         if version in DISCUSSION:discussion_check(store,create=False)
         assert b'exercise local code' in cli('trace',next((store/'links').glob('*.json')).stem)
@@ -302,7 +302,8 @@ def main(src,jobs,*,desktop=False):
                            ('1.0.0-rc.6','a7b4d74961dc9a8e78dd49e55b11e644b4de1669'),
                            ('1.0.0-rc.7','f2c537f9be1021f7d347f7c0c751049764075566'),
                            ('1.0.0-rc.8','fa24ba3d1566b228b1f22ee3d38ee6394ebecc78'),
-                           ('1.0.0-rc.9','1babc64d6bfafe5f4ebcf01b965d02db89a60da2')]
+                           ('1.0.0-rc.9','1babc64d6bfafe5f4ebcf01b965d02db89a60da2'),
+                           ('1.0.0-rc.10','8637e0b6f5d4ae4c91ad1e2ba04ac2300286a424')]
     def check(entry):
         version,commit=entry
         with tempfile.TemporaryDirectory() as tmp:

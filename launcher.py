@@ -106,7 +106,7 @@ def recommended(rows):
     return [i for i,(item,directory) in enumerate(rows)
             if item.lower() in common or not directory]
 
-def scope_panel(window,row,tr):
+def scope_panel(window,row,tr,*,edit=None):
     import tkinter as tk
     from tkinter import ttk
     panel=tk.Toplevel(window)
@@ -146,6 +146,7 @@ def scope_panel(window,row,tr):
         listing.insert('end',tr({'directory':'目录','file':'文件'}.get(kind,'类型未确认'))+'    '+name)
     for name in row.get('exclusions',[]):listing.insert('end',tr('已排除')+'    '+name)
     if row['include_top']:label(tr('合规顶层文件也会自动纳入'))
+    if edit:edit(panel,body)
     if row['updated']:
         label(tr('上次后台响应')+'  '+time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(row['updated']))+
               '  ·  '+(row['mode'] or '—')+'  ·  '+(row['build'] or '—'))
@@ -574,7 +575,11 @@ def main():
         path=Path(row['root'])
         display='~/'+path.relative_to(HOME).as_posix() if path.is_relative_to(HOME) else str(path)
         if modern:
-            scope_actions=[(tr('范围与活动…'),lambda:scope_panel(window,row,tr))]
+            def edit(panel,body):
+                if managed and not archived and (STORE/'scope_update.py').is_file():
+                    local_module('project_controls').selection(panel,body,row,run,cli,manage,dashboard,selection,tr,
+                                                               local_module('version_view').tr(code()),local_module('projects').project_key)
+            scope_actions=[(tr('范围与活动…'),lambda:scope_panel(window,row,tr,edit=edit))]
             if managed and not archived:
                 scope_actions.append((tr('GitHub Actions…'),lambda:dashboard.actions_panel(window,row,run,cli,tr)))
             storage=None

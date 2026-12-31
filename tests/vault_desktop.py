@@ -25,6 +25,13 @@ def test(src,home):
     win=tk.Tk()
     win.attributes('-alpha',0)
     app.dashboard.theme(win,app.local_module('artwork'))
+    from tkinter import ttk
+    skin=ttk.Style(win)
+    # The installed theme must use one palette for occupied and empty areas.
+    assert skin.lookup('Treeview','background')==skin.lookup('Paper.TFrame','background')
+    assert skin.lookup('Treeview','fieldbackground')==skin.lookup('Treeview','background')
+    assert skin.lookup('Treeview','foreground')==skin.lookup('TLabel','foreground')
+    assert skin.lookup('Treeview','background',('selected',))!=skin.lookup('Treeview','background')
     errors=[]
     win.report_callback_exception=lambda *error:errors.append(error[1])
     win.update()

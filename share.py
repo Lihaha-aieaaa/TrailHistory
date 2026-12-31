@@ -731,7 +731,8 @@ def prepare_draft(r,link,folder,meta,*,shown=None,model_notes=(),tr=str):
     require((folder/'checks.json').is_file(),'缺少有效复核记录，请重新检查隐私。')
     reviewed=receipt(r,folder,shown)
     def unsent():
-        require(not attempted(folder),'这份副本已尝试发送。请先在网站核对草稿，避免重复上传。')
+        require(not attempted(folder) and folder.name not in r.extension('publication').read(r),
+                '这份副本已尝试发送。请先在网站核对草稿，避免重复上传。')
     unsent()
     meta=dict(meta)
     link=dict(link)
@@ -811,7 +812,9 @@ def prepare_draft(r,link,folder,meta,*,shown=None,model_notes=(),tr=str):
                 and result.get('anonymous') is False and result.get('published',False) is False and not result.get('url')
                 and result.get('review_url') in (SITE+'/item/'+str(item),SITE+'/draft/'+str(item)),
                 '草稿状态不明，请在网站核对，不要重复上传')
-            try:r.extension('sent_reviews').delivered(r,folder,hashes)
+            try:
+                r.extension('sent_reviews').delivered(r,folder,hashes)
+                r.extension('publication').remember(r,folder,link,reviewed,str(item))
             except (ValueError,OSError):
                 raise ValueError('草稿已发送，本地回执保存失败。请核对网站，不要重复发送。') from None
         return result['review_url']
@@ -824,6 +827,10 @@ def main(r,argv):
     mode.add_argument('--prep',action='store_true')
     mode.add_argument('--recheck',metavar='REVIEW_DIR_NAME',help='仅核对本轮外部脱敏副本，保留原件和复核报告，不发送')
     mode.add_argument('--draft',metavar='REVIEW_DIR_NAME')
+    mode.add_argument('--link-public',metavar='ID_OR_URL',help='只核对指定公开条目与本项目复核文件，不上传')
+    mode.add_argument('--check-public',action='store_true',help='用已有编号重新核对公开状态')
+    mode.add_argument('--unlink-public',action='store_true',help='仅断开本机编号关联，保留防重送标记')
+    p.add_argument('--review',metavar='REVIEW_DIR_NAME',help='存在多份清洗副本时指定目录短名')
     p.add_argument('--with-model-notes',action='store_true',help='仅与 --draft 使用。交互选择本会话的型号说明，核对后写入备注。')
     p.add_argument('--title')
     p.add_argument('--notes')
@@ -831,6 +838,16 @@ def main(r,argv):
     a=p.parse_args(argv)
     if a.with_model_notes and a.draft is None:p.error('--with-model-notes 仅用于 --draft')
     require(re.fullmatch('[a-f0-9]{10}',a.round),'无效轮次')
+    if a.link_public is not None or a.check_public or a.unlink_public:
+        if a.title or a.notes or a.outcome:p.error('请单独核对公开编号')
+        try:
+            status,_=r.extension('publication').check(r,a.round,a.link_public,name=a.review,detach=a.unlink_public)
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.TimeoutExpired):
+            p.error('核对失败。请检查编号、当前权限和复核副本，多份副本请用 --review 指定。未上传。')
+        print(json.dumps(dict(status=status)))
+        if status not in ('verified','detached'):raise SystemExit(1)
+        return
+    if a.review is not None:p.error('--review 只用于公开编号核对或断开')
     link=r.relationship(a.round)
     if not link:p.error('需要有效轮次')
     link.setdefault('round',a.round)

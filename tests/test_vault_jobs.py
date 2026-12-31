@@ -240,6 +240,19 @@ class Codex(unittest.TestCase):
         self.jobs=r.extension('vault_jobs')
         self.passphrase=secrets.token_hex(16)
         self.v.create(r,self.passphrase,approved=True,automatic=True)
+    def test_delayed_prompt_before_scope_revision_never_arms_a_backup(self):
+        f=self.f
+        cutoff=self.v.settings(r)['since']+100
+        data=dict(session_id=f.sid,turn_id='late',cwd=str(r.ROOT),transcript_path=str(f.file))
+        r.record('codex',dict(data,prompt='Check parser',hook_event_name='UserPromptSubmit'),metadata_only=True)
+        link=r.relationship(r.fingerprint(f.sid+'|late'))
+        self.assertIn('backup_scope',link)
+        link.pop('backup_scope')
+        with patch.dict(r.CFG,scope_since=cutoff):
+            self.jobs.arm(r,link,dict(event_ms=cutoff-1),cutoff+1)
+            self.assertNotIn('backup_scope',link)
+            self.jobs.arm(r,link,dict(event_ms=cutoff),cutoff+1)
+            self.assertIn('backup_scope',link)
     def test_native_codex_exact_completed_round_only(self):
         f=self.f
         f.start=time.time()

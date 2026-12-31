@@ -108,10 +108,28 @@ def decorate(r,events,*,desktop=False):
             if 'launcher' in info:e['local_launcher']=info['launcher']
         else:e['candidate_conflict']=True
 
+def current(r,binding):
+    return binding.get('scope_revision')==r.CFG.get('scope_revision')
+
+def renew(r):
+    # Explicit continuation of patch matching only. Never restore discussion consent.
+    with r.lock('readers.lock'),r.lock('capture.lock'):
+        r.scope.require_current(r)
+        cfg=local(r,BINDING)
+        if not cfg or current(r,cfg):raise ValueError('No suspended binding')
+        if not r.scope.active(r) or not r.extension('adapters').enabled('codex',r.CFG):raise ValueError('Codex unavailable')
+        rel=r.extension('originals').relative_path(cfg.get('file'))
+        if not rel:raise ValueError('Invalid binding')
+        info=r.extension('patch_match').describe(r,r.SESSIONS/rel,cfg)
+        info.update(after=r.head(),offset=info['size'],since=time.time(),scope_revision=r.CFG.get('scope_revision'),
+                    checked=cfg.get('checked',0))
+        r.write(r.HOME/BINDING,info)
+        replace_model_hints(r,info['alias'],{})
+
 def status(r):
     data=local(r,INDEX)
     binding=local(r,BINDING)
-    return dict(linked=bool(binding),checked=binding.get('checked',0),models=binding.get('models') is True,
+    return dict(**({'suspended':True} if binding and not current(r,binding) else {}),linked=bool(binding),checked=binding.get('checked',0),models=binding.get('models') is True,
                 model_files=sum(1 for v in data.values() if v and binding.get('models') is True
                                 and v.get('session')==binding.get('alias') and r.extension('adapters').model(v.get('patch_model'))),
                 candidates=len({k[:40] for k,v in data.items() if v}),
@@ -228,7 +246,9 @@ def bind(r,path,history=False,*,models=False):
     with r.lock('capture.lock'):
         if (r.HOME/BINDING).exists() or r.host.linked(r.HOME/BINDING):raise ValueError('Disconnect the previous session first')
         if not r.scope.active(r):raise ValueError('Project inactive')
+        r.scope.require_current(r)
         info=session.describe(r,Path(path))
+        if 'scope_revision' in r.CFG:info['scope_revision']=r.CFG['scope_revision']
         info.update(after=None if history else r.head(),offset=0 if history else info['size'],since=0 if history else time.time())
         if models:info.update(models=True,model_since=info['since'],model_offset=info['offset'])
         r.write(r.HOME/BINDING,info)
@@ -265,6 +285,8 @@ def models(r,enable,history=False):
                 r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
                 return
             if not r.scope.active(r) or not r.extension('adapters').enabled('codex',r.CFG):raise ValueError('Codex unavailable')
+            r.scope.require_current(r)
+            if not current(r,cfg):raise ValueError('Renew the suspended binding first')
             if cfg.get('models') is True and not history:return
             rel=r.extension('originals').relative_path(cfg.get('file'))
             if not rel:raise ValueError('Invalid binding')
@@ -296,6 +318,7 @@ def refresh(r):
     # No write lock while consulting a selected, possibly large local file.
     with r.lock('readers.lock'):
         if not r.scope.active(r) or local(r,BINDING)!=cfg:return
+        if not current(r,cfg) or r.scope.changed(r):return
         matcher=r.extension('patch_match')
         updated=cfg
         # Older bindings lacked the desktop role. Read only the pinned header
@@ -318,6 +341,7 @@ def main(r,argv):
     parser=argparse.ArgumentParser(prog='associations',allow_abbrev=False)
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument('--link',type=Path)
+    mode.add_argument('--renew-scope',action='store_true',help='Resume future patch matching only after a scope change')
     mode.add_argument('--forget',action='store_true')
     mode.add_argument('--refresh',action='store_true')
     mode.add_argument('--enable-models',action='store_true')
@@ -330,6 +354,7 @@ def main(r,argv):
     if args.models and not args.link:parser.error('--models requires --link')
     if args.link:bind(r,args.link,args.history,models=args.models)
     if args.enable_models or args.disable_models:models(r,args.enable_models,args.history)
+    if args.renew_scope:renew(r)
     if args.forget:forget(r)
     if args.refresh:refresh(r)
     result=status(r)

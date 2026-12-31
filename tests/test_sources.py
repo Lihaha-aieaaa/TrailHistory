@@ -324,6 +324,19 @@ class Apps(unittest.TestCase):
         db.execute('insert into session values(?,?,?,?,?)',('z',str(r.ROOT),None,'interactive',now))
         return reader,db,now
 
+    def test_zcode_old_turn_tool_cannot_cross_scope_change(self):
+        reader,db,now=self.zcode_database()
+        old=dict(role='user',anchor=dict(turnId='old',origin='realUser'),
+                 contextSnapshot=dict(envInfo=dict(cwd=str(r.ROOT/'removed'))))
+        db.execute('insert into message values(?,?,?)',('msg','z',json.dumps(old)))
+        db.execute('insert into turn_usage values(?,?,?,?)',('z','old','msg',now-1000))
+        db.execute('insert into tool_usage values(?,?,?,?,?,?)',('z','old','tc',now+1000,37,'Bash'))
+        db.execute('insert into part values(?,?)',('z',json.dumps(dict(callID='tc',state={'input':{'command':'node --test'}}))))
+        db.commit()
+        with patch.dict(r.CFG,scope_since=now):reader.poll()
+        self.assertEqual(report.history(r),[])
+        self.assertFalse(r.relationship(r.fingerprint('z|old')))
+
     def test_zcode_long_turn_arrives_after_live_tool(self):
         reader,db,now=self.zcode_database()
         # During a real ZCode turn the tool finishes before turn_usage exists.

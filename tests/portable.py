@@ -67,6 +67,14 @@ def run(root):
     assert head()==initial
     assert len(read('files.json'))==402
     assert 'src/local.py' not in read('files.json')
+    update=[tool,'projects','update','default','--add-scope','scripts','--json']
+    (project/'scripts').mkdir()
+    plan=json.loads(cmd(*update,'--dry-run'))
+    assert plan['retained']==['src'] and plan['added']==['scripts']
+    assert json.loads(cmd(*update,'--apply','--selection-check',plan['selection_check']))['applied']
+    assert read('settings.json')['excluded_files']==['src/local.py'] and head()==initial
+    assert json.loads(cmd(tool,'--project','default','collaboration','--status'))=={'last_checks':[]}
+    assert json.loads(cmd(tool,'--project','default','collaboration','--schema'))['type']=='object'
     assert b'TrailHistory' in cmd(tool,'status')
     assert b'local-only' in cmd(*cli,'status')
     process=subprocess.Popen([*cli,'watch'],env=env,cwd=project)

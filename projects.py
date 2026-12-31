@@ -85,16 +85,16 @@ def select(r,cwd):
     return hits[0] if len(hits)==1 else None
 
 def bind(r,name,cfg=None,*,staged=None):
-    if name=='default':return r
+    if name=='default' and cfg is None:return r
     if cfg is None:cfg=entries(r).get(name)
     if not cfg:raise ValueError('Unknown project')
-    store=staged or directory(r,name)
+    store=r.HOME if name==project_name(r) else staged or directory(r,name)
     if not store.is_dir():raise ValueError('Missing project store')
     spec=importlib.util.spec_from_file_location('trail_project_'+name,r.BASE/'recorder.py')
     module=importlib.util.module_from_spec(spec)
     # Inherit executable paths only; the default remote and source policy must never leak.
-    module.project_config=dict(cfg,home=str(store),scanner=str(r.SCANNER),python=r.CFG['python'],
-                               gh='',git=r.GIT,repo='',repo_id=None)
+    module.project_config=cfg if name=='default' else dict(cfg,home=str(store),scanner=str(r.SCANNER),
+        python=r.CFG['python'],gh='',git=r.GIT,repo='',repo_id=None)
     sys.modules[spec.name]=module
     spec.loader.exec_module(module)
     return module
@@ -202,7 +202,8 @@ def overview(r,records):
                 return {}
             return obj
         beat=display(home/'heartbeat.json')
-        count=len(display(home/'files.json'))
+        inventory=display(home/'files.json')
+        count=len(inventory)
         changed=display(home/'last.json').get('time')
         health=r.worker_state(beat,package_build)
         if any(home.glob('*.issue')) or (home/'reset.json').exists():health='attention'
@@ -217,7 +218,9 @@ def overview(r,records):
         blocked=os.path.lexists(home/'capture.issue')
         isolated=display(home/'capture.issue').get('isolated') if blocked else None
         if type(isolated) is not int or not 0<isolated<=sys.maxsize:isolated=0
-        try:extensions=sorted(r.scope.extra_suffixes(cfg))
+        try:
+            extensions=sorted(r.scope.extra_suffixes(cfg))
+            if cfg.get('scope_revision'):count=sum(r.allowed(path,cfg=cfg) for path in inventory)
         except ValueError:
             extensions=[]
             damaged=True
@@ -259,13 +262,16 @@ def main(r,argv):
     new.add_argument('path')
     r.scope.add_options(new)
     r.extension('adapters').add_flags(new)
+    r.extension('scope_update').options(r,sub.add_parser('update',allow_abbrev=False))
     sub.add_parser('archive').add_argument('name')
     sub.add_parser('restore').add_argument('name')
     a=p.parse_args(argv)
-    with r.lock('projects.lock'):
-        if a.op in ('add','archive','restore') and any(os.path.lexists(r.BASE/key) for key in ('maintenance','uninstalled')):
+    preview=a.op=='update' and a.dry_run
+    with contextlib.nullcontext() if preview else r.lock('projects.lock'):
+        if a.op in ('add','archive','restore','update') and any(os.path.lexists(r.BASE/key) for key in ('maintenance','uninstalled')):
             raise ValueError('Installation in progress')
         if a.op=='add':return add(r,a)
+        if a.op=='update':return r.extension('scope_update').run(r,a)
         records=entries(r)
         if a.op=='backup-status':
             wanted=set(a.names)

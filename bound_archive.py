@@ -31,7 +31,7 @@ def _live(r,b):
     cfg=access.project_settings(r)[2]
     if (not access.same_scope(r,cfg) or cfg.get('demo') or not r.scope.active(r)
             or not r.extension('adapters').enabled('codex',cfg)
-            or r.extension('prompt_policy').disabled(r) or not b or b.get('role')=='subagent'
+            or r.extension('prompt_policy').disabled(r) or not b or not r.extension('associations').current(r,b) or b.get('role')=='subagent'
             or _scope(r,binding(r))!=_scope(r,b)):raise Changed()
     r.require_root()
     cutoff=b['since']
@@ -98,6 +98,7 @@ def view(r):
     if b:
         suffix=Path(b['file']).stem[-12:]
         result.update(since=b['since'],suffix=suffix if re.fullmatch('[a-zA-Z0-9_-]+',suffix) else '—')
+    if b and not r.extension('associations').current(r,b):return dict(result,mode='stale',suspended=True)
     if not s:return result
     if not b or s['scope']!=_scope(r,b):return dict(result,mode='stale')
     result.update({k:s[k] for k in ('mode','paused','follow','turns','blocked','seen','cursor','ready')})

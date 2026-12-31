@@ -31,6 +31,26 @@ class Bound(unittest.TestCase):
         self.f.say('assistant',reply,turn=key,phase='final_answer')
         self.end(key)
     def items(self):return self.api.view(r)['items']
+    def test_scope_change_requires_explicit_future_only_renewal(self):
+        self.grant(follow=True)
+        cfg=dict(r.CFG,scope_revision='revision')
+        r.write(r.HOME/'settings.json',cfg)
+        r.write(r.HOME/'last.json',dict(head='a'*40))
+        with patch.object(r,'open_rollout',side_effect=AssertionError):
+            self.a.refresh(r)
+            with patch.dict(r.CFG,cfg):
+                self.a.refresh(r)
+                self.assertTrue(self.a.status(r)['suspended'])
+                self.assertEqual(self.api.view(r)['mode'],'stale')
+                with self.assertRaises(ValueError):self.a.models(r,True)
+                with self.assertRaises(ValueError):self.grant()
+        with patch.dict(r.CFG,cfg):
+            self.a.renew(r)
+            self.assertFalse(self.a.status(r).get('suspended'))
+            renewed=self.a.local(r,self.a.BINDING)
+            self.assertEqual(renewed['offset'],self.f.file.stat().st_size)
+            self.assertFalse(renewed.get('models'))
+            self.assertEqual(self.api.view(r)['mode'],'stale')
     def test_default_and_explicit_full_scope(self):
         self.pair(title='Check a different component',reply='Unrelated answer')
         with patch.object(r,'open_rollout',side_effect=AssertionError):

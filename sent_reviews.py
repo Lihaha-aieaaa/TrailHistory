@@ -75,6 +75,7 @@ def remove(r,selected,window,language):
             for name,preview in zip(names,before):
                 folder=r.HOME/'share'/name
                 require(snapshot(r,name)==preview)
+                r.extension('publication').disconnect(r,[name])
                 # Never walk recursively or delete unknown attachments or user notes.
                 for label in FILES:
                     r.host.regular_file(folder/label)

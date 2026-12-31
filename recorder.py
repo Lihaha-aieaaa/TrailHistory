@@ -5,8 +5,8 @@ import subprocess, sys, tempfile, time
 import importlib.util
 from pathlib import Path
 
-VERSION='1.0.0-rc.10'
-RUNTIME=('recorder.py','capture.py','prompt_policy.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','review_batch.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','codex_dialogue.py','client_dialogue.py','discussion.py','vault_crypto.py','vault_store.py','vault_jobs.py','vault_panel.py','discussion_panel.py','protocol.py','associations.py','patch_match.py','turn_evidence.py','process_origin.py','launcher.py','artwork.py','milestones.py','model_notes.py','draft_models.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py','health.py','health_panel.py','task_index.py','task_panel.py','coverage_panel.py','bound_archive.py','bound_codex.py')
+VERSION='1.0.0-rc.11'
+RUNTIME=('recorder.py','capture.py','prompt_policy.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','review_batch.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','codex_dialogue.py','client_dialogue.py','discussion.py','vault_crypto.py','vault_store.py','vault_jobs.py','vault_panel.py','discussion_panel.py','protocol.py','associations.py','patch_match.py','turn_evidence.py','process_origin.py','launcher.py','artwork.py','milestones.py','model_notes.py','draft_models.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py','health.py','health_panel.py','task_index.py','task_panel.py','coverage_panel.py','bound_archive.py','bound_codex.py','scope_update.py','public_trace.py','publication.py','collaboration_graph.py','collaboration_export.py','project_controls.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -51,21 +51,24 @@ SPECIAL={'package.json','package-lock.json','pnpm-lock.yaml','yarn.lock','requir
 BADNAME=re.compile(r'(?i)(?:^|[./_-])(?:secrets?|passwords?|token|api[_-]?key|credentials?|personal|private|auth|users?|session|id_rsa|cookies?|config\.local|backup|dump|history|chat|transcript)(?:[./_-]|$)|[\x00-\x1f:@\\]|(?:隐私|私人|学号|密码|心理课|通讯录|聊天记录)')
 BLOCK=re.compile(r'(?i)(?:/Users/|/home/|/private/var/folders/|[A-Z]:\\Users\\|-----BEGIN [^\n]*PRIVATE KEY|\b(?:gh[pousr]_|github_pat_|sk-)[a-zA-Z0-9_-]{12,}|\bAKIA[A-Z0-9]{16}|\bbearer\s+[a-z0-9_.-]{8,}|(?:api[_-]?key|access[_-]?token|password|secret|private[_-]?key)["\x27]?\s*[:=]\s*["\x27]?[^\s"\x27]{5,}|[a-z0-9_.+-]{1,64}@[a-z0-9.-]+\.[a-z]{2,}|\b1[3-9]\d{9}\b|身份证|学号|心理课|个人信息|手机号|[A-Za-z0-9+/]{300}|\x00)')
 # Only explicitly selected repository metadata, never arbitrary dotfiles.
-def repo_file(rel):
-    return rel in EXTRA and (rel in ('.gitignore','.gitattributes') or
+def repo_file(rel,extra=None):
+    return rel in (EXTRA if extra is None else extra) and (rel in ('.gitignore','.gitattributes') or
         re.fullmatch(r'\.github/workflows/[a-zA-Z0-9_-]+\.ya?ml',rel))
-def allowed(rel):
+def allowed(rel,*,cfg=None):
+    # Preview and project summaries use the same policy without rebinding a recorder.
+    if cfg is None:cfg,names,extra,optional=CFG,SCOPE,EXTRA,EXTENSIONS
+    else:names,extra,optional=cfg.get('scope_types',cfg['scope']),cfg.get('extra',()),cfg.get('extensions',())
     p=Path(rel)
     if p.is_absolute() or not p.parts or '..' in p.parts or BADNAME.search(rel):return False
-    if CFG.get('excluded_files') and scope.excluded(CFG,p):return False
-    kind=CFG.get('scope_types',{}).get(p.parts[0])
+    if cfg.get('excluded_files') and scope.excluded(cfg,p):return False
+    kind=cfg.get('scope_types',{}).get(p.parts[0])
     if kind and kind!=('file' if len(p.parts)==1 else 'directory'):return False
-    if p.parts[0] in SCOPE and repo_file(rel):return True
+    if p.parts[0] in names and repo_file(rel,extra):return True
     if any(x.startswith('.') or x.lower() in SKIP or x.lower().endswith(('.app','.framework','.bundle')) for x in p.parts):return False
-    if (len(p.parts)>1 or not CFG.get('include_top')) and p.parts[0] not in SCOPE:return False
-    if p.parts[0] in SCOPE and p.suffix.lower() in EXTENSIONS:return True
-    if p.suffix=='.html':return p.name=='index.html' or rel in EXTRA or (len(p.parts)>1 and p.name.isascii())
-    return p.suffix in SUFFIX or p.name in SPECIAL or rel in EXTRA or p.name.endswith(('.gd.uid','.gdshader.uid'))
+    if (len(p.parts)>1 or not cfg.get('include_top')) and p.parts[0] not in names:return False
+    if p.parts[0] in names and p.suffix.lower() in optional:return True
+    if p.suffix=='.html':return p.name=='index.html' or rel in extra or (len(p.parts)>1 and p.name.isascii())
+    return p.suffix in SUFFIX or p.name in SPECIAL or rel in extra or p.name.endswith(('.gd.uid','.gdshader.uid'))
 
 def accepts_directory(folder):
     return scope.directory(context(),folder)
@@ -133,10 +136,17 @@ def worker_state(beat,package_build):
     if beat.get('version')!=VERSION or beat.get('package_build')!=package_build:return 'attention'
     return 'running'
 
+def inventory_scope_pending():
+    revision=CFG.get('scope_revision')
+    return revision and cached(HOME/'inventory-scope.json',{}).get('revision')!=revision
+
 def saved_inventory():
     items=cached(HOME/'files.json')
     if items is not None and all(isinstance(v,list) and len(v)==5 and
             all(type(x)==int for x in v) for v in items.values()):
+        # Revocation freezes the last approved blob in history. A missing selected
+        # file still counts as a deletion, an inactive path never does.
+        if CFG.get('scope_revision'):return {name:v for name,v in items.items() if allowed(name)}
         return items
     return None
 
@@ -514,6 +524,7 @@ def remember_model_step(kind,task,commit,selection):
 
 def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=None,trigger=None,on_partial=None,selection=''):
     with lock('capture.lock'):
+        if kind!='baseline':scope.require_current(context())
         if kind!='baseline' and any(os.path.lexists(BASE/k) for k in ('maintenance','uninstalled')):raise RuntimeError('Installation in progress')
         path=HOME/'history.git'
         if not path.exists():
@@ -544,18 +555,25 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
         key=marker.get('rejected')
         damaged=rejected and not (isinstance(key,str) and re.fullmatch('[0-9a-f]{64}',key))
         repair=bool(base and (prev is None or last.get('recovered') or damaged))
-        if repair:
+        rescope=bool(base and not metadata_only and inventory_scope_pending())
+        def save_inventory(items):
+            write(inventory_path,items)
+            # Publish this cursor last. A crash can only require another reconciliation.
+            if rescope:write(HOME/'inventory-scope.json',dict(revision=CFG['scope_revision']))
+        if repair or rescope:
             if metadata_only:raise RuntimeError('inventory recovery pending')
             if inventory_path.exists():host.regular_file(inventory_path)
-            # A damaged cache must not become an empty baseline. Recover names from the
-            # archive, then re-read only selected files with every privacy check intact.
+            # A newly selected folder can be empty while its frozen HEAD still contains
+            # files. Recover their names once, retaining valid stamps for unchanged peers.
             names=git('ls-tree','-r','--name-only','-z',base).split('\0')
-            prev={name:None for name in names if name}
-            if any(not allowed(name) for name in prev):raise RuntimeError('Archive scope needs review')
+            stamps={} if repair else prev
+            prev={name:stamps.get(name) for name in names if name and allowed(name)}
+            if not CFG.get('scope_revision') and len(prev)!=sum(bool(name) for name in names):
+                raise RuntimeError('Archive scope needs review')
         if initial is not None and (base or kind!='baseline'):raise ValueError('Unexpected initial inventory')
         if prev is None:prev={}
         now=prev if metadata_only else (initial if initial is not None else inventory())
-        if rejected and not repair and not damaged and key==rejection_key(now):
+        if rejected and not repair and not rescope and not damaged and key==rejection_key(now):
             # All workers and hooks share this check while holding capture.lock.
             # A passing test must not be attached to a stale, pre-rejection tree.
             err=SourceBlocked('sensitive pattern in selected source')
@@ -566,6 +584,7 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
         # A selected but still empty source directory needs one baseline tree.
         refresh=bool(delta or removed) or initial is not None or repair
         recovered=last.get('partial') and not metadata_only
+        if rescope and not refresh:save_inventory(now)
         if not refresh and action!='test' and not recovered:
             if rejected:notice('capture')
             return
@@ -585,14 +604,14 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
                 # Never install a skip key before the safe peer changes are committed.
                 if paths:write(warning,dict(time=issue['time'],problem='capture in progress'))
                 else:
-                    if base and prev!=accepted:write(inventory_path,accepted)
+                    if base and (prev!=accepted or rescope):save_inventory(accepted)
                     if last.pop('recovered',None):write(HOME/'last.json',last)
                     write(warning,issue)
                     exc=SourceBlocked(issue['problem'])
                     exc.inventory=now
                     raise exc
             if base and not paths and action!='test' and not recovered:
-                write(inventory_path,accepted)
+                save_inventory(accepted)
                 if last.pop('recovered',None):write(HOME/'last.json',last)
                 if rejected:notice('capture')
                 return
@@ -627,7 +646,7 @@ def snapshot(kind,task,action,details='',label='',metadata_only=False,*,initial=
         commit=git('commit-tree',tree,*(['-p',base] if base else []),stdin=text.encode())
         if removed:require_root()  # Losing the whole project is not a deletion.
         git('update-ref','refs/heads/main',commit,base or '0'*40)
-        if refresh:write(inventory_path,accepted)
+        if refresh:save_inventory(accepted)
         write(HOME/'last.json',dict(head=commit,tool=kind,step=action,count=len(paths),time=int(time.time()),partial=bool(held)))
         if held:
             write(warning,issue)
@@ -815,6 +834,7 @@ def command(argv):
         switch.add_argument('--on',action='store_true')
         switch.add_argument('--off',action='store_true')
         return extension('projects').prompts(context(),parser.parse_args(argv[1:]))
+    if argv[:1]==['collaboration']:return extension('collaboration_export').main(context(),argv[1:])
     if argv[:1]==['coverage']:return extension('coverage_panel').main(context(),argv[1:])
     if argv[:1]==['clients']:return extension('client_access').clients(context(),argv[1:])
     if argv==['model-note']:return extension('model_notes').main(context(),sys.stdin.buffer)
@@ -837,7 +857,7 @@ def command(argv):
                '  mask-tool schema              独立工具的 JSON 约定和示例，不读取项目\n'
                '  tree --find "#20–26 子代理 验证"   按实际步骤和调用关系检索\n'
                '  timeline context --step N     仅限本人在本机查看留存的提示词和模型说明')
-    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','prompts','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','tree','report','share','privacy','storage','analyze','cleanup','actions','tasks','quality','originals','adapters','ingest','associations','timeline','milestone'])
+    parser.add_argument('action',nargs='?',default='status',choices=['start','stop','status','clients','prompts','sync','pause','resume','log','watch','projects','capture','diff','trace','traces','collab','collaboration','tree','report','share','privacy','storage','analyze','cleanup','actions','tasks','quality','originals','adapters','ingest','associations','timeline','milestone'])
     parser.add_argument('sha',nargs='?')
     parser.add_argument('--out')
     parser.add_argument('--standalone',action='store_true',help='include archived baseline sources and patches for offline verification')

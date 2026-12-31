@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0-rc.10",
+  "version": "1.0.0-rc.11",
   "build": 1,
   "upgrade_protocol": 2,
   "runtime": [
@@ -95,6 +95,12 @@
     "task_panel.py",
     "coverage_panel.py",
     "bound_archive.py",
-    "bound_codex.py"
+    "bound_codex.py",
+    "scope_update.py",
+    "public_trace.py",
+    "publication.py",
+    "collaboration_graph.py",
+    "collaboration_export.py",
+    "project_controls.py"
   ]
 }
