@@ -51,14 +51,23 @@ def remember(r,folder,link,receipt,item):
             proof=_proof(r,link,receipt),clean_sha256=receipt['hashes'][1],linked=False)
     write(r,entries)
 
+def review_names(r,key=None):
+    # Local metadata only. Opening or linking a copy still requires full validation.
+    root=r.HOME/'share'
+    if not root.exists():return []
+    require(not r.host.linked(root) and root.resolve()==root and root.is_dir())
+    valid=r.extension('sent_reviews').NAME.fullmatch
+    return [p.name for p in root.iterdir() if valid(p.name) and (key is None or p.name.startswith(key+'-'))
+            and not r.host.linked(p) and p.resolve()==p and p.is_dir()
+            and not r.host.linked(p/'checks.json') and (p/'checks.json').is_file()]
+
 def select(r,key,name=None):
     require(isinstance(key,str) and re.fullmatch('[0-9a-f]{10}',key))
     root=r.HOME/'share'
     require(root.resolve()==root and root.is_dir())
     valid=r.extension('sent_reviews').NAME.fullmatch
     if not name:
-        names=[p.name for p in root.glob(key+'-*') if valid(p.name) and p.resolve()==p and not r.host.linked(p)
-               and (p/'checks.json').is_file()]
+        names=review_names(r,key)
         if len(names)!=1:raise ValueError('未找到唯一清洗副本，请用 --review 指定复核目录短名。')
         name=names[0]
     require(valid(name) and name.startswith(key+'-') and (root/name).resolve()==root/name)

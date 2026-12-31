@@ -126,13 +126,13 @@ def exclusions(cfg,names):
 def validate_initial(r,items):
     """Allow a project before its first edit, without accepting ignored-only selections."""
     if not r.SCOPE:raise ValueError('Select source files or directories')
-    for name in r.SCOPE-{Path(p).parts[0] for p in items}:
+    for name in sorted(r.SCOPE-{Path(p).parts[0] for p in items}):
         path=r.ROOT/name
         if (r.CFG['scope_types'][name]=='directory' and eligible(r,name)
                 and not r.host.linked(path) and path.is_dir()):
             with os.scandir(path) as entries:
                 if next(entries,None) is None:continue
-        raise ValueError('Choose an empty source directory or one with eligible files')
+        raise ValueError('Choose an empty source directory or one with eligible files: '+ascii(name))
 
 def live(r):
     """A detached context (e.g. a staged installation) has no live registry."""

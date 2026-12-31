@@ -328,6 +328,12 @@ def test(src,root):
                 window.update()
                 time.sleep(.015)
             assert not widget.winfo_exists()
+        def wait_action(widget):
+            until=time.monotonic()+60
+            while widget.winfo_exists() and widget.instate(['disabled']) and time.monotonic()<until:
+                window.update()
+                time.sleep(.015)
+            assert not widget.winfo_exists() or not widget.instate(['disabled'])
         def accessible(parent):
             for control in walk(parent):
                 if isinstance(control,(ttk.Button,ttk.Checkbutton,tk.Listbox)):
@@ -500,16 +506,23 @@ def test(src,root):
         window.geometry('878x650')
         section(1)
         for item in walk(window):
-            if isinstance(item,ttk.Button) and item.cget('text')=='导出独立报告':item.invoke()
+            if isinstance(item,ttk.Button) and item.cget('text')=='导出独立报告':
+                item.invoke()
+                wait_action(item)
+                break
         report=next(dest.glob('*-source'))
         prompts=iter([report,root])
         filedialog.askdirectory=lambda **kwargs:str(next(prompts))
         for item in walk(window):
-            if isinstance(item,ttk.Button) and item.cget('text')=='从独立报告还原源码':item.invoke()
+            if isinstance(item,ttk.Button) and item.cget('text')=='从独立报告还原源码':
+                item.invoke()
+                wait_action(item)
+                break
         assert (root/'TrailHistory-restored/src/demo.py').read_bytes()==b'n=2\r\n'
         def press(label):
             key=next(child for child in walk(window) if isinstance(child,ttk.Button) and child.cget('text')==label)
             key.invoke()
+            return key
         legacy=dict(app.config(),version='0.6.0')
         legacy.pop('manual',None)
         with patch.object(app,'config',return_value=legacy):
@@ -532,13 +545,13 @@ def test(src,root):
         infos=[]
         messagebox.showinfo=lambda *args:infos.append(args)
         prompts=iter([report,report,report,root])
-        press('仅校验')
+        wait_action(press('仅校验'))
         assert '未运行项目测试' in infos[-1][1]
         simpledialog.askinteger=lambda *args,**kwargs:None
-        press('按步骤还原…')
+        wait_action(press('按步骤还原…'))
         assert not (root/'TrailHistory-step-0').exists()
         simpledialog.askinteger=lambda *args,**kwargs:0
-        press('按步骤还原…')
+        wait_action(press('按步骤还原…'))
         assert (root/'TrailHistory-step-0/src/demo.py').read_bytes()==b'n=1\n'
         assert (root/'TrailHistory-restored/src/demo.py').read_bytes()==b'n=2\r\n'
         messagebox.showinfo=lambda *args:None
@@ -709,6 +722,15 @@ def test(src,root):
         panel=next(w for w in walk(window) if isinstance(w,tk.Toplevel))
         displayed=next(w for w in walk(panel) if isinstance(w,tk.Listbox)).get(0,'end')
         assert any('second.js' in item for item in displayed) and not any('main.py' in item for item in displayed)
+        panel.geometry('570x370')
+        window.update()
+        mode,value=[w for w in walk(panel) if isinstance(w,ttk.Combobox)]
+        for index,expected in [(1,'second.js'),(3,'.md')]:
+            mode.current(index)
+            mode.event_generate('<<ComboboxSelected>>')
+            window.update()
+            assert expected in value.cget('values') and 'main.py' not in value.cget('values')
+        assert any(isinstance(w,ttk.Scrollbar) and w.winfo_ismapped() and w.master is panel for w in walk(panel))
         panel.destroy()
         table=next(w for w in walk(window) if isinstance(w,ttk.Treeview))
         assert set(table.get_children())=={'second','default'}
@@ -752,22 +774,22 @@ def test(src,root):
         assert app.languages.translate('en',app.dashboard.PROMPT_NOTICE) in consent.call_args.args[1]
         assert (other_home/'prompts.disabled').is_file()
         messagebox.askyesno=lambda *a,**kw:True
-        press('Turn on prompt recording…')
+        wait_closed(press('Turn on prompt recording…'))
         assert not (other_home/'prompts.disabled').exists() and (other_home/'prompts.since').is_file()
-        press('Turn off prompt recording…')
+        wait_closed(press('Turn off prompt recording…'))
         assert (other_home/'prompts.disabled').is_file() and not (app.STORE/'prompts.disabled').exists()
         messagebox.askyesno=lambda *a,**kw:False
         press('Archive project')
         assert not (other_home/'paused').exists()
         messagebox.askyesno=lambda *a,**kw:True
-        press('Archive project')
+        wait_closed(press('Archive project'))
         assert (other_home/'paused').exists() and not (app.STORE/'paused').exists()
         assert not any(isinstance(w,ttk.Button) and w.cget('text')=='Pause this project' for w in walk(window))
-        press('Restore project')
+        wait_closed(press('Restore project'))
         assert not (other_home/'paused').exists() and (app.STORE/'last.json').read_bytes()==before
-        press('Pause this project')
+        wait_closed(press('Pause this project'))
         assert (app.STORE/'projects/second/paused').exists() and not (app.STORE/'paused').exists()
-        press('Resume this project')
+        wait_closed(press('Resume this project'))
         press('Open timeline')
         check_timeline('en',(app.STORE/'projects/second/latest.html').as_uri()+'#lang=en')
         assert app.languages.read(app.HOME/'.local/share/trail-history-language')=='en'
@@ -824,6 +846,16 @@ def test(src,root):
         press('登录或检查 GitHub 账号')
         tick()
         share.executable=lambda:['commontraces']
+        import threading
+        release=threading.Event()
+        def delayed(op):
+            assert op=='folders' and release.wait(3)
+            return {'include':[],'exclude':[]}
+        with patch.object(share,'cli',delayed),patch.object(messagebox,'askyesno',return_value=False) as cancel:
+            window.after(20,release.set)
+            press('检查清洗工具与项目允许范围')
+            tick()
+            cancel.assert_called_once()
         share.cli=lambda op:dict(logged_in=True,name='fixture')
         press('登录或检查 CommonTraces 账号')
         tick()
@@ -912,6 +944,13 @@ def test(src,root):
              patch.multiple(share,closed_sessions=lambda r,skipped:[fake_link],plan=lambda *a:coverage,
                             redact_local=mask,draft=lambda *a:failure('unexpected send')):
             expected=dict(summary)
+            def none_open(r,skipped):
+                skipped.update(codex={'open':1})
+                return []
+            with patch.object(share,'closed_sessions',none_open),patch.object(messagebox,'showinfo') as skipped:
+                press('选择会话，清洗与复核…')
+                tick()
+                assert '会话尚未结束' in skipped.call_args.args[1] and not requests
             begin()
             # Native close while a job has run longer than the old 900 s limit.
             pane=busy.winfo_toplevel()
@@ -939,6 +978,18 @@ def test(src,root):
             draft=tabs.nametowidget(tabs.tabs()[5])
             notes=next(w for w in walk(draft) if isinstance(w,tk.Text))
             notes.insert('1.0','Delivered.\nVerified.')
+            title=next(w for w in walk(draft) if type(w) is ttk.Entry)
+            title.insert(0,'Synthetic work')
+            outcome=next(w for w in walk(draft) if isinstance(w,ttk.Combobox))
+            outcome.current(1)
+            page.geometry('730x496')
+            window.update()
+            for w in walk(draft):
+                if isinstance(w,(ttk.Button,ttk.Entry)):
+                    assert w.winfo_ismapped() and w.winfo_height()>=w.winfo_reqheight()-2,str(w)
+            assert notes.winfo_height()>=20
+            page.geometry('980x700')
+            window.update()
             archive=runtime.extension('draft_models')
             item=archive.Choice('Claude Code / CLI / main / Orion-7 (user, step)',('1'*40,),'a'*24)
             prepared=[]
@@ -984,6 +1035,14 @@ def test(src,root):
             window.update()
             press('显示本机报告')
             assert any('private-marker' in w.get('1.0','end') for w in walk(page) if isinstance(w,tk.Text))
+            press('收起本机报告')
+            assert not any('private-marker' in w.get('1.0','end') for w in walk(page) if isinstance(w,tk.Text))
+            press('显示本机报告')
+            tabs.select(1)
+            window.update()
+            tabs.select(3)
+            window.update()
+            assert not any('private-marker' in w.get('1.0','end') for w in walk(page) if isinstance(w,tk.Text))
             assert any(isinstance(w,ttk.Label) and '#2 exit=0' in w.cget('text') and '未见复测' in w.cget('text') for w in walk(page))
             picker=next(w for w in walk(page) if isinstance(w,ttk.Combobox) and '待核对   #2' in str(w.cget('values')))
             table=next(w for w in walk(page) if isinstance(w,ttk.Treeview))
@@ -1127,12 +1186,26 @@ def test(src,root):
             press('仅替换清洗副本…')
             tick()
             assert cleaned.read_text()==sample_body
-            press('确认仅替换本机副本')
+            with patch.object(share,'redact_local',side_effect=OSError),patch.object(messagebox,'showerror') as failed:
+                press('确认仅替换本机副本')
+                tick()
+                assert failed.called and window.grab_current()==page and title.get()=='Synthetic work'
+                assert cleaned.read_text()==sample_body
+            press('仅替换清洗副本…')
             tick()
+            with patch.object(archive,'options',return_value=(item,)):
+                press('确认仅替换本机副本')
+                tick()
             messagebox.askyesno=accept
             assert '[TH_LOCAL_1]' in cleaned.read_text()
             summary.update(reviewed_sha256=share.digest(cleaned))
             page=next(w for w in walk(window) if isinstance(w,tk.Toplevel) and '本地复核' in w.title())
+            tabs=next(w for w in walk(page) if isinstance(w,ttk.Notebook))
+            draft=tabs.nametowidget(tabs.tabs()[5])
+            assert next(w for w in walk(draft) if type(w) is ttk.Entry).get()=='Synthetic work'
+            assert next(w for w in walk(draft) if isinstance(w,ttk.Combobox)).get()=='partly'
+            assert next(w for w in walk(draft) if isinstance(w,tk.Text)).get('1.0','end-1c')=='Delivered.\nVerified.'
+            assert any(isinstance(w,ttk.Label) and '附加 1 项' in w.cget('text') for w in walk(draft))
             page.destroy()
             search=runtime.extension('privacy_search')
             sample=(fake_link,folder,summary,search.Index(),coverage['sessions'][0],search.Index())
@@ -1146,6 +1219,14 @@ def test(src,root):
                     opened.reset_mock()
                     page=next(w for w in walk(window) if isinstance(w,tk.Toplevel) and '本地复核' in w.title())
                     page.destroy()
+            with patch.object(runtime.extension('publication'),'read',return_value={folder.name:{'status':'detached'}}),\
+                    patch.object(search,'open_review',return_value=sample),patch.object(simpledialog,'askstring',return_value=folder.name):
+                press('打开已有复核副本…')
+                tick()
+                page=window.grab_current()
+                assert any(isinstance(w,ttk.Label) and '不能重复投稿' in w.cget('text') for w in walk(page))
+                assert not any(isinstance(w,ttk.Button) and '私有草稿' in w.cget('text') for w in walk(page))
+                page.destroy()
             expected=dict(summary,blocked=[2])
             (folder/'checks.json').unlink()
             runtime.write(folder/'blocked.json',dict(hashes=[share.digest(cleaned),share.digest(reviewed)],
@@ -1182,6 +1263,13 @@ def test(src,root):
             rejected.assert_called_once()
             assert '仅限本机保存' in rejected.call_args.args[1]
             assert not app.config()['repo']
+        with patch.object(runtime.scope,'has_local_only_prompts',return_value=False),\
+             patch.object(remote,'create',return_value=123),patch.object(app.updater,'managed',return_value=True),\
+             patch.object(app,'call',side_effect=RuntimeError('private-marker')),patch.object(messagebox,'showerror') as failed:
+            press('创建私有仓库并开启自动同步')
+            tick()
+            error=failed.call_args.args[1]
+            assert '不要重复建库' in error and 'fixture/demo' in error and 'private-marker' not in error
         for name in ('gemini','opencode'):
             title=app.catalog.CLIENTS[name].title
             choice=next(w for w in walk(window) if isinstance(w,ttk.Checkbutton) and w.cget('text')==title)
@@ -1194,24 +1282,24 @@ def test(src,root):
         assert app.config()['gemini'] and hook.is_file()
         assert app.config()['opencode'] and plugin.is_file()
         # Re-enter through the actual buttons, including an explicitly paused project.
-        press('暂停此项目')
+        wait_closed(press('暂停此项目'))
         saved={p:p.read_bytes() for p in [hook,plugin,app.STORE/'settings.json',app.STORE/'projects.json',
                                           app.STORE/'last.json',other_home/'last.json']}
         assert (app.STORE/'paused').is_file()
         section(2)
         check_updates(app,window,walk)
-        press('卸载并保留历史')
+        wait_closed(press('卸载并保留历史'))
         if not app.MAC:assert not shortcut.exists()
         assert (app.STORE/'uninstalled').is_file() and not hook.exists() and not plugin.exists()
         window.update()
         check_recovery()
         assert (app.STORE/'uninstalled').is_file()
-        press('恢复原有安装')
+        wait_closed(press('恢复原有安装'))
         if not app.MAC:assert shortcut.is_file() and (app.WIN or shortcut.read_bytes()==menu_data)
         assert not (app.STORE/'uninstalled').exists() and (app.STORE/'paused').is_file()
         assert not (other_home/'paused').exists()
         for path,data in saved.items():assert path.read_bytes()==data,path.name
-        press('继续此项目')
+        wait_closed(press('继续此项目'))
         assert not (app.STORE/'paused').exists()
         print('Desktop uninstall, scoped hooks, both histories, paused restore and explicit resume OK')
         window.destroy()

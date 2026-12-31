@@ -112,6 +112,16 @@ class Timeline(unittest.TestCase):
                         self.assertFalse(any(s['tone']=='ok' for s in row['steps']))
                         self.assertNotIn('✓',str(row['participants']))
 
+    def test_find_from_between_matches_and_wrap(self):
+        import desktop_timeline
+        view=desktop_timeline.TimelineView.__new__(desktop_timeline.TimelineView)
+        view.matches=[1,4,8]
+        view.select=Mock()
+        for view.selected,previous,following in [(None,8,1),(3,1,4),(4,1,8),(8,4,1),(1,8,4)]:
+            for direction,expected in ((1,following),(-1,previous)):
+                self.assertEqual(view.find(direction),'break')
+                view.select.assert_called_with(expected)
+
     def test_narrow_tk_rows_do_not_clip_results_for_multiple_task_tags(self):
         import desktop_timeline
         from test_activity import step

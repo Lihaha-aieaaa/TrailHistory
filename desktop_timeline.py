@@ -1,4 +1,5 @@
 """Desktop history and optional local model labels. Only the focused collaboration tree checks for updates."""
+from bisect import bisect_left,bisect_right
 import queue,threading,time
 
 WORDS={
@@ -668,8 +669,10 @@ class TimelineView:
 
     def find(self,*args):
         if len(args)==1 and self.matches:
-            at=self.matches.index(self.selected) if self.selected in self.matches else -1
-            self.select(self.matches[(at+args[0])%len(self.matches)])
+            if self.selected is None:index=0 if args[0]>0 else -1
+            elif args[0]>0:index=bisect_right(self.matches,self.selected)%len(self.matches)
+            else:index=bisect_left(self.matches,self.selected)-1
+            self.select(self.matches[index])
             return 'break'
         self.search_rows()
         if self.matches:

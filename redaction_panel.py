@@ -100,11 +100,24 @@ def document_tab(tabs,tr,filename,body,*,private=False):
     caption=ttk.Label(nav)
     caption.pack()
     def reveal():
-        if private:notice.destroy()
+        if private:
+            notice.pack_forget()
+            hide_button.pack(side='bottom',anchor='e',pady=4)
         if len(doc)>1:nav.pack(fill='x',pady=4)
         text.pack(fill='both',expand=True)
         show(0)
     if private:
+        def hide(event=None):
+            nonlocal current
+            if current is None or not text.winfo_exists():return
+            current=None
+            text.configure(state='normal')
+            text.delete('1.0','end')
+            text.configure(state='disabled')
+            for widget in (text,nav,hide_button):widget.pack_forget()
+            notice.pack(fill='both',expand=True)
+        hide_button=ttk.Button(box,text=tr('收起本机报告'),command=hide)
+        box.bind('<Unmap>',hide,add='+')
         notice=ttk.Frame(box,padding=20)
         notice.pack(fill='both',expand=True)
         ttk.Label(notice,text=tr('初次报告可能含未遮盖的路径和敏感词。它只保存在本机，不会随草稿发送。'),
@@ -691,14 +704,14 @@ def sent(parent,r,tr,language,items,refresh):
         parent.grab_set()
     win.protocol('WM_DELETE_WINDOW',close)
     win.bind('<Escape>',close)
-    ttk.Label(box,text=r.ROOT.name,style='Section.TLabel').pack(anchor='w')
+    ttk.Label(box,text=r.extension('projects').panel_title(r),style='Section.TLabel',wraplength=495).pack(anchor='w')
     def note(key):
         ttk.Label(box,text=tr(key),wraplength=495,justify='left').pack(anchor='w',pady=5)
     if not items:
         note('没有可核对成功回执的本地草稿副本。发送状态不明、文件变动或缺少回执时不会清理。')
         ttk.Button(box,text=tr('关闭'),command=close).pack(anchor='e')
         return win
-    note('只永久移除选中草稿的本地清洗副本、报告和回执。保留原始会话、项目留档与网站内容。不保留撤销副本。')
+    note('永久移除所选本地清洗副本、报告和回执，同时断开对应的本机公开编号关联。保留防重送标记、原始会话、项目留档和网站内容。无法撤销。')
     area=ttk.Frame(box)
     area.pack(fill='both',expand=True,pady=6)
     table=ttk.Treeview(area,columns=('when','round','size'),show='headings',height=7,selectmode='extended')

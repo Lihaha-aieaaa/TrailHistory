@@ -129,7 +129,7 @@ def open_panel(parent,project,t,load,jump):
         # A manual context link is not a tool receipt.
         ids=[f'#{n}' for n in sorted(numbers)]
         choice.configure(values=ids)
-        choice.set(ids[0] if ids else '')
+        choice.set(f'#{reader.number}' if reader.number in numbers else ids[0] if ids else '')
         if not subset:
             show('')
             caption.configure(text='')
@@ -152,7 +152,7 @@ def open_panel(parent,project,t,load,jump):
         nonlocal page
         page=result
         for x in result.rows:
-            marker='  #'+str(x.steps[0]) if x.steps else ''
+            marker='  #'+str(reader.number if reader.number in x.steps else x.steps[0]) if x.steps else ''
             brief=' '.join(visible(x.text[:100]).split())[:64]
             prefix=stamp(x.time,'%H:%M')+'  ' if timed() else ''
             items.insert('end',f'{prefix}{label(x)}{marker}   {brief}')

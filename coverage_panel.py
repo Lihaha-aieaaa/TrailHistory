@@ -70,6 +70,14 @@ def open_panel(parent,r,lang,association):
     def run(fn=None,done=None,*,online=False):
         if win.busy:return
         win.busy=True
+        frozen=[]
+        def freeze(container):
+            for child in container.winfo_children():
+                if isinstance(child,(ttk.Button,ttk.Checkbutton,ttk.Entry)) and not child.instate(['disabled']):
+                    child.state(['disabled'])
+                    frozen.append(child)
+                elif isinstance(child,ttk.Frame):freeze(child)
+        for page in pages.values():freeze(page)
         stop.clear()
         refresh['state']='disabled'
         cancel['state']='normal'
@@ -99,6 +107,8 @@ def open_panel(parent,r,lang,association):
                 status['text']=(checking if online else t('核对已授权会话','Checking approved session','核對已授權對話'))+f'  {value:.0f}%'
             meter.stop()
             win.busy=False
+            for child in frozen:
+                if child.winfo_exists():child.state(['!disabled'])
             cancel['state']='disabled'
             refresh['state']='normal'
             status['text']={
@@ -144,19 +154,20 @@ def discussions(page,r,t,data,stats,rows,jump,action,run,progress,cancel,lang):
     label=labels[mode]
     if data.get('follow'):label+=' · '+t('已启用增量','Following','已啟用增量')
     if data.get('ready') is False:label+=' · '+t('点击原范围继续','Select same scope to continue','按原範圍繼續')
-    if paused:label+=' · '+t('已暂停','Paused','已暫停')
+    if paused:label=labels[mode]+' · '+t('已暂停，点原范围继续','Paused. Select scope to resume','已暫停，按原範圍繼續')
     bar=ttk.Frame(page)
     bar.pack(fill='x')
     alias=data.get('alias')
-    ttk.Label(bar,text=(('Codex · '+alias+'   ') if alias else '')+label).pack(side='left')
+    title=ttk.Label(bar,text=(('Codex · '+alias+'   ') if alias else '')+label,wraplength=390)
     def button(box,title,cmd,side='left'):
-        b=ttk.Button(box,text=title,command=cmd)
+        b=ttk.Button(box,text=title,command=cmd,width=0)
         b.pack(side=side,padx=2)
         return b
     button(bar,t('管理绑定…','Binding…','管理綁定…'),lambda:action('association'),'right')
     button(bar,t('对话备份…','Backups…','對話備份…'),lambda:action('vault'),'right')
+    title.pack(side='left',fill='x',expand=True)
     def line(text):
-        ttk.Label(page,text=text,wraplength=726,justify='left').pack(anchor='w',pady=6)
+        ttk.Label(page,text=text,wraplength=686,justify='left').pack(anchor='w',pady=3)
     if alias:
         start=data.get('since',0)
         interval=(t('从绑定时起','Since binding','從綁定時起')+' '+time.strftime('%Y-%m-%d %H:%M',time.localtime(start))) if start else t('含已授权历史','Authorized history included','含已授權歷史')
@@ -214,6 +225,8 @@ def discussions(page,r,t,data,stats,rows,jump,action,run,progress,cancel,lang):
          f"{t('缺失副本','Missing copies','缺失副本')} {counts['missing']}   ·   "+
          t('勾选增量后点击范围按钮生效','Apply follow by clicking a scope button','勾選增量後按範圍按鈕生效'))
     if not items:return
+    footer=ttk.Frame(page)
+    footer.pack(side='bottom',fill='x',pady=3)
     frame=ttk.Frame(page)
     frame.pack(fill='both',expand=True)
     tree=ttk.Treeview(frame,show='headings',selectmode='browse',columns=('date','turn','amount','steps','state'),height=6)
@@ -232,8 +245,6 @@ def discussions(page,r,t,data,stats,rows,jump,action,run,progress,cancel,lang):
         if item['aborted']:state+=' · '+t('中断','Interrupted','中斷')
         tree.insert('','end',iid=str(n),values=(time.strftime('%m-%d %H:%M',time.localtime(item['time'])),
                     item['group'],item['count'],len(item['hits']),state))
-    footer=ttk.Frame(page)
-    footer.pack(fill='x',pady=5)
     def selected():return items[int(tree.selection()[0])]
     def preview():
         digest=selected()['digest']
@@ -242,14 +253,16 @@ def discussions(page,r,t,data,stats,rows,jump,action,run,progress,cancel,lang):
             box.title(t('仅本机预览','Local preview','僅本機預覽'))
             from tkinter.scrolledtext import ScrolledText
             body=ScrolledText(box,wrap='word',width=76,height=23)
-            body.pack(fill='both',expand=True)
             for role,text in messages:body.insert('end',role+'\n'+text+'\n\n')
             body.configure(state='disabled')
             def accept():
                 box.destroy()
                 run(lambda:api.process(r,expected=expected,preview=digest,save=True,cancel=cancel))
-            button(box,t('仅备份此片段','Back up this excerpt','僅備份此片段'),accept)
-            button(box,t('关闭','Close','關閉'),box.destroy)
+            options=ttk.Frame(box)
+            options.pack(fill='x',side='bottom')
+            button(options,t('仅备份此片段','Back up this excerpt','僅備份此片段'),accept)
+            button(options,t('关闭','Close','關閉'),box.destroy,'right')
+            body.pack(side='bottom',fill='both',expand=True)
         run(lambda:api.process(r,expected=expected,preview=digest,cancel=cancel),show)
     view=button(footer,t('预览待确认片段…','Preview pending…','預覽待確認片段…'),preview)
     saved=button(footer,t('定位加密副本…','Locate copy…','定位加密副本…'),

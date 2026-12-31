@@ -50,6 +50,16 @@ class Protection(unittest.TestCase):
         self.file.write_bytes(b'revised')
         self.watch.check()
         return self.item()
+    def test_restore_reports_unchanged_without_overwriting_safety_copy(self):
+        self.add()
+        self.assertIs(self.op('restore'),False)
+        self.changed()
+        self.assertIs(self.op('restore'),True)
+        current=self.item()
+        self.assertIs(self.op('restore'),False)
+        self.assertEqual(self.item(),current)
+        self.assertEqual(self.file.read_bytes(),self.content)
+
     def test_no_scope_expansion_readonly_original_and_no_export(self):
         s=self.file.stat();head=r.head()
         with patch.object(r,'inventory',side_effect=AssertionError),patch.object(r,'git',side_effect=AssertionError),patch.object(r,'open_rollout',side_effect=AssertionError):

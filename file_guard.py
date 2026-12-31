@@ -556,7 +556,7 @@ class Manager:
         self.confirmed('guard-purge',key,revision,window)
 
     def restore(self,key,revision,window):
-        self.confirmed('guard-restore',key,revision,window)
+        return self.confirmed('guard-restore',key,revision,window)
 
     def confirmed(self,op,key,revision,window):
         r=self.r
@@ -603,7 +603,7 @@ class Manager:
                 if current!='deleted':
                     old=read_file(r,location(r,row))
                     require(current==source_stamp(r,row))
-                    if old==baseline:return
+                    if old==baseline:return False
                     # Switch the index only after a complete, durable save.
                     # Never overwrite the last indexed version on disk-full.
                     require(len(old)+sum(i.get('prior_size',0) for k,i in items.items() if k!=key)<=MAX_TOTAL)
@@ -635,3 +635,4 @@ class Manager:
                 if previous and previous!=row['prior_slot']:
                     copy_path(r,key,previous).unlink(missing_ok=True)
             persist(r,items)
+            if op=='guard-restore':return True

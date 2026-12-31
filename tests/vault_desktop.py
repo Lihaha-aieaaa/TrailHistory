@@ -78,9 +78,18 @@ def test(src,home,palette):
             for child in widget.winfo_children():
                 yield child
                 yield from walk(child)
-        panel=r.extension('coverage_panel').open_panel(win,r,locale,lambda:None)
-        panel.geometry('800x540')
-        wait(panel)
+        coverage=r.extension('coverage_panel')
+        original=coverage.snapshot
+        def populated(*args):
+            rows,groups,stats,data=original(*args)
+            data.update(mode='related',follow=True,ready=True,paused=False,revision='synthetic',alias='demo',
+                        items=[dict(time=123456,group='demo',count=2,hits=[],status='pending',aborted=False)])
+            stats['discussions']['pending']=1
+            return rows,groups,stats,data
+        with patch.object(coverage,'snapshot',populated):
+            panel=coverage.open_panel(win,r,locale,lambda:None)
+            panel.geometry('800x540')
+            wait(panel)
         for i in range(4):
             panel.book.select(i)
             win.update()
@@ -96,7 +105,31 @@ def test(src,home,palette):
                     assert contrast(win,w.cget('foreground'),w.cget('background'))>=4.5
                 if isinstance(w,ttk.Treeview):
                     assert w.winfo_height()>=50,(locale,i,w.winfo_height())
-                    if i==0:assert w.get_children() and w.bbox(w.get_children()[0])
+                    if i in (0,1):assert w.get_children() and w.bbox(w.get_children()[0])
+            if i==1:
+                tree=next(w for w in widgets if isinstance(w,ttk.Treeview))
+                tree.selection_set('0')
+                win.update()
+                assert any(isinstance(w,ttk.Button) and w.instate(['!disabled']) and
+                           w.cget('text') in ('预览待确认片段…','預覽待確認片段…','Preview pending…') for w in widgets)
+            if i==3:
+                pub=r.extension('publication')
+                first='1234567890-firstcopy'
+                second='1234567890-othercopy'
+                with patch.object(pub,'review_names',return_value=[first,second]),patch.object(pub,'read',return_value={}),\
+                     patch.object(pub,'check',side_effect=AssertionError) as network:
+                    offline=next(w for w in widgets if isinstance(w,ttk.Button) and
+                                 any(k in w.cget('text') for k in ('离线','離線','offline')))
+                    offline.invoke()
+                    assert offline.instate(['disabled'])
+                    wait(panel)
+                    turn,folder=[w for w in widgets if isinstance(w,ttk.Combobox)]
+                    assert turn.get()=='1234567890' and not folder.get()
+                    folder.current(1)
+                    folder.event_generate('<<ComboboxSelected>>')
+                    win.update()
+                    assert folder.get()==second
+                    network.assert_not_called()
         panel.destroy()
         win.update()
     def press(panel,name):
@@ -182,6 +215,9 @@ def test(src,home,palette):
         assert panel.table.set(uid,'review')=='已复核'
         assert panel.later.instate(['disabled'])
         press(panel,'read')
+        before=approve.call_count
+        press(panel,'mask')
+        assert '选中' in panel.status.get() and approve.call_count==before
         first=panel.text.search('A1234','1.0')
         assert first
         panel.text.tag_add('sel',first,first+' + 5 chars')

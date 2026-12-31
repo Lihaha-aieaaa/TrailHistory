@@ -350,7 +350,11 @@ def open_panel(parent,r,language,*,standalone=False,focus=None):
         if not current or external or current['uid']!=selected():return
         preview=current
         area=text.tag_ranges('sel')
-        if len(area)!=2:return
+        if len(area)!=2:
+            status.set(t('先在下方一条消息中选中需要遮盖的文字。','Select text in one message below before masking.',
+                         '先在下方一則訊息中選取需要遮蓋的文字。'))
+            text.focus_set()
+            return
         for start,end,i in positions:
             if text.compare(area[0],'>=',start) and text.compare(area[1],'<=',end):
                 shown=text.get(start,end)

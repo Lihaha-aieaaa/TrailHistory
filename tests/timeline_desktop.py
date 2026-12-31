@@ -106,6 +106,7 @@ def exercise_discussion(src,root,wait,locale):
     assert not jump.called
     win.destroy()
     model.kind='round'
+    model.number=412
     items[1].steps=(411,412)
     data.steps={411:sha,412:f'{412:040x}'}
     win=module.open_panel(root,'Example',t,lambda:model,jump)
@@ -118,9 +119,13 @@ def exercise_discussion(src,root,wait,locale):
     win.messages.event_generate('<<ListboxSelect>>')
     root.update()
     assert win.body.get('1.0','end').strip()=='A local reply'
+    assert win.step_choice.get()=='#412' and '#412' in win.messages.get(1)
+    win.step_choice.current(0)
+    assert win.step_choice.get()=='#411'
     win.step_choice.current(1)
     win.jump_button.invoke()
     jump.assert_called_once_with(data.steps[412])
+    model.number=411
     if win.winfo_exists():win.destroy()
     for key,title in [('claude','Claude Code'),('gemini','Gemini CLI')]:
         model.client,model.title=key,title

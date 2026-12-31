@@ -114,7 +114,10 @@ def clients_panel(parent,row,run,cli,tr,refresh,catalog):
         return win
     enabled=set(row['optionalClients'])
     seen=row.get('clientEvents',{})
-    note(tr('开关决定此项目接收哪些客户端的事件。最近事件只表示曾收到数据，无法确认当前连接。'))
+    if 'hooks' in row:
+        names=[catalog.CLIENTS[k].title if k in catalog.CLIENTS else k for k in row['hooks']]
+        note(tr('项目钩子（此处只读）')+'  ·  '+(', '.join(names) or tr('未启用')))
+    note(tr('下方开关只管理可选客户端。最近事件仅表示曾收到数据。'))
     if 'promptRecording' in row:note(tr('提示词记录已开启' if row['promptRecording'] else '提示词记录已关闭'))
     if row.get('promptRecording') is False:note(tr(PROMPT_NOTICE))
     if row['sync']:note(tr('本项目已开启私有同步，留档中的提示词也会同步。'))
@@ -345,6 +348,9 @@ def overview(parent,rows,current,states,tr,select):
     tree.focus(current)
     tree.see(current)
     def change(_):
+        if tree.instate(['disabled']):
+            if tree.selection()!=(current,):tree.selection_set(current)
+            return
         selection=tree.selection()
         if selection and selection[0]!=current:select(selection[0])
     tree.bind('<<TreeviewSelect>>',change)
@@ -420,6 +426,44 @@ def sections(parent,tr,tab):
         if tabs.winfo_exists():tab[0]=tabs.index('current')
     tabs.bind('<<NotebookTabChanged>>',selected)
     return panels
+
+def scroll_form(parent,padding=12):
+    """Keep long forms reachable at large font sizes and on short displays."""
+    import tkinter as tk
+    from tkinter import ttk
+    style=ttk.Style(parent)
+    canvas=tk.Canvas(parent,highlightthickness=0,borderwidth=0,width=1,height=1,
+                     background=style.lookup('TFrame','background'),yscrollincrement=1)
+    bar=ttk.Scrollbar(parent,command=canvas.yview)
+    canvas.configure(yscrollcommand=bar.set)
+    canvas.pack(fill='both',expand=True)
+    body=ttk.Frame(canvas,padding=padding)
+    item=canvas.create_window(0,0,anchor='nw',window=body)
+    def fit(event):
+        width=body.winfo_reqwidth()
+        height=body.winfo_reqheight()
+        canvas.configure(width=min(width,parent.winfo_screenwidth()-60),
+                         height=min(height,parent.winfo_screenheight()-140))
+        visible=canvas.winfo_height()
+        canvas.itemconfigure(item,width=canvas.winfo_width(),height=max(visible,height))
+        canvas.configure(scrollregion=(0,0,canvas.winfo_width(),height))
+        if height>visible:
+            if not bar.winfo_manager():bar.pack(side='right',fill='y',before=canvas)
+        elif bar.winfo_manager():bar.pack_forget()
+    def scroll(event):
+        if not bar.winfo_ismapped() or not str(event.widget).startswith(str(body)):return
+        if event.widget.winfo_class() in ('Text','Listbox','Treeview','TCombobox'):return
+        if event.type==tk.EventType.FocusIn:
+            top=event.widget.winfo_rooty()-canvas.winfo_rooty()
+            bottom=top+event.widget.winfo_height()-canvas.winfo_height()
+            distance=min(top,0) or max(0,bottom)
+        else:distance=-44 if event.num==4 or event.delta>0 else 44
+        if distance:canvas.yview_scroll(distance,'units')
+    body.bind('<Configure>',fit)
+    canvas.bind('<Configure>',fit)
+    for key in ('<MouseWheel>','<Button-4>','<Button-5>','<FocusIn>'):
+        parent.winfo_toplevel().bind(key,scroll,add='+')
+    return body
 
 def modal(parent,title):
     import tkinter as tk
@@ -626,7 +670,7 @@ def run_setup(parent,button,tr,work,done,*,progress='正在检查源码并创建
                 if not child.instate(['disabled']):
                     widgets.append(child)
                     child.state(['disabled'])
-            else:freeze(child)
+            freeze(child)
     previous=root.protocol('WM_DELETE_WINDOW')
     close=root.register(lambda:root.bell())
     root.tk.call('wm','protocol',root._w,'WM_DELETE_WINDOW',close)
@@ -646,6 +690,7 @@ def run_setup(parent,button,tr,work,done,*,progress='正在检查源码并创建
         root.tk.call('wm','protocol',root._w,'WM_DELETE_WINDOW',previous)
         root.deletecommand(close)
         for widget in widgets:
+            if not widget.winfo_exists():continue
             if isinstance(widget,ttk.Widget):widget.state(['!disabled'])
             else:widget.configure(state='normal')
         button.configure(text=title)
@@ -655,7 +700,13 @@ def run_setup(parent,button,tr,work,done,*,progress='正在检查源码并创建
                 raise ValueError(tr('上次添加未完成。请用原来的项目短名、文件夹、记录范围和客户端权限重试，并核对提示词开关。'))
             if 'Project name in use' in msg:raise ValueError(tr('请使用未占用的小写项目短名。'))
             if 'The project or scope type changed' in msg:raise ValueError(tr('项目或所选范围已改变，请重新选择。'))
-            if 'Choose an empty source directory' in msg:raise ValueError(tr('没有找到可记录的源码，请重新选择。'))
+            if 'Choose an empty source directory' in msg:
+                import ast
+                tail=msg.rpartition('one with eligible files: ')[2].strip()
+                try:name=ast.literal_eval(tail) if tail[:1] in ("'",'"') else ''
+                except (SyntaxError,ValueError):name=''
+                target=' '.join(name.split()) if isinstance(name,str) else ''
+                raise ValueError(tr('所选项没有可记录的文件，请取消勾选该项或检查文件类型。')+('  '+target if target else ''))
             raise error
         done()
     try:threading.Thread(target=run).start()

@@ -107,7 +107,10 @@ class Languages(unittest.TestCase):
         self.assertIn('<option value="custom" data-custom>',page)
         self.assertIn('<code class="file">A\t&lt;demo&gt;.py</code>',page)
         self.assertIn('class="check bad" data-jump="2"',page)
-        self.assertIn('class="check warn" data-jump="3"',page)
+        self.assertIn('class="check warn" data-jump="3" data-ref="3" data-failed',page)
+        self.assertIn('data-ref="2" data-failed',page)
+        self.assertNotIn('data-ref="4" data-failed',page)
+        self.assertIn("if(card.hasAttribute('data-failed'))failure=item",page)
         self.assertIn('class="check ok" data-jump="4"',page)
         script=page.split('<script>')[1].split('</script>')[0]
         self.assertNotIn('demo',script)

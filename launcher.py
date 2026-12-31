@@ -112,8 +112,7 @@ def scope_panel(window,row,tr,*,edit=None):
     panel=tk.Toplevel(window)
     panel.title(tr('范围与活动…'))
     panel.transient(window)
-    body=ttk.Frame(panel,padding=18)
-    body.pack(fill='both',expand=True)
+    body=dashboard.scroll_form(panel)
     def label(text):
         ttk.Label(body,text=text,wraplength=480).pack(anchor='w',pady=3)
     label(row['root'])
@@ -151,9 +150,11 @@ def scope_panel(window,row,tr,*,edit=None):
         label(tr('上次后台响应')+'  '+time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(row['updated']))+
               '  ·  '+(row['mode'] or '—')+'  ·  '+(row['build'] or '—'))
     if row['counts']:
+        counters=[]
         for name,key in [('后台检查次数','inventories'),('源码读取次数','source_reads'),('读取字节数','source_bytes'),
                          ('源码扫描批次','source_scans'),('新增快照','snapshots')]:
-            label(tr(name)+'   '+str(row['counts'].get(key,'—')))
+            counters.append(tr(name)+' '+str(row['counts'].get(key,'—')))
+        label('   ·   '.join(counters))
     else:label(tr('暂无后台计数'))
     label(tr('计数仅包括本次后台进程，约每 10 秒写入一次。钩子、手动命令和报告扫描另计。'))
 
@@ -393,7 +394,7 @@ def main():
             messagebox.showinfo('TrailHistory',tr('时间线正在生成，请稍后再打开。'))
             return
         webbrowser.open(page.as_uri()+('#lang='+language if language!='zh' else ''))
-    def replay(mode='final'):
+    def replay(control,mode):
         folder=filedialog.askdirectory(parent=window,title=tr('选择包含 timeline.json 的独立报告文件夹'))
         if not folder:return
         args=['--from-dir',folder,'--json']
@@ -411,19 +412,24 @@ def main():
         cfg=config()
         env=os.environ.copy()
         env['PATH']=str(Path(cfg.get('git') or 'git').parent)+os.pathsep+env['PATH']
-        result=subprocess.run([cfg['python'],'-IB',SRC/'replay.py',*args],
-                              env=env,capture_output=True,cwd=STORE)
-        if result.returncode:
-            reason=result.stderr.decode('utf-8','replace').strip().splitlines()
-            error=reason[-1] if reason else '校验失败'
-            raise ValueError(tr('报告的留档信息不一致。' if error=='invalid capture metadata' else error))
-        info=json.loads(result.stdout)
-        text=tr('已核对 {steps} 步的留档源码，未运行项目测试或验证运行环境。').format(**info)
-        if notes:=dashboard.capture_notes(info,tr):text+='\n\n'+notes
-        if mode!='verify':text+='\n\n'+str(args[-1])
-        messagebox.showinfo(tr('留档源码校验通过' if mode=='verify' else '已逐步校验并还原留档源码'),text)
+        result=[]
+        def work():
+            result.append(subprocess.run([cfg['python'],'-IB',SRC/'replay.py',*args],
+                                         env=env,capture_output=True,cwd=STORE))
+        def done():
+            process=result[0]
+            if process.returncode:
+                reason=process.stderr.decode('utf-8','replace').strip().splitlines()
+                error=reason[-1] if reason else '校验失败'
+                raise ValueError(tr('报告的留档信息不一致。' if error=='invalid capture metadata' else error))
+            info=json.loads(process.stdout)
+            text=tr('已核对 {steps} 步的留档源码，未运行项目测试或验证运行环境。').format(**info)
+            if notes:=dashboard.capture_notes(info,tr):text+='\n\n'+notes
+            if mode!='verify':text+='\n\n'+str(args[-1])
+            messagebox.showinfo(tr('留档源码校验通过' if mode=='verify' else '已逐步校验并还原留档源码'),text)
+        dashboard.run_setup(window,control,tr,work,done,progress='正在校验留档…')
     active_tab=[0]
-    def manage(event=None):
+    def manage(event=None,*,snapshot=None):
         for c in frame.winfo_children():c.destroy()
         frame.configure(padding=0)
         def run(*args,timeout=None):
@@ -442,7 +448,7 @@ def main():
             ctl.pack(side='left',fill='x',expand=True,padx=3,pady=2)
             return ctl
         def busy(control,work,done):
-            dashboard.run_setup(window,control,tr,work,done,progress='正在检查并更新，请稍候…')
+            dashboard.run_setup(window,control,tr,work,done,progress='正在处理…')
         def unavailable(message):
             show(message)
             button('刷新',manage)
@@ -481,7 +487,7 @@ def main():
             return unavailable(damaged)
         if not custom and (STORE/'uninstalled').exists():
             show('已卸载，原来的历史和配置仍保留在本机。')
-            button('恢复原有安装',lambda:(run(SRC/'setup.py','restore'),manage()))
+            restore=button('恢复原有安装',lambda:busy(restore,lambda:run(SRC/'setup.py','restore'),manage))
             button('打开加密备份…',recover)
             return
         cli=STORE/'recorder.py'
@@ -504,7 +510,9 @@ def main():
             update_button.pack(side='right')
         modern=installed>=updater.version('0.7.0-beta.5')
         managed=installed>=updater.version('0.8.0')
-        if modern:
+        if modern and snapshot is not None:
+            rows=snapshot
+        elif modern:
             try:
                 rows={row['name']:row for row in json.loads(run(cli,'projects','list','--json'))}
                 if 'default' not in rows:raise ValueError('Missing project')
@@ -526,7 +534,7 @@ def main():
         def select(name):
             current.set(name)
             active_tab[0]=0
-            manage()
+            manage(snapshot=rows if name in rows else None)
         def add():
             folder=filedialog.askdirectory(parent=window,mustexist=True)
             if not folder:return
@@ -553,8 +561,7 @@ def main():
                 if not paused and protection and protection['watching']:
                     messagebox.showinfo('TrailHistory',tr('请先在重点文件保护中逐个验证并取消盯防。'),parent=window)
                     return
-                run(cli,'--project',current.get(),'resume' if paused else 'pause')
-                manage()
+                busy(buttons[toggle],lambda:run(cli,'--project',row['name'],'resume' if paused else 'pause'),manage)
             secondary.append((tr('继续此项目' if paused else '暂停此项目'),toggle,'TButton'))
         backup=row.get('discussionBackup')
         if backup:
@@ -643,20 +650,24 @@ def main():
             if not messagebox.askyesno(tr('导出独立报告'),tr('包含已留档的基线源码、补丁和事件。请先检查隐私与分享权限。')):return
             target=filedialog.askdirectory(parent=window,title=tr('选择本地导出目录'))
             if target:
-                lines=run(cli,'--project',current.get(),'report','--standalone','--out',target).strip().splitlines()
-                message=str(Path(lines[-1]).parent)
-                if len(lines)>1 and local_module('replay').PARTIAL_WARNING in lines[:-1]:
-                    message=tr('报告仅含已留档的源码。部分文件可能缺失或保留旧版。')+'\n\n'+message
-                messagebox.showinfo(tr('已导出'),message)
+                lines=[]
+                def work():
+                    lines.extend(run(cli,'--project',row['name'],'report','--standalone','--out',target).strip().splitlines())
+                busy(export_button,work,lambda:report_ready(lines))
+        def report_ready(lines):
+            message=str(Path(lines[-1]).parent)
+            if len(lines)>1 and local_module('replay').PARTIAL_WARNING in lines[:-1]:
+                message=tr('报告仅含已留档的源码。部分文件可能缺失或保留旧版。')+'\n\n'+message
+            messagebox.showinfo(tr('已导出'),message)
         note(exports,tr('报告含所选源码与补丁，请在分享前检查。还原会新建目录，不会覆盖项目。'))
         export_row=line(exports)
-        action(export_row,'导出独立报告',export,'Primary.TButton')
+        export_button=action(export_row,'导出独立报告',export,'Primary.TButton')
         if modern and (STORE/'privacy.py').is_file():
             action(export_row,'任务导出预览…',lambda:dashboard.preview_panel(window,row,run,cli,tr))
         replay_row=line(exports)
-        action(replay_row,'仅校验',lambda:replay('verify'))
-        action(replay_row,'按步骤还原…',lambda:replay('step'))
-        action(replay_row,'从独立报告还原源码',replay)
+        replay_buttons={}
+        for mode,label in [('verify','仅校验'),('step','按步骤还原…'),('final','从独立报告还原源码')]:
+            replay_buttons[mode]=action(replay_row,label,lambda m=mode:replay(replay_buttons[m],m))
         action(line(exports),'打开加密备份…',recover)
         caption=tr('项目')+'  ·  '+row['name']
         if not archived and 'promptRecording' in row:
@@ -667,10 +678,10 @@ def main():
                 text+='\n\n'+tr(dashboard.PROMPT_NOTICE)
                 if enable and row['sync']:text+='\n'+tr('本项目已开启私有同步，留档中的提示词也会同步。')
                 if messagebox.askyesno(prompt_title,row['name']+'\n\n'+text,parent=window,default='no'):
-                    run(cli,'--project',row['name'],'prompts','--on' if enable else '--off')
-                    manage()
+                    busy(prompt_button,lambda:run(cli,'--project',row['name'],'prompts','--on' if enable else '--off'),manage)
             header=line(settings,0)
-            ttk.Button(header,text=prompt_title,command=toggle_prompts,style='Inline.TButton',width=0).pack(side='right')
+            prompt_button=ttk.Button(header,text=prompt_title,command=toggle_prompts,style='Inline.TButton',width=0)
+            prompt_button.pack(side='right')
             ttk.Label(header,text=caption,style='Meta.TLabel').pack(side='left',fill='x',expand=True,pady=(6,8))
         else:note(settings,caption)
         project_actions=line(settings)
@@ -681,24 +692,23 @@ def main():
                 title=tr('恢复项目' if archived else '归档项目')
                 message=tr('恢复原有范围和项目钩子。原本暂停的项目仍会暂停。' if archived else '停止记录此项目并移除其项目钩子。保留历史和配置。')
                 if messagebox.askyesno(title,row['root']+'\n\n'+message,parent=window,default='no'):
-                    run(cli,'projects','restore' if archived else 'archive',row['name'])
-                    manage()
-            action(project_actions,'恢复项目' if archived else '归档项目',archive)
+                    busy(archive_button,lambda:run(cli,'projects','restore' if archived else 'archive',row['name']),manage)
+            archive_button=action(project_actions,'恢复项目' if archived else '归档项目',archive)
         note(settings,tr('所有项目')+'  ·  TrailHistory '+cfg['version'])
         if custom:
             action(line(settings),'检查更新',check_updates)
             return
         if cfg.get('manual'):
             service=line(settings)
+            service_buttons={}
             for op,title in [('start','启动后台留档'),('stop','停止后台留档')]:
-                action(service,title,lambda op=op:(run(cli,op),manage()))
+                service_buttons[op]=action(service,title,lambda op=op:busy(service_buttons[op],lambda:run(cli,op),manage))
         def uninstall():
             if messagebox.askyesno(tr('卸载'),tr('停止留档并移除程序入口和本工具的钩子？历史与配置将保留。'),parent=window,default='no'):
-                run(SRC/'setup.py','uninstall')
-                manage()
+                busy(uninstall_button,lambda:run(SRC/'setup.py','uninstall'),manage)
         app_controls=line(settings)
         if not newer:action(app_controls,'检查更新',check_updates)
-        action(app_controls,'卸载并保留历史',uninstall,'Risk.TButton')
+        uninstall_button=action(app_controls,'卸载并保留历史',uninstall,'Risk.TButton')
     if pending() or (STORE/'settings.json').exists():
         manage()
     else:

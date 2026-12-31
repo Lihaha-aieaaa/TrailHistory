@@ -171,8 +171,11 @@ def open_panel(window,project_title,root,language,load,protect,save_copy,acknowl
                 message=tr('已永久删除该文件的保护副本和事件。','Protection copies and events permanently deleted for this file.',
                            '已永久刪除該檔案的保護副本與事件。')
             elif operation=='restore':
-                restore(target,item['revision'],panel)
-                message=tr('已将基线内容恢复到原位置。','Baseline restored at the original path.','已將基準內容還原至原位置。')
+                changed_file=restore(target,item['revision'],panel)
+                message=(tr('内容已与基线一致，未写入，原有暂存保持不变。',
+                            'Already at baseline. File and earlier safety copy unchanged.','內容已與基準一致，未寫入，原有暫存保持不變。')
+                         if changed_file is False else
+                         tr('已将基线内容恢复到原位置。','Baseline restored at the original path.','已將基準內容還原至原位置。'))
         except (ValueError,OSError,RuntimeError) as exc:
             error=True
             message=tr('操作未完成。请核对当前状态后重试。','Operation incomplete. Check the current status and retry.','操作未完成。請核對目前狀態後重試。')

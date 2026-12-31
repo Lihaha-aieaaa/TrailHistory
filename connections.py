@@ -20,8 +20,8 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
     win.protocol('WM_DELETE_WINDOW',win.destroy)
     win.grab_set()
 
-    box=ttk.Frame(win,padding=18)
-    box.pack(fill='both',expand=True)
+    dashboard=r.extension('dashboard')
+    box=dashboard.scroll_form(win)
     status=tk.StringVar(value=tr('未发送。公开发布需在网站另行操作。' if traces_only else
                                  '只提供本机检查，不登录、不发送。' if review_only else '登录、私有同步和分享可分别使用。'))
     buttons=[]
@@ -36,6 +36,8 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
         return simpledialog.askstring(title,text,parent=win,**kw)
     def yes(title,text):
         return messagebox.askyesno(title,text,parent=win,default='no')
+    class Notice(Exception):
+        """Only curated UI text. Never forward a nested exception."""
     busy=False
     timer=poll_timer=None
     def dispose(event):
@@ -51,6 +53,7 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
         results=queue.Queue()
         def worker():
             try:results.put(('done',work(lambda text:results.put(('status',text)))))
+            except Notice as exc:results.put(('error',str(exc)))
             except Exception as exc:
                 value=str(exc) if isinstance(exc,ValueError) else ''
                 results.put(('error',value if value and not any(c in value for c in ('/','\\','\n')) else ''))
@@ -141,7 +144,7 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
                 try:
                     change('--github',repo,'--expected-id',str(identity))
                 except Exception as exc:
-                    raise RuntimeError(tr('已创建 {repo}，请检查绑定状态，不要重复建库。').format(repo=repo)+'\n'+str(exc)) from exc
+                    raise Notice(tr('已创建 {repo}，请检查绑定状态，不要重复建库。').format(repo=repo)) from exc
             def bound(_):
                 messagebox.showinfo(tr('已启用私有同步'),repo+'\n'+tr('后台会在运行时自动推送。可在连接面板立即同步并核对。'),parent=win)
                 finish(None)
@@ -180,7 +183,8 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
     def configure():
         share.require_project(r)
         if not available():return
-        rules=share.cli('folders')
+        job(tr('准备本地清洗'),lambda _:share.cli('folders'),confirm_setup,read_only=True)
+    def confirm_setup(rules):
         include=not share.permitted(r.ROOT,rules)
         if include and any(share.matches(r.ROOT,x) for x in rules.get('exclude',[])):
             raise ValueError(tr('项目已被排除，保留原设置。'))
@@ -198,10 +202,22 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
                     if not share.cli(tool)['installed']:raise ValueError(tool+' '+tr('未就绪'))
             if include:
                 share.require_project(r)
+                if share.cli('folders')!=rules:raise ValueError(tr('请先检查 CommonTraces 目录允许及排除列表'))
                 share.cli('include',str(r.ROOT))
         job(tr('准备本地清洗'),work,lambda _:status.set(tr('已就绪，未上传任何会话。')))
-    def review(prepared):
-        pair,docs,shown,reader=prepared
+    def prepare(pair,choices=()):
+        view=panel.prepare_view(r,pair)
+        link,folder,_,_,_,archive=pair
+        sent=share.attempted(folder)
+        try:linked=folder.name in r.extension('publication').read(r)
+        except (OSError,ValueError,TypeError,KeyError):linked=None
+        if choices:
+            try:available=r.extension('draft_models').options(r,link,getattr(archive,'model_refs',()))
+            except (ValueError,OSError,TimeoutError):available=()
+            choices=tuple(c for c in choices if c in available)
+        return view,sent,linked,choices
+    def review(prepared,form=None):
+        (pair,docs,shown,reader),attempted,linked,retained=prepared
         link,folder,summary,index,scope,archive=pair
         local_only=summary.get('local_only',False)
         page=tk.Toplevel(win)
@@ -231,8 +247,9 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
         skin.map('Review.Manager.TNotebook.Tab',padding=[('selected',(8,8))])
         tabs=ttk.Notebook(page,style='Review.Manager.TNotebook')
         tabs.pack(fill='both',expand=True,padx=10)
-        summary_box=ttk.Frame(tabs,padding=14)
-        tabs.add(summary_box,text=tr('检查结果'))
+        summary_tab=ttk.Frame(tabs)
+        tabs.add(summary_tab,text=tr('检查结果'))
+        summary_box=dashboard.scroll_form(summary_tab)
         show_original=panel.document_tab(tabs,tr,tr('清洗原文'),docs['trace.cleaned.jsonl'])
         panel.document_tab(tabs,tr,tr('复核报告'),docs['trace.review.json'],private=True)
         show_line=r.extension('review_reader').conversation(tabs,tr,reader,show_original,panel.Document,docs['trace.review.json'])
@@ -261,12 +278,13 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
                 show_line(numbers[picker.current()])
             picker.bind('<<ComboboxSelected>>',jump)
             picker.set(tr('选择要核对的行'))
-        attempted=share.attempted(folder)
         if attempted:note('此副本已尝试发送，请在网站核对，勿重复发送。')
         can_edit=not (superseded or summary['blocked'] or local_only or attempted)
+        can_send=can_edit and not review_only and linked is False
         if can_edit:
-            local=ttk.Frame(tabs,padding=12)
-            tabs.add(local,text=tr('额外遮盖'))
+            local_tab=ttk.Frame(tabs)
+            tabs.add(local_tab,text=tr('额外遮盖'))
+            local=dashboard.scroll_form(local_tab)
             ttk.Label(local,text=tr('复核摘要只含代号。给模型看文字需另选行并确认。'),wraplength=530).pack(anchor='w')
             codebar=ttk.Frame(local)
             codebar.pack(fill='x',pady=3)
@@ -285,13 +303,18 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
                     page.grab_set()
                     return page
                 def save(expected):
-                    page.destroy()
+                    # Retain only this dialog's unsent input. No approval or send callback survives.
+                    form=(title.get(),notes.get('1.0','end-1c'),outcome.current(),selected) if can_send else None
+                    page.withdraw()
                     win.grab_set()
                     def work(_):
                         new_index=search.Index()
                         result=share.redact_local(r,link,folder,terms,index=new_index,shown=shown,preview_hash=expected)
-                        return panel.prepare_view(r,(link,folder,result,new_index,scope,archive))
-                    job(tr('额外遮盖'),work,review)
+                        return prepare((link,folder,result,new_index,scope,archive),form[3] if form else ())
+                    def reopen(updated):
+                        page.destroy()
+                        review(updated,form)
+                    job(tr('额外遮盖'),work,reopen,on_error=restore)
                 def ready(result):
                     restore()
                     panel.mask_preview(page,tr,reader,result,save)
@@ -341,13 +364,15 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
             show_button=ttk.Button(controls,text=tr('查看首次出现的行'),state='disabled',command=show_item)
             show_button.pack(side='left')
             ttk.Button(controls,text=tr('仅替换清洗副本…'),command=apply_mask).pack(side='right')
-        if not can_edit or review_only:
+        if not can_send:
             reason=('已更新，旧副本只读。请清洗最新轮次。' if superseded else
                     '已尝试发送，请到网站核对。' if attempted else '仍有敏感内容，本次不能发送。' if summary['blocked'] else
+                    '此副本有公开关联记录，断开后也不能重复投稿。' if linked else
+                    '无法核对本机回执，暂不能投稿。' if linked is None else
                     '仅本机复核，无法从此页发送。')
             ttk.Label(footer,text=tr(reason),style='Small.TLabel',wraplength=350).pack(side='left',padx=10)
             return
-        draft=ttk.Frame(tabs,padding=18)
+        draft=ttk.Frame(tabs,padding=(12,6))
         tabs.add(draft,text=tr('私有草稿'))
         ttk.Label(draft,text=tr('仅发送无图私有草稿'),style='Section.TLabel').pack(anchor='w')
         ttk.Label(draft,text=tr('草稿会离开本机。请核对分享权、完整副本、疑点和投稿信息。不会自动公开。'),
@@ -359,12 +384,18 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
         title=ttk.Entry(draft,exportselection=False)
         title.pack(fill='x')
         ttk.Label(draft,text=tr('交付、验证与未测范围')).pack(anchor='w',pady=(9,3))
-        notes=panel.note_text(draft)
+        actions=ttk.Frame(draft)
+        actions.pack(side='bottom',fill='x',pady=(4,0))
         models=r.extension('draft_models')
-        selected=()
+        selected=retained
         refs=getattr(archive,'model_refs',())
         model_row=ttk.Frame(draft)
-        model_row.pack(fill='x',pady=(8,0))
+        model_row.pack(side='bottom',fill='x',pady=(4,0))
+        notes=panel.note_text(draft,form[1] if form else '')
+        if form:
+            title.insert(0,form[0])
+            ttk.Label(footer,text=tr('已保留填写内容，请重新核对正文和型号。'),
+                      style='Small.TLabel',wraplength=260).pack(side='left',padx=6)
         def content():return ' '.join(notes.get('1.0','end-1c').splitlines())
         count=ttk.Label(model_row,style='Small.TLabel')
         count.pack(side='right')
@@ -396,11 +427,9 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
             ttk.Button(model_row,text=tr('选择型号说明…'),command=choose_models,style='Inline.TButton').pack(side='left')
         else:ttk.Label(model_row,text=tr('该会话暂无可附加的型号说明。'),style='Small.TLabel').pack(side='left')
         update_notes()
-        actions=ttk.Frame(draft)
-        actions.pack(fill='x',pady=(10,0))
         ttk.Label(actions,text=tr('任务结果')).pack(side='left')
         outcome=ttk.Combobox(actions,values=['worked','partly','failed','unsure'],state='readonly',width=10)
-        outcome.current(3)
+        outcome.current(form[2] if form else 3)
         outcome.pack(side='left',padx=8)
         def send():
             meta=dict(title=title.get(),notes=content(),outcome=outcome.get())
@@ -444,11 +473,15 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
             skipped={}
             items=share.closed_sessions(r,skipped)
             reasons=search.exclusions(r,skipped,tr)
-            if not items:raise ValueError('\n'.join([tr('没有可核对的已结束会话。历史补录仅作项目证据。'),*reasons]))
+            if not items:return [],{},reasons
             data=share.plan(r,search.history(r),items,skipped)
             if not data['permitted']:raise ValueError(tr('请先检查 CommonTraces 目录允许及排除列表'))
             return [dict(i,client=panel.client(r,i)) for i in items],{row['round']:row for row in data['sessions']},reasons
         def ready(data):
+            if not data[0]:
+                messagebox.showinfo(tr('选择会话，清洗与复核…'),
+                    '\n'.join([tr('没有可核对的已结束会话。历史补录仅作项目证据。'),*data[2]]),parent=win)
+                return
             def request(turn):
                 previous=next((i for i in jobs.status(r)['results'] if i['round']==turn and i.get('folder')),None)
                 if previous and not yes(tr('本机清洗记录…'),tr('此轮已有清洗副本，是否仍要重新清洗？选择否将打开现有副本。')):
@@ -459,7 +492,7 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
     def inspect(name,recheck=False):
         def load(_):
             pair=search.open_review(r,name,recheck=recheck,allow_blocked=not recheck)
-            return panel.prepare_view(r,pair)
+            return prepare(pair)
         job(tr('正在校验清洗副本，可以关闭窗口') if not recheck else tr('本地复核'),load,review,read_only=not recheck)
     def reopen(recheck=False):
         share.require_project(r)
@@ -538,5 +571,6 @@ def open_panel(parent,r,change,refresh,*,review_only=False,traces_only=False):
         button(tr('登录或检查 CommonTraces 账号'),login)
     if traces_only:
         button(tr('打开 CommonTraces 投稿页 ↗'),lambda:webbrowser.open(share.SITE+'/contribute'))
-    ttk.Label(box,textvariable=status,wraplength=510).pack(anchor='w',pady=10)
+    ttk.Label(win,textvariable=status,wraplength=510).pack(side='bottom',fill='x',padx=12,pady=6,
+                                                         before=win.winfo_children()[0])
     return win

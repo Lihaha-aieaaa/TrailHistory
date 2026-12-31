@@ -31,7 +31,8 @@ def check_card(test):
     tag='exit '+str(code) if code is not None else 'exit ?'
     basis=BASIS[test['evidence']]
     if code is not None and test['result']=='unknown' and test['evidence']=='observed':basis='待核对'
-    return (f'<button class="check {state}" data-jump="{n}" data-ref="{n}">'
+    failed=' data-failed' if test['result']=='failed' else ''
+    return (f'<button class="check {state}" data-jump="{n}" data-ref="{n}"{failed}>'
             f'<span><strong data-value>{esc(test["command"] or "验证命令")}</strong>　<code>{tag}</code></span>'
             f'<b>{OUTCOME[test["result"]]}</b><small>#{n:02} · {label(test["source"])} · {basis}</small></button>')
 
@@ -458,7 +459,7 @@ function update(){
     const card=checks.get(item.dataset.step);
     if(card){
       check=item;
-      if(card.classList.contains('bad'))failure=item;
+      if(card.hasAttribute('data-failed'))failure=item;
     }
   });
   recent(latest,change,check,failure);
