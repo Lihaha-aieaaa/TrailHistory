@@ -598,7 +598,15 @@ def main():
                 session.append((tr('原始会话…'),lambda:dashboard.originals_panel(window,row,run,cli,tr)))
             if (STORE/'associations.py').is_file():
                 session.append((tr('跨目录关联…'),lambda:dashboard.association_panel(window,row,run,cli,tr)))
-            dashboard.action_group(details,tr('会话来源'),session,info=tr('最近事件')+'  '+event+
+            coverage=None
+            if (STORE/'coverage_panel.py').is_file():
+                def open_coverage():
+                    runtime=desktop_runtime()
+                    target=runtime.extension('projects').bind(runtime,row['name'])
+                    return target.extension('coverage_panel').open_panel(window,target,code(),
+                        lambda:dashboard.association_panel(window,row,run,cli,tr))
+                coverage=(tr('记录健康与任务…'),open_coverage)
+            dashboard.action_group(details,tr('会话来源'),session,shortcut=coverage,info=tr('最近事件')+'  '+event+
                 ('  ·  '+tr('已关联一个对话') if row.get('associated') else ''))
         def connect():
             r=desktop_runtime()

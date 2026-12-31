@@ -1,6 +1,6 @@
 {
-  "version": "1.0.0-rc.9",
-  "build": 2,
+  "version": "1.0.0-rc.10",
+  "build": 1,
   "upgrade_protocol": 2,
   "runtime": [
     "recorder.py",
@@ -88,6 +88,13 @@
     "version_view.py",
     "version_graph.py",
     "branch_graph.py",
-    "desktop_timeline.py"
+    "desktop_timeline.py",
+    "health.py",
+    "health_panel.py",
+    "task_index.py",
+    "task_panel.py",
+    "coverage_panel.py",
+    "bound_archive.py",
+    "bound_codex.py"
   ]
 }

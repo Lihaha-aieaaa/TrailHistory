@@ -2,7 +2,7 @@
 import queue,threading,time
 from pathlib import Path
 
-def open_panel(parent,r,language,*,standalone=False):
+def open_panel(parent,r,language,*,standalone=False,focus=None):
     import tkinter as tk
     from tkinter import filedialog,messagebox,simpledialog,ttk
     t=r.extension('version_view').tr(language)
@@ -73,6 +73,7 @@ def open_panel(parent,r,language,*,standalone=False):
     ready={}
     options_snapshot={}
     revisions={}
+    amounts={}
     current=None
     positions=[]
     external=False
@@ -217,7 +218,7 @@ def open_panel(parent,r,language,*,standalone=False):
         run(lambda:v.export(r,uid,Path(path),expected=revision),lambda _:status.set(t('已导出加密文件。请单独保管恢复口令。',
             'Encrypted file saved. Keep the passphrase separately.','已匯出加密檔案。請分開保管復原口令。')))
     def show_usage(cfg):
-        mode=t('自动','Automatic','自動') if cfg['state']=='auto' else t('仅手选','Manual','僅手選')
+        mode=t('项目内自动','Automatic in project','專案內自動') if cfg['state']=='auto' else t('项目内手选','Manual in project','專案內手選')
         stat.configure(text=mode+'   ·   '+str(cfg['total'])+t(' 份',' saved',' 份')+f"   ·   {cfg['bytes']/1048576:.2f} / {cfg['limit']} MiB")
     def reload(message='',*,options_too=False):
         nonlocal ready,page,options_snapshot
@@ -225,6 +226,7 @@ def open_panel(parent,r,language,*,standalone=False):
         cfg=ready=v.summary(r,options=options_too)
         table.delete(*table.get_children())
         revisions.clear()
+        amounts.clear()
         damaged=False
         if options_too:
             options_snapshot=cfg
@@ -255,6 +257,7 @@ def open_panel(parent,r,language,*,standalone=False):
                     date=time.strftime('%Y-%m-%d %H:%M',time.localtime(row['created']))
                     table.insert('','end',iid=row['uid'],values=(date,agent,row['cohort'][:8],mode,label))
                     revisions[row['uid']]=row['digest']
+                    amounts[row['uid']]=row['amount']
             except Exception:damaged=True
         hint.configure(text=t('只保存可见问答，可能含隐私。备份与时间线分开保留，不参与同步或投稿。原会话不会被修改。',
                               'Visible text can be private. Backups are separate from timeline, sync and uploads. Originals stay unchanged.',
@@ -352,6 +355,9 @@ def open_panel(parent,r,language,*,standalone=False):
         prompt=t('永久移除选中的本机对话备份？此操作不能撤销。不会删除原会话或已导出的文件。',
                  'Permanently remove this local copy? You cannot undo this. The client original and exported files remain.',
                  '永久移除選取的本機對話備份？此操作無法復原。原對話和已匯出的檔案會保留。')
+        prompt+='\n'+t('移除的密文大小约','Ciphertext removed','移除的密文大小約')+f" {amounts[uid]/1024:.1f} KiB"+t(
+            '。数据库可能复用空页，实际释放空间可能为零。',' . Database pages may be reused. Disk savings may be zero.',
+            '。資料庫可能重用空頁，實際釋出空間可能為零。')
         if not uid or not confirm(prompt):return
         phrase=ask()
         if not phrase:return
@@ -412,6 +418,16 @@ def open_panel(parent,r,language,*,standalone=False):
     win.bind('<Escape>',lambda event:win.destroy())
     if standalone:state()
     else:
+        if focus:
+            try:
+                with v.database(r) as db:
+                    pos=db.execute('SELECT count(*) FROM copies WHERE (created,rowid) > '
+                                   '(SELECT created,rowid FROM copies WHERE uid=?)',(focus,)).fetchone()[0]
+                page=pos//per_page
+            except Exception:page=0
         reload(options_too=True)
+        if focus and table.exists(focus):
+            table.selection_set(focus)
+            table.see(focus)
         timer=win.after(60000,heartbeat)
     return win

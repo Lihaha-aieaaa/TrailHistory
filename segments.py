@@ -248,6 +248,7 @@ def _metadata(r,stage,rows,mapping,head,stamp):
           for sha,value in labels.read(r).items() if sha in mapping}
     if kept:r.write(stage/labels.FILE,kept)
     r.extension('milestones').retain(r,stage,mapping)
+    r.extension('task_index').retain(r,stage,mapping)
     info=r.extension('associations').local(r,'association.json')
     if info:r.write(stage/'association.json',dict(info,after=head))
     actions=r.extension('actions').load(r)

@@ -92,13 +92,17 @@ def decorate(r,events,links):
         elif parent and _parent(kind,e['round']):e['discussion']='parent'
         elif adapter.eligible(r,kind,link,r.CFG,readers):e['discussion']='round'
 
-def _pin(page,rows):
+def selection_digest(rows):
     if not rows:raise Unavailable()
     h=hashlib.sha256()
     for x in rows:
         h.update(json.dumps(x[:-1],ensure_ascii=False,separators=(',',':')).encode())
+    return h.hexdigest()
+
+def _pin(page,rows):
+    digest=selection_digest(rows)
     return dict(kind=page.kind,identity=list(page.identity),header=page.header,
-                guard=min(x.question for x in rows),start=rows[0].offset,end=rows[-1].end,digest=h.hexdigest())
+                guard=min(x.question for x in rows),start=rows[0].offset,end=rows[-1].end,digest=digest)
 
 class Discussion:
     def __init__(self,r,sha):

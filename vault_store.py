@@ -201,7 +201,7 @@ def _validate(r,record,*,saving=False):
 def _token(salt,*fields):
     return hashlib.sha256(salt+json.dumps(fields,separators=(',',':')).encode()).hexdigest()[:32]
 
-def seal(r,epoch,agent,sid,turn,rows,*,manual=False,approved=False,job=None):
+def seal(r,epoch,agent,sid,turn,rows,*,manual=False,approved=False,job=None,reuse=False,selection=None):
     cfg=settings(r)
     _require(cfg and epoch==cfg['epoch'] and (approved is True if manual else cfg['automatic']))
     _require(isinstance(sid,str) and sid and isinstance(turn,str) and turn)
@@ -214,9 +214,21 @@ def seal(r,epoch,agent,sid,turn,rows,*,manual=False,approved=False,job=None):
         _require(current['epoch']==epoch and current['pub']==cfg['pub'])
         if job is not None:
             _require(db.execute('DELETE FROM jobs WHERE turn=? AND guard=?',(turn,job['guard'])).rowcount==1)
+        indexed=agent=='codex' and (manual or selection is not None)
+        if indexed:
+            # A direct job, a reviewed excerpt and a parent binding can race.
+            # Compare the exact public rows inside one transaction, never decrypt old copies.
+            db.execute('CREATE TABLE IF NOT EXISTS selections(key TEXT PRIMARY KEY,uid TEXT)')
+            key=_token(cfg['salt'],cohort,turn if manual else selection)
+            previous=db.execute('SELECT uid FROM selections JOIN copies USING(uid) WHERE key=?',(key,)).fetchone()
+            if previous:
+                if manual and not reuse:raise Duplicate()
+                return previous[0]
         created=db.execute('INSERT INTO copies VALUES (?,?,?,?,?,0,?,?,?) ON CONFLICT(uid) DO NOTHING',
                            (uid,agent,cohort,record['created'],len(blob),manual,hashlib.sha256(blob).digest(),blob))
-        if not created.rowcount and manual:raise Duplicate()
+        if not created.rowcount and manual and not reuse:raise Duplicate()
+        if created.rowcount and indexed:
+            db.execute('INSERT OR REPLACE INTO selections VALUES (?,?)',(key,uid))
     return uid
 
 def _blob(r,uid):
@@ -266,6 +278,8 @@ def remove(r,uid,password,*,approved=False,expected=None):
     if expected is not None and before!=expected:raise Changed()
     with database(r,write=True) as db:
         _require(db.execute('DELETE FROM copies WHERE uid=? AND digest=?',(uid,before)).rowcount==1)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='selections'").fetchone():
+            db.execute('DELETE FROM selections WHERE uid=?',(uid,))
 
 def export(r,uid,path,*,expected=None):
     data=_blob(r,uid)

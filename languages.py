@@ -27,6 +27,7 @@ def translate(code,key):
     return key
 
 DESKTOP={
+    '记录健康与任务…':('Recording health & tasks…','記錄健康與任務…'),
     '打开加密备份…':('Open encrypted backup…','開啟加密備份…'),
     '检查对话备份…':('Check backups…','檢查對話備份…'),
     '对话备份…':('Backups…','對話備份…'),

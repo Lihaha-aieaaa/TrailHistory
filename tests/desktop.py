@@ -465,6 +465,22 @@ def test(src,root):
         section(0)
         def control(label):
             return next(w for w in walk(window) if isinstance(w,ttk.Button) and w.cget('text')==label)
+        control('记录健康与任务…').invoke()
+        window.update()
+        health=next(w for w in walk(window) if isinstance(w,tk.Toplevel) and hasattr(w,'book'))
+        until=time.monotonic()+12
+        while health.busy and time.monotonic()<until:
+            window.update()
+            time.sleep(.02)
+        assert not health.busy
+        assert len(health.book.tabs())==3
+        assert len([w for w in walk(health) if isinstance(w,ttk.Treeview)])==3
+        health.book.select(1)
+        window.update()
+        assert not (app.STORE/'bound-archive.json').exists()
+        assert not (app.STORE/'discussion-backups').exists()
+        health.destroy()
+        window.update()
         def left(label):
             return control(label).winfo_rootx()
         # These three groups have the same two column edges. At compact widths

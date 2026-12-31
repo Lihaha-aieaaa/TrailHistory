@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
+DISCUSSION=('1.0.0-rc.7','1.0.0-rc.8','1.0.0-rc.9')
 PREVIOUS={'0.7.0-beta.3':'d2b5d783149bea47ea64829cf4f441907951c354',
           '0.7.0-beta.4':'06eeb84421e69c34542c7495f5c3c1574198b6c1',
           '0.7.0-beta.5':'96c6b21e7d89190c933c8fc29fd8da81a1879cf5',
@@ -121,6 +122,27 @@ assert page.steps[reader.number]==step.sha
 """
     subprocess.run([sys.executable,'-IB','-c',code,store,'create' if create else 'reopen'],check=True,timeout=30)
 
+def sent_check(store,*,create):
+    # Exercise real RC.9 receipt serialization with synthetic bytes and no network.
+    code="""import hashlib,sys
+sys.path.insert(0,sys.argv[1])
+import recorder as r
+sent=r.extension('sent_reviews')
+folder=r.HOME/'share'/'1234567890-example'
+if sys.argv[2]=='create':
+    folder.mkdir(parents=True)
+    hashes=[hashlib.sha256(b'fixture').hexdigest()]
+    for name,body in [('trace.cleaned.jsonl',b'{}'),('trace.review.json',b'[]')]:
+        (folder/name).write_bytes(body)
+        hashes.append(hashlib.sha256(body).hexdigest())
+    r.write(folder/'checks.json',dict(hashes=hashes,generation=1))
+    (folder/'draft.attempt').touch()
+    sent.delivered(r,folder,hashes)
+assert sent.snapshot(r,folder.name,verify=True)['folder']==folder.name
+assert r.extension('share').attempted(folder)
+"""
+    subprocess.run([sys.executable,'-IB','-c',code,store,'create' if create else 'reopen'],check=True,timeout=30)
+
 def trial(src,prior,version,mode,*,desktop=False):
     home=Path.home()
     assert home.name=='demo account' and home.parent==prior.parent
@@ -156,7 +178,7 @@ def trial(src,prior,version,mode,*,desktop=False):
         cli('--project','second','pause')
         event=dict(cwd=str(project),hook_event_name='UserPromptSubmit',
                    session_id='demo',turn_id='sample',prompt='exercise local code')
-        if version in ('1.0.0-rc.7','1.0.0-rc.8'):discussion_fixture(home,project,event)
+        if version in DISCUSSION:discussion_fixture(home,project,event)
         cli('codex',data=event)
         script.write_bytes(b'x=2\r\n')
         cli('capture')
@@ -169,10 +191,13 @@ def trial(src,prior,version,mode,*,desktop=False):
         saved={p:p.read_bytes() for p in [reminders,project/'.codex/hooks.json',second/'.claude/settings.local.json',
                store/'last.json',extra/'last.json',store/'files.json',extra/'files.json',policy,
                *(store/'links').glob('*.json')]}
-        if version in ('1.0.0-rc.7','1.0.0-rc.8'):
+        if version in DISCUSSION:
             discussion_check(store,create=True)
             for path in (store/'discussion.json',Path(event['transcript_path'])):
                 saved[path]=path.read_bytes()
+        if version=='1.0.0-rc.9':
+            sent_check(store,create=True)
+            for path in (store/'share'/'1234567890-example').iterdir():saved[path]=path.read_bytes()
         cfg=read(store/'settings.json')
         registry=read(store/'projects.json')
         assert cfg['version']==version and not cfg['repo']
@@ -232,8 +257,10 @@ app.upgrade(manage=True)
         for path,contents in saved.items():
             if path.name!='files.json':assert path.read_bytes()==contents,path
             else:assert read(path).keys()==json.loads(contents).keys()
-        assert not (store/'sync.json').exists() and not (store/'share').exists()
-        if version in ('1.0.0-rc.7','1.0.0-rc.8'):discussion_check(store,create=False)
+        assert not (store/'sync.json').exists()
+        if version=='1.0.0-rc.9':sent_check(store,create=False)
+        else:assert not (store/'share').exists()
+        if version in DISCUSSION:discussion_check(store,create=False)
         assert b'exercise local code' in cli('trace',next((store/'links').glob('*.json')).stem)
         run(src/'setup.py','check')
         first=read(store/'last.json')['head']
@@ -274,7 +301,8 @@ def main(src,jobs,*,desktop=False):
                            ('1.0.0-rc.6','3e2f9884a85ffcac8c67a467fec20d878a23d143'),
                            ('1.0.0-rc.6','a7b4d74961dc9a8e78dd49e55b11e644b4de1669'),
                            ('1.0.0-rc.7','f2c537f9be1021f7d347f7c0c751049764075566'),
-                           ('1.0.0-rc.8','fa24ba3d1566b228b1f22ee3d38ee6394ebecc78')]
+                           ('1.0.0-rc.8','fa24ba3d1566b228b1f22ee3d38ee6394ebecc78'),
+                           ('1.0.0-rc.9','1babc64d6bfafe5f4ebcf01b965d02db89a60da2')]
     def check(entry):
         version,commit=entry
         with tempfile.TemporaryDirectory() as tmp:

@@ -3,6 +3,7 @@ import argparse,json,os,shutil,subprocess,sys,tempfile,threading
 from pathlib import Path
 from http.server import ThreadingHTTPServer
 
+# These loopback providers accept a short, non-secret demo value.
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 import clients,harness,opencode,vault_cli
@@ -38,7 +39,7 @@ def kimi(run,exe,home,url):
 [providers.local]
 type = "openai_legacy"
 base_url = "{url}/v1"
-api_key = "placeholder"
+api_key = "demo"
 [models.demo]
 provider = "local"
 model = "fixture"
@@ -52,7 +53,7 @@ def zcode(run,exe,home,url):
     folder=home/'.zcode'
     folder.mkdir(exist_ok=True)
     provider=dict(providerId='local',providerName='fixture',config=dict(group='standard-personal',
-        access=dict(type='api-key',apiKey='placeholder'),api=dict(type='openai-chat-completions',baseUrl=url+'/v1'),
+        access=dict(type='api-key',apiKey='demo'),api=dict(type='openai-chat-completions',baseUrl=url+'/v1'),
         personalModelIds=['fixture'],modelOrder=['fixture']))
     config=dict(providerConfigRules=dict(providerRules=[provider]),defaultModelSelection=dict(providerId='local',modelId='fixture'),
                 modelConfigRules=dict(providerModelRules=[],manualProviderModelRules=[]))
@@ -75,7 +76,7 @@ def exercise(agent,exe,root,url):
         npm_config_offline='true',npm_config_ignore_scripts='true',npm_config_update_notifier='false',COREPACK_ENABLE_NETWORK='0')
     if agent=='deepseek':
         env.update(DSH_HOME=str(home/'.dsh'),DSH_TELEMETRY_DISABLED='1',DSH_TELEMETRY_MODE='DISABLED',
-                   DEEPSEEK_API_KEY='placeholder',DEEPSEEK_BASE_URL=url)
+                   DEEPSEEK_API_KEY='demo',DEEPSEEK_BASE_URL=url)
     elif agent=='kimi':env.update(KIMI_CODE_HOME=str(home/'.kimi-code'),KIMI_CODE_DISABLE_AUTO_UPDATE='1')
     else:
         config=exe.parents[1]/'config/provider/zcode-builtin.json'

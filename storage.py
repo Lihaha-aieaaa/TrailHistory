@@ -13,22 +13,24 @@ def threshold(r):
     if type(limit) not in (int,float) or not 0<=limit<float('inf'):raise ValueError('Invalid storage threshold')
     return limit
 
-def usage(home,only=None):
+def usage(home,only=None,*,split_files=False,cancel=None):
     # A removal preview counts precisely the local state that can be swapped.
     # Even quota checks exclude other projects and installer rollback copies.
     totals={}
     def fail(e):raise e
     for directory,dirs,files in os.walk(home,onerror=fail):
+        if cancel and cancel():raise InterruptedError()
         root=Path(directory)
         if root==home:
             dirs[:]=[d for d in dirs if d not in ('projects','rollback') and (only is None or d in only)]
         # Windows directory junctions are not always reported as symlinks.
         if os.name=='nt':
             dirs[:]=[d for d in dirs if not (root/d).lstat().st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT]
-        for name in files:
+        for i,name in enumerate(files):
+            if cancel and i and i%256==0 and cancel():raise InterruptedError()
             if root==home and only is not None and name not in only:continue
             path=root/name
-            label=path.relative_to(home).parts[0] if root!=home or only is not None else 'runtime'
+            label=path.relative_to(home).parts[0] if root!=home or only is not None or split_files else 'runtime'
             try:info=path.lstat()
             except FileNotFoundError:continue
             totals[label]=totals.get(label,0)+(info.st_blocks*512 if hasattr(info,'st_blocks') else info.st_size)

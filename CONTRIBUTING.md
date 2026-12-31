@@ -23,7 +23,7 @@ python3 -IB dev.py test_quality.Signals
 python3 -IB dev.py test_quality test_privacy
 ```
 
-RC.9 的完整测试、加密备份与真实客户端脚本需要 PyNaCl。完整桌面包已带对应平台的依赖。源码测试请使用独立的 Python 3.13 环境。示例中的虚拟环境位于项目外，Windows 对应的解释器在 `Scripts` 中。
+从 RC.9 起，完整测试、加密备份与真实客户端脚本需要 PyNaCl。完整桌面包已带对应平台的依赖。源码测试请使用独立的 Python 3.13 环境。示例中的虚拟环境位于项目外，Windows 对应的解释器在 `Scripts` 中。
 
 ```sh
 python3.13 -m venv ../trailhistory-env
@@ -40,7 +40,10 @@ macOS 完整回归用 `python3 -IB test_suite.py`。改动客户端桥接、安�
 
 ```sh
 python3 -IB dev.py test_discussion test_discussion_clients test_trace_sources
+python3 -IB dev.py test_health test_bound_archive test_task_index
 ```
+
+RC.10 的健康统计、授权和任务测试使用隔离项目。合成会话可模拟跨目录绑定、增长、截断、撤权与拒录。复现时请用合成片段，不要将本机真实会话、索引或副本放入测试目录。
 
 如已安装可信的客户端，可在 POSIX 终端用下列脚本实测。只指定要验证的入口即可。脚本会启动真实 CLI，使用临时账号目录、合成项目和回环模型服务。无需提供账号密钥。ZCode 要用应用随附的脚本和配套配置，Node 需在 PATH 中。Harness 安装本地插件包时也会调用 pnpm，运行前可用 `pnpm --version` 核对。Linux CI 使用 Node 24.22.3、pnpm 11.25.0 和 DSH 0.4.0-rc.2。
 
@@ -50,7 +53,7 @@ python3 -IB tests/other_clients.py --kimi "$(command -v kimi)"
 python3 -IB tests/other_clients.py --zcode-cli /path/to/Resources/glm/zcode.cjs
 ```
 
-定位失败时，先分清原件是否可用、轮次是否唯一、项目是否仍有权限。记录失败用例名、客户端版本和复现所需的合成字段。桌面操作和迁移用例见 `tests/timeline_desktop.py` 与 `tests/upgrades.py --desktop`，会占用前台，宜在独立桌面运行。Actions 里作业零步取消时先核对运行器注释。由此跳过的重放方向仍待验收。
+定位失败时，先分清原件是否可用、轮次是否唯一、项目是否仍有权限。记录失败用例名、客户端版本和复现所需的合成字段。桌面操作和迁移用例见 `tests/desktop.py`、`tests/timeline_desktop.py` 与 `tests/upgrades.py --desktop`，会占用前台，宜在独立桌面运行。Actions 里作业零步取消时先核对运行器注释。由此跳过的重放方向仍待验收。
 
 ## 提交改动
 

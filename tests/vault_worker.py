@@ -28,7 +28,7 @@ def run(base,src):
     cli('projects','add','second',other,'--scope','main.py','--codex')
     def local(text,*args,input=''):
         return cmd('-c','import sys\nsys.path.insert(0,sys.argv[1])\nimport recorder as r\n'+text,store,*args,input=input)
-    secret=local("""import secrets
+    recovery=local("""import secrets
 v=r.extension('vault_store')
 key=secrets.token_hex(18)
 v.create(r,key,automatic=True,approved=True)
@@ -87,11 +87,11 @@ print(key)""")
         assert not (store/'backup.issue').exists()
         local("""v=r.extension('vault_store')
 record=v.restore(r,v.entries(r)[0]['uid'],input())
-assert record['rows']==[['user','Check the local parser for active'],['assistant','Reply active']]""",input=secret+'\n')
+assert record['rows']==[['user','Check the local parser for active'],['assistant','Reply active']]""",input=recovery+'\n')
     finally:cli('stop')
     cmd(src/'setup.py','upgrade')
     local("""v=r.extension('vault_store')
-assert v.restore(r,v.entries(r)[0]['uid'],input())['agent']=='codex'""",input=secret+'\n')
+assert v.restore(r,v.entries(r)[0]['uid'],input())['agent']=='codex'""",input=recovery+'\n')
     cmd(src/'setup.py','uninstall')
     print('Real worker restart, encrypted turn after deletion, second project isolation and upgrade OK')
 

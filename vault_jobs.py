@@ -115,9 +115,12 @@ def _process(r,job,epoch):
             _check(r,job,epoch)
             r.extension('storage').guard(r)
             sid=link['session']
-            if link['agent']=='codex':sid=r.extension('associations').token(r,'codex',sid)
+            selection=None
+            if link['agent']=='codex':
+                sid=r.extension('associations').token(r,'codex',sid)
+                selection=r.extension('discussion').selection_digest(rows)
             r.extension('vault_store').seal(r,epoch,link['agent'],sid,link['round'],
-                                             [(x.role,x.text) for x in rows],job=job)
+                                             [(x.role,x.text) for x in rows],job=job,selection=selection)
 
 def _valid_job(job):
     def token(key,length):

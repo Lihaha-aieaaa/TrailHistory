@@ -42,7 +42,7 @@ jobs:
         if: runner.os != 'macOS'
         run: >-
           python -IB dev.py test_prompt_policy test_prompt_audit test_partial_capture test_mask_tool
-          test_background test_sources
+          test_background test_sources test_health test_task_index test_bound_archive test_sent_reviews
           test_opencode.OpenCode.test_v1_automatic_input_preserves_pending_turn_child_and_checks
           test_opencode.OpenCode.test_v2_automatic_inbox_items_do_not_replace_delivered_turn
           test_opencode.OpenCode.test_v2_actual_rows_and_synthetic_background_are_distinct

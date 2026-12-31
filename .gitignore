@@ -6,3 +6,4 @@ reports/
 .codex/
 .dsh-recall-snapshots/
 .dsh-project-memory/
+/agent_memory/

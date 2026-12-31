@@ -4,10 +4,12 @@ import hashlib,os,re,subprocess,unicodedata
 REASONS=frozenset(('stored','masked','private','credential','context','too_long','unavailable',
                    'child','disabled','opt_out','scanner_unavailable'))
 # A changed rule also invalidates external edits based on an older review.
-REFUSAL_VERSION='v2'
+REFUSAL_VERSION='v3'
 _HAN=re.compile(r'[\u3400-\u9fff]')
 _NEG=r'(?:禁止|[别別勿]|不(?:允[许許]|[要许許得能想])?|[请請切]勿|[严嚴]禁|拒[绝絕]|[无無]需)[^，。！？,.!?]{0,24}'
 _HISTORY=r'(?:日志|日誌|[历歷]史|[记記][忆憶])'
+_STOP_RECORD=re.compile(r'(?:停止|暫停|暂停|停下|中止|终止|終止)(?:本次|这次|這次|自动|自動)?(?:記錄|记录|留档|留檔|存档|存檔)|'
+                        r'\b(?:stop|pause|disable)\s+(?:recording|logging|saving|archiving|capturing)\b',re.I)
 _NO_RECORD=re.compile(_NEG+r'(?:[记紀纪記][录錄]|[留存][档檔]|存储|儲存|保存(?!文件|檔案)|保留|留存|收[录錄]|采集|收集|'
                       r'[记記][下住忆憶]|归档|歸檔|留痕|存下|(?:[写寫][入进進到]|加入|放入|存入)(?:你的|我的|本地)?'+_HISTORY+r')|'
                       r'(?:[别別勿]|不要)(?:存|[记記])(?=我|[这這]|对话|對話|$|[，。,.!！\s])|'
@@ -50,10 +52,11 @@ def refusal(text,*,backup=False):
     """Use the same explicit vetoes during capture and on the cleaned trace."""
     if not text:return ''
     normalized=_INVISIBLE.sub('',unicodedata.normalize('NFKC',text))
+    if _STOP_RECORD.search(normalized):return 'record'
     local=False
     if _HAN.search(normalized):
         compact=''.join(normalized.split())
-        if _NO_RECORD.search(normalized) or (compact!=normalized and _NO_RECORD.search(compact)):return 'record'
+        if _STOP_RECORD.search(compact) or _NO_RECORD.search(normalized) or (compact!=normalized and _NO_RECORD.search(compact)):return 'record'
         if backup and _NO_BACKUP.search(compact):return 'record'
         local=_NO_SHARE.search(normalized) or (compact!=normalized and _NO_SHARE.search(compact))
     english=normalized.lower()

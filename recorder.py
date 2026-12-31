@@ -5,8 +5,8 @@ import subprocess, sys, tempfile, time
 import importlib.util
 from pathlib import Path
 
-VERSION='1.0.0-rc.9'
-RUNTIME=('recorder.py','capture.py','prompt_policy.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','review_batch.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','codex_dialogue.py','client_dialogue.py','discussion.py','vault_crypto.py','vault_store.py','vault_jobs.py','vault_panel.py','discussion_panel.py','protocol.py','associations.py','patch_match.py','turn_evidence.py','process_origin.py','launcher.py','artwork.py','milestones.py','model_notes.py','draft_models.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py')
+VERSION='1.0.0-rc.10'
+RUNTIME=('recorder.py','capture.py','prompt_policy.py','adapters.py','client_access.py','client_check.py','calls.py','invocations.py','projects.py','hooks.py','watch_backend.py','monitor.py','events.py','lineage.py','launches.py','views.py','sources.py','report.py','replay.py','share.py','trace_sources.py','trace_input.py','session_store.py','opencode_plugin.py','opencode_trace.py','zcode_trace.py','harness_trace.py','kimi_trace.py','sent_reviews.py','redactions.py','redaction_panel.py','review_reader.py','review_advice.py','review_batch.py','privacy.py','privacy_search.py','trace_review.py','storage.py','bridge.mjs','gitleaks.toml','host.py','startup.py','login.py','update.py','remote.py','connections.py','versions.py','cleanup.py','segments.py','file_guard.py','file_restore.py','file_guard_panel.py','owner_check.py','removal_panel.py','scope.py','actions.py','timeline.py','languages.py','tasks.py','dashboard.py','quality.py','originals.py','codex_dialogue.py','client_dialogue.py','discussion.py','vault_crypto.py','vault_store.py','vault_jobs.py','vault_panel.py','discussion_panel.py','protocol.py','associations.py','patch_match.py','turn_evidence.py','process_origin.py','launcher.py','artwork.py','milestones.py','model_notes.py','draft_models.py','agent_tree.py','participants.py','version_view.py','version_graph.py','branch_graph.py','desktop_timeline.py','health.py','health_panel.py','task_index.py','task_panel.py','coverage_panel.py','bound_archive.py','bound_codex.py')
 BASE=Path(__file__).resolve().parent
 _modules={}
 
@@ -815,6 +815,7 @@ def command(argv):
         switch.add_argument('--on',action='store_true')
         switch.add_argument('--off',action='store_true')
         return extension('projects').prompts(context(),parser.parse_args(argv[1:]))
+    if argv[:1]==['coverage']:return extension('coverage_panel').main(context(),argv[1:])
     if argv[:1]==['clients']:return extension('client_access').clients(context(),argv[1:])
     if argv==['model-note']:return extension('model_notes').main(context(),sys.stdin.buffer)
     if argv[:1]==['milestone']:return extension('milestones').main(context(),argv[1:])

@@ -126,6 +126,7 @@ def forget(r):
         # Invalidate the local cache even if rebuilding it fails or a new
         # snapshot supersedes it. Never leave a revoked alias on disk.
         if redraw:page.unlink()
+        r.extension('bound_archive').forget(r)
         r.extension('discussion').disconnect(r)
         for k in (INDEX,BINDING):(r.HOME/k).unlink(missing_ok=True)
         r.write(r.HOME/'graph.json',dict(revision=time.time_ns()))
