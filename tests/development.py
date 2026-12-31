@@ -136,6 +136,67 @@ class QuickChecks(unittest.TestCase):
             self.assertEqual(dev.main([case]),1)
         run.assert_called_once_with(ROOT,'scanner',[case])
 
+class CheckSelection(unittest.TestCase):
+    def test_release_regression_never_depends_on_changed_files(self):
+        import ci_checks as ci,dev
+        failed=subprocess.CompletedProcess([],1,b'')
+        with patch.object(dev.host,'find_tool',side_effect=['git','scanner']),\
+             patch.object(ci,'changed',side_effect=AssertionError),\
+             patch.object(dev.test_suite,'run',return_value=failed) as run:
+            self.assertEqual(dev.main(['--portable']),1)
+            run.assert_called_once_with(ROOT,'scanner',ci.PORTABLE)
+        for case in ('test_bound_archive','test_vault_jobs','test_publication','test_install_recovery',
+                     'test_quota','test_sources','test_partial_capture','test_scope_update'):
+            self.assertIn(case,ci.PORTABLE)
+
+    def test_small_changes_keep_privacy_and_recovery(self):
+        import ci_checks as ci,dev
+        for paths in ({'README.md'},{'languages.py'},{'dashboard.py','README.md'},{'privacy.py'},set()):
+            with self.subTest(paths=paths):
+                level,cases=ci.daily(paths,dev.QUICK)
+                for required in [*dev.QUICK,'test_privacy','test_sent_reviews','test_recovery','test_vault',
+                                 'test_scope_update','test_vault_jobs.Auto.test_revocation_during_read_prevents_commit']:
+                    self.assertTrue(any(required==c or required.startswith(c+'.') for c in cases),required)
+                self.assertEqual(len(cases),len(set(cases)))
+                self.assertFalse(any(c.startswith(other+'.') for c in cases for other in cases))
+                if paths=={'README.md'}:
+                    self.assertEqual(level,'docs')
+                    self.assertNotIn('test_table_theme',cases)
+                else:
+                    self.assertIn('test_table_theme',cases)
+                    self.assertIn('test_languages',cases)
+                if 'dashboard.py' in paths:
+                    self.assertEqual(level,'ui')
+                    self.assertIn('test_client_options',cases)
+                    self.assertIn('test_associations',cases)
+
+    def test_mixed_or_unknown_changes_get_portable_regression(self):
+        import ci_checks as ci,dev
+        for path in ('vault_store.py','share.py','setup.py','cleanup.py','redaction_panel.py',
+                     'client_access.py','tests/test_privacy.py','.github/workflows/quick.yml',
+                     'sub/README.md','new.py','README.md\nprivacy.py'):
+            level,cases=ci.daily({'languages.py',path},dev.QUICK)
+            self.assertEqual(level,'extended',path)
+            self.assertTrue(set(ci.PORTABLE)<=set(cases))
+        for paths in (set(),None):
+            self.assertEqual(ci.daily(paths,dev.QUICK)[0],'extended')
+
+    def test_git_diff_includes_old_names_and_fails_closed(self):
+        import ci_checks as ci
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            def git(*args):
+                return subprocess.check_output(['git','-c','user.name=Fixture','-c','user.email=fixture',
+                    '-c','commit.gpgsign=false',*args],cwd=root).decode().strip()
+            git('init','-q')
+            (root/'privacy.py').write_text('test')
+            git('add','.');git('commit','-qm','base')
+            base=git('rev-parse','HEAD')
+            git('mv','privacy.py','README.md');git('commit','-qm','rename')
+            self.assertEqual(ci.changed(root,base),{'privacy.py','README.md'})
+            for bad in ('','0'*40,'a'*40,'--help'):
+                self.assertIsNone(ci.changed(root,bad))
+
 class MacVersions(unittest.TestCase):
     def test_previous_bundle_number_is_preserved_and_the_next_is_newer(self):
         self.assertEqual(mac_bundle.versions('1.0.0-rc.5',12),('1.0.0','1.0.0fc62'))

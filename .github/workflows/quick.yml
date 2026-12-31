@@ -2,24 +2,30 @@ name: Quick checks
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, feature/portable-runtime]
 permissions:
   contents: read
 concurrency:
-  group: quick-${{ github.workflow }}-${{ github.ref }}
+  # A later docs push must not cancel checks for an earlier sensitive change.
+  group: quick-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 jobs:
   quick:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
       - name: Install pinned Gitleaks
         run: python -IB .github/install_gitleaks.py
-      - name: Test release metadata, prompt privacy, quality and source selection
-        run: python -IB dev.py
+      - name: Install pinned local backup dependencies
+        run: 'python -IB -m pip install --require-hashes --only-binary=:all: -r requirements-backups.txt'
+      - name: Check privacy and data safety, then cover affected functionality
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python -IB dev.py --ci-base "$BASE_SHA"
